@@ -350,7 +350,24 @@ body.home .wa-side { display: none; }
   letter-spacing: -.05em;
   font-size: clamp(41px, 5.2vw, 72px);
 }
-.campaign-quiz p { margin: 20px 0 23px; font-size: 15px; color: var(--campaign-muted); }
+.campaign-quiz-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 12px;
+}
+.campaign-quiz-prompt p { font-size: 15px; color: var(--campaign-muted); }
+.campaign-playback {
+  flex: 0 0 44px;
+  min-height: 44px;
+  border: 1px solid var(--campaign-line);
+  border-radius: 3px;
+  color: var(--campaign-white);
+  background: #09090a;
+  font-size: 14px;
+}
+.campaign-playback:hover { border-color: #a4d800; }
 .campaign-goals { display: grid; gap: 8px; }
 .campaign-goals button {
   display: flex;

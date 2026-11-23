@@ -102,21 +102,26 @@ const studioVisiblePlayback = new Set();
 let studioPlaybackTimer;
 
 function scheduleStudioPlayback() {
-  if (studioPlaybackTimer || document.hidden || ![...studioVisiblePlayback].some((state) => !state.paused)) return;
+  if (studioPlaybackTimer || document.hidden) return;
+  let next = Infinity;
+  for (const state of studioVisiblePlayback) {
+    if (!state.paused) next = Math.min(next, state.next);
+  }
+  if (!Number.isFinite(next)) return;
   studioPlaybackTimer = setTimeout(() => {
     studioPlaybackTimer = undefined;
     if (document.hidden) return;
     const now = performance.now();
     for (const state of studioVisiblePlayback) {
-      if (state.paused || state.busy() || (studioHover.matches && state.target.matches(":hover"))) {
+      if (state.paused || state.busy() || (state.pauseOnHover && studioHover.matches && state.target.matches(":hover"))) {
         state.reset();
       } else if (now >= state.next) {
         state.advance();
-        state.reset();
+        state.next = now + STUDIO_SLIDE_DURATION;
       }
     }
     scheduleStudioPlayback();
-  }, 250);
+  }, Math.min(250, Math.max(1, next - performance.now())));
 }
 
 const studioPlaybackObserver = new IntersectionObserver((entries) => {
@@ -133,9 +138,9 @@ const studioPlaybackObserver = new IntersectionObserver((entries) => {
   scheduleStudioPlayback();
 }, { threshold: 0.55 });
 
-function startStudioPlayback(target, button, advance, busy = () => false) {
+function startStudioPlayback(target, button, advance, busy = () => false, { pauseOnHover = true } = {}) {
   const state = {
-    target, advance, busy,
+    target, advance, busy, pauseOnHover,
     paused: studioReducedMotion.matches,
     reset() { state.next = performance.now() + STUDIO_SLIDE_DURATION; },
   };

@@ -199,7 +199,10 @@ function viewCampaign() {
       <div class="campaign-inner campaign-style-grid">
         <div class="campaign-quiz">
           <h2 id="campaign-style-title">${campaignText("discover")}</h2>
-          <p>${campaignText("question")}</p>
+          <div class="campaign-quiz-prompt">
+            <p>${campaignText("question")}</p>
+            <button type="button" class="campaign-playback" data-campaign-playback></button>
+          </div>
           <div class="campaign-goals" role="group" aria-label="${campaignText("question")}">
             ${Object.keys(CAMPAIGN_GOALS).map((goal) => `<button type="button" data-campaign-goal="${goal}" aria-pressed="${goal === campaignGoal}">${campaignText(goal)}<span aria-hidden="true">→</span></button>`).join("")}
           </div>
@@ -229,6 +232,9 @@ function mountCampaign() {
   const storySteps = [...hero.querySelectorAll("[data-story-step]")];
   const storyNext = hero.querySelector("[data-story-next-label]");
   const mobileHint = hero.querySelector(".campaign-story-mobile-hint");
+  const style = root.querySelector("#campaign-style");
+  const recommendation = style.querySelector("[data-campaign-recommendation]");
+  const goals = [...style.querySelectorAll("[data-campaign-goal]")];
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const pointer = matchMedia("(hover: hover) and (pointer: fine)");
   const connection = navigator.connection;
@@ -407,16 +413,35 @@ function mountCampaign() {
   }
 
   function refreshRecommendation(announce = true) {
-    const target = root.querySelector("[data-campaign-recommendation]");
     const markup = campaignRecommendation();
-    if (target.innerHTML !== markup) target.innerHTML = markup;
-    if (announce) root.querySelector("[data-campaign-announcement]").textContent = target.querySelector(".campaign-detail h3")?.textContent || "";
+    if (recommendation.innerHTML !== markup) recommendation.innerHTML = markup;
+    if (announce) root.querySelector("[data-campaign-announcement]").textContent = recommendation.querySelector(".campaign-detail h3")?.textContent || "";
     registerFigures();
   }
+
+  function selectGoal(goal, announce) {
+    if (goal === campaignGoal) return;
+    campaignGoal = goal;
+    for (const option of goals) {
+      option.setAttribute("aria-pressed", String(option.dataset.campaignGoal === goal));
+    }
+    refreshRecommendation(announce);
+  }
+
+  function advanceRecommendation() {
+    const options = Object.keys(CAMPAIGN_GOALS).filter((goal) => catalogProductById(CAMPAIGN_GOALS[goal][0]));
+    const next = options[options.indexOf(campaignGoal) + 1] ?? options[0];
+    if (next) selectGoal(next, false);
+  }
+
+  const playback = startStudioPlayback(recommendation, style.querySelector("[data-campaign-playback]"),
+    advanceRecommendation, () => !!drag || (requested === chosen && !!requested && !failed.has(requested)) ||
+      !!style.querySelector(":focus-visible:not([data-campaign-playback])"), { pauseOnHover: false });
 
   function click(event) {
     const button = event.target.closest("button");
     if (!button) return;
+    if (style.contains(button)) playback.reset();
     const { campaignJump, campaignGoal: goal, campaignPose, campaignRotate } = button.dataset;
     if (button.hasAttribute("data-story-step")) {
       seekStory(Number(button.dataset.storyStep));
@@ -428,21 +453,16 @@ function mountCampaign() {
       return;
     }
     if (campaignJump || storyAdvance) {
-      const section = root.querySelector("#campaign-style");
       if (VM.menu) {
         VM.menu = false;
         showCampaignMenu(false);
       }
-      section.focus({ preventScroll: true });
-      section.scrollIntoView({ behavior: motion.matches ? "instant" : "smooth", block: "start" });
+      style.focus({ preventScroll: true });
+      style.scrollIntoView({ behavior: motion.matches ? "instant" : "smooth", block: "start" });
       return;
     }
-    if (goal && goal !== campaignGoal) {
-      campaignGoal = goal;
-      for (const option of root.querySelectorAll("[data-campaign-goal]")) {
-        option.setAttribute("aria-pressed", String(option === button));
-      }
-      refreshRecommendation();
+    if (goal) {
+      selectGoal(goal, true);
       return;
     }
     const figure = button.closest("[data-campaign-3d]");
@@ -483,6 +503,7 @@ function mountCampaign() {
 
   root.addEventListener("click", click, { signal });
   header.addEventListener("click", click, { signal });
+  style.addEventListener("pointerdown", playback.reset, { passive: true, signal });
   root.addEventListener("pointerdown", dragStart, { signal });
   root.addEventListener("pointermove", dragMove, { signal });
   root.addEventListener("pointerup", dragEnd, { signal });
@@ -519,6 +540,7 @@ function mountCampaign() {
     },
     dispose() {
       controller.abort();
+      playback.dispose();
       if (scheduled) cancelAnimationFrame(scheduled);
       renderer?.dispose();
     },
