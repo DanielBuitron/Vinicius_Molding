@@ -90,7 +90,7 @@ function campaignName(item) {
 
 function campaignFigure(item) {
   return `<figure class="campaign-figure campaign-figure-style">
-    ${catalogPhoto(item, campaignName(item), true, { autoplay: false })}
+    ${catalogPhoto(item, campaignName(item), true, { autoplay: false, cutoutsOnly: true })}
   </figure>`;
 }
 

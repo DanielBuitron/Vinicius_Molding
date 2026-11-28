@@ -212,8 +212,9 @@ function catalogContents(product) {
   return "";
 }
 
-function catalogPhoto(product, alt, linked, { autoplay = true } = {}) {
-  const photos = studioPhotoChoices(product.id);
+function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
+  const photos = studioPhotoChoices(product.id).filter((photo) => !cutoutsOnly || photo.cutout);
+  if (cutoutsOnly && !photos.length) return "";
   const studio = photos.length > 0;
   if (!studio) photos.push({ src: product.image || "", small: product.image || "", label: t("gallery.front") });
   const cover = photos[0];
