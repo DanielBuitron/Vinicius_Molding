@@ -1556,6 +1556,15 @@ textarea { min-height: 90px; resize: vertical; }
 .site-footer img { height: 48px; margin-bottom: 8px; }
 .site-footer a { display: block; padding: 4px 0; }
 .site-footer a:hover { color: var(--red); }
+.site-footer .footer-social-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  min-height: 40px;
+}
+.footer-social-link svg { display: block; flex: 0 0 20px; }
+.footer-social-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 3px; }
 .site-footer strong { font-family: var(--display); font-size: 22px; color: #fff; }
 .site-footer .footer-locale { grid-column: 1 / -1; justify-self: start; }
 .checkout-layout h1 { margin: 0; font: 650 clamp(28px, 4vw, 45px)/1.1 var(--display); letter-spacing: -.04em; }

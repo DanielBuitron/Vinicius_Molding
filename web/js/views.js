@@ -40,8 +40,20 @@ function shellPublic(content) {
       </div>
       <div>
         <strong>${t("footer.social")}</strong>
-        <a href="https://www.instagram.com/viniciusmolding/" target="_blank" rel="noopener noreferrer">Instagram</a>
-        <a href="https://www.tiktok.com/@viniciusmolding" target="_blank" rel="noopener noreferrer">TikTok</a>
+        <a class="footer-social-link" href="https://www.instagram.com/viniciusmolding/" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+            <rect x="3" y="3" width="18" height="18" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="17.5" cy="6.7" r="1.1" fill="currentColor"/>
+          </svg>
+          <span>Instagram</span>
+        </a>
+        <a class="footer-social-link" href="https://www.tiktok.com/@viniciusmolding" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+            <path fill="currentColor" d="M16.6 1c.45 2.9 2.12 4.63 5.02 4.84v3.36c-1.68.16-3.15-.39-4.85-1.41v6.29c0 7.99-8.71 10.48-12.21 4.76-2.25-3.67-.88-10.1 6.25-10.36v3.54c-.54.09-1.12.22-1.65.4-1.59.54-2.49 1.56-2.24 3.36.48 3.44 6.8 4.46 6.27-2.25V1h3.41Z"/>
+          </svg>
+          <span>TikTok</span>
+        </a>
       </div>
       ${localeControlsHtml("footer-locale")}
     </footer>`;
