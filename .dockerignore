@@ -1,0 +1,31 @@
+.git
+.idea
+.tools
+.env
+config.json
+**/__pycache__
+**/*.pyc
+**/*.log
+
+# Sources and previews used to produce the web assets.
+Catalogo Vinicius Molding
+Diseño_nomenclatura
+diseños
+_reel_frames
+_make_short.py
+_peek_vids.py
+web/assets/3d
+web/assets/faces
+web/kids-still.html
+web/prueba-cera.html
+web/productos_3d/*/referencias
+web/productos_3d/INVENTARIO.txt
+web/js/volume-textures.local.js
+
+# Runtime state is provisioned by Compose.
+data
+wa-bridge/auth
+wa-bridge/node_modules
+backend/db.sqlite3
+backend/staticfiles
+tests

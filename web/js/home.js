@@ -13,14 +13,6 @@ const CAMPAIGN_COPY = {
   care: ["Cuidado capilar", "Hair care", "头发护理"],
   product: ["Ver ficha", "View product", "查看产品"],
   add: ["Añadir al carrito", "Add to cart", "加入购物车"],
-  closed: ["Cerrado", "Closed", "闭合"],
-  inside: ["Interior", "Inside", "内部"],
-  rotate: ["Girar 360°", "Rotate 360°", "旋转 360°"],
-  rotateLeft: ["Girar a la izquierda", "Rotate left", "向左旋转"],
-  rotateRight: ["Girar a la derecha", "Rotate right", "向右旋转"],
-  view3d: ["Ver en 3D", "View in 3D", "查看 3D"],
-  loading3d: ["Cargando el visor", "Loading viewer", "正在加载查看器"],
-  unavailable3d: ["El visor no está disponible. Puedes explorar la foto y la ficha del producto.", "The viewer is unavailable. You can explore the product photo and details.", "查看器不可用。你可以查看产品照片和详情。"],
   all: ["Ver catálogo completo", "View full catalog", "查看完整目录"],
   use: ["Modo de uso", "Directions", "使用方法"],
   waxBenefit: ["Define y moldea con brillo medio.", "Shapes and defines with medium shine.", "塑造线条，呈现中等光泽。"],
@@ -42,7 +34,6 @@ const CAMPAIGN_ACCENTS = {
   "cera-brillo": "#e52c3b", "cera-fibra": "#585e65", pasta: "#00c8c2", pomada: "#a4d800",
   "cera-kids": "#ffd300", "shampoo-proteccion": "#e52c3b",
 };
-const CAMPAIGN_POSTER = "assets/inicio/cera-cerrada.webp";
 const CAMPAIGN_WAXES = { "cera-brillo": "cera", "cera-fibra": "cera-fibra", "cera-kids": "cera-kids" };
 const CAMPAIGN_STORY = [
   { at: 0, preview: "caja", label: ["Caja", "Box", "包装盒"],
@@ -98,25 +89,8 @@ function campaignName(item) {
 }
 
 function campaignFigure(item) {
-  const model = CATALOG_VOLUME_LINES.has(item.category);
-  const main = studioCover(item.id) || item.image;
-  const closed = item.id === "cera-brillo" ? ` data-campaign-closed="${CAMPAIGN_POSTER}"` : "";
-  return `<figure class="campaign-figure campaign-figure-style" data-campaign-figure="style"
-      data-product="${esc(item.id)}" data-cover="${esc(main)}"${closed}${model ? " data-campaign-3d" : ""}>
-    <div class="campaign-visual" data-campaign-visual${model ? ` aria-label="${esc(campaignName(item))}"` : ""}>
-      <img class="campaign-poster" src="${esc(main)}" alt="${esc(campaignName(item))}" draggable="false" decoding="async" loading="lazy">
-    </div>
-    ${model ? `<div class="campaign-view-tools">
-      <button type="button" data-campaign-enable>${campaignText("view3d")}</button>
-      <div class="campaign-view-controls" hidden>
-        <button type="button" data-campaign-pose="cerrado" aria-pressed="false" hidden>${campaignText("closed")}</button>
-        <button type="button" data-campaign-pose="completo" aria-pressed="true" hidden>${campaignText("inside")}</button>
-        <button type="button" data-campaign-rotate="-1" aria-label="${campaignText("rotateLeft")}">‹</button>
-        <button type="button" data-campaign-rotate="1" aria-label="${campaignText("rotateRight")}">›</button>
-        <button type="button" data-campaign-rotate="full">${campaignText("rotate")}</button>
-      </div>
-    </div>` : ""}
-    <span class="sr-only" data-campaign-view-status role="status"></span>
+  return `<figure class="campaign-figure campaign-figure-style">
+    ${catalogPhoto(item, campaignName(item), true, { autoplay: false })}
   </figure>`;
 }
 
@@ -135,7 +109,7 @@ function campaignDetails(item, usage) {
     ${displayPrice ? `<p class="campaign-price">${esc(money(item.price))} <small>${esc(getCurrency())}</small></p>` : ""}
     <div class="campaign-actions">
       ${buy ? `<button type="button" class="campaign-primary" data-act="add" data-id="${esc(item.id)}" data-qty="1" ${item.stock > 0 ? "" : "disabled"}>${item.stock > 0 ? campaignText("add") : t("stock.out")}</button>` :
-        `<a class="campaign-primary" href="${waHref(t("wa.product", { name }))}" target="_blank" rel="noopener">${t("product.ask")}</a>`}
+        `<a class="campaign-primary" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${t("product.askPrice")}</a>`}
       <a class="campaign-link" href="#/producto/${esc(item.id)}">${campaignText("product")} <span aria-hidden="true">→</span></a>
     </div>
   </div>`;
@@ -168,13 +142,11 @@ function viewCampaign() {
             <p class="campaign-story-mobile-hint" aria-hidden="true">↓ ${campaignText("scroll")}</p>
             <a class="campaign-link" href="#/catalogo">${t("nav.askCatalog")} <span aria-hidden="true">→</span></a>
           </div>
-          <figure class="campaign-figure campaign-story-figure" data-campaign-figure="hero" data-product="${waxId}"
-            data-cover="${firstFrame}" data-campaign-3d>
-            <div class="campaign-visual" data-campaign-visual>
-              <img class="campaign-poster" src="${firstFrame}" alt="${esc(heroName)}"
+          <figure class="campaign-figure campaign-story-figure" data-product="${waxId}" data-product-name="${esc(heroName)}">
+            <a class="campaign-visual" href="#/producto/${waxId}">
+              <img class="campaign-poster" src="${firstFrame}" alt="${esc(heroName + " · " + campaignLocalized(CAMPAIGN_STORY[0].label))}"
                 width="960" height="960" fetchpriority="high" decoding="async">
-            </div>
-            <span class="sr-only" data-campaign-view-status role="status"></span>
+            </a>
           </figure>
           <div class="campaign-story-editorial">
             ${CAMPAIGN_STORY.map((scene, index) => `<article class="campaign-chapter" data-campaign-chapter="${index}" ${index ? "hidden" : ""}>
@@ -225,7 +197,9 @@ function mountCampaign() {
     campaignIntroduced = true;
   }
   const hero = root.querySelector("[data-campaign-hero]");
-  const waxId = hero.querySelector("[data-campaign-figure]").dataset.product;
+  const figure = hero.querySelector(".campaign-story-figure");
+  const waxId = figure.dataset.product;
+  const openingHost = figure.querySelector(".campaign-visual");
   const pin = hero.querySelector(".campaign-story-pin");
   const poster = hero.querySelector(".campaign-poster");
   const chapters = [...hero.querySelectorAll("[data-campaign-chapter]")];
@@ -236,120 +210,50 @@ function mountCampaign() {
   const recommendation = style.querySelector("[data-campaign-recommendation]");
   const goals = [...style.querySelectorAll("[data-campaign-goal]")];
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  const pointer = matchMedia("(hover: hover) and (pointer: fine)");
-  const connection = navigator.connection;
-  const manuallyEnabled = new Set();
-  const failed = new WeakSet();
-  const poses = new WeakMap();
-  let figures = [];
-  let renderer, active, chosen, requested, changeId = 0, scheduled = 0;
-  let idle, hardFailure = false;
-  let lookX = 0, lookY = 0, drag;
+  let scheduled = 0;
+  let lookX = 0;
+  let lookY = 0;
   let storyChapter = 0;
+  let opening;
+  let openingRequested = false;
+  let openingVisible = false;
 
-  function showStatus(figure, key) {
-    figure.querySelector("[data-campaign-view-status]").textContent = campaignText(key);
-  }
-
-  function setLive(figure, live) {
-    figure.toggleAttribute("data-campaign-live", live);
-    const visual = figure.querySelector("[data-campaign-visual]");
-    if (!live && figure.dataset.campaignFigure === "hero") poster.src = storyAsset(waxId, CAMPAIGN_STORY[storyChapter]);
-    if (live && figure.dataset.campaignFigure !== "hero") visual.tabIndex = 0;
-    else visual.removeAttribute("tabindex");
-    const enable = figure.querySelector("[data-campaign-enable]");
-    if (enable) {
-      enable.hidden = live || failed.has(figure) || hardFailure;
-      enable.disabled = false;
-      enable.textContent = campaignText("view3d");
-      figure.querySelector(".campaign-view-controls").hidden = !live;
-    }
-  }
-
-  function leaveModel() {
-    if (active) setLive(active, false);
-    active = null;
-    drag = null;
-    renderer?.detach();
-  }
-
-  function selectPose(figure, pose) {
-    poses.set(figure, pose);
-    for (const button of figure.querySelectorAll("[data-campaign-pose]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.campaignPose === pose));
-    }
-    const img = figure.querySelector("img");
-    const fallback = pose === "cerrado" && figure.dataset.campaignClosed;
-    img.src = fallback || figure.dataset.cover;
-    if (active === figure) renderer.pose(pose, !motion.matches);
-  }
-
-  async function mountModel(figure, job) {
+  async function loadOpening() {
+    if (openingRequested || motion.matches || navigator.connection?.saveData || signal.aborted) return;
+    openingRequested = true;
     try {
       await loadStoreVolume();
-      if (signal.aborted || job !== changeId) return;
+      if (signal.aborted || motion.matches) return;
       await loadVolumeEngine();
-      if (signal.aborted || job !== changeId) return;
-      const model = await buildVolume(figure.dataset.cover, figure.dataset.product);
-      if (signal.aborted || job !== changeId) return;
-      if (!model) throw new Error("Producto sin modelo");
-      if (!renderer) {
-        try { renderer = createCampaignVolume(); } catch (error) { hardFailure = true; throw error; }
-      }
-      const isHero = figure.dataset.campaignFigure === "hero";
-      const host = figure.querySelector("[data-campaign-visual]");
-      renderer.mount(host, model, poses.get(figure) || (isHero ? "cerrado" : "completo"), isHero,
-        CAMPAIGN_ACCENTS[figure.dataset.product] || "#585e65");
-      active = figure;
-      figure.querySelectorAll("[data-campaign-pose]").forEach((button) => { button.hidden = !model.frameParts; });
-      setLive(figure, true);
-      const canvas = host.querySelector("canvas");
-      if (!canvas.dataset.campaignBound) {
-        canvas.dataset.campaignBound = "true";
-        canvas.addEventListener("webglcontextlost", () => {
-          hardFailure = true;
-          if (active) showStatus(active, "unavailable3d");
-          leaveModel();
-          figures.forEach((item) => setLive(item, false));
-        }, { signal });
-      }
-      if (requested === figure) {
-        host.focus({ preventScroll: true });
-        requested = null;
-      }
+      const model = await buildVolume(storyAsset(waxId, CAMPAIGN_STORY[0]), waxId);
+      if (signal.aborted || motion.matches || !model?.frameParts) return;
+      opening = createCampaignVolume();
+      opening.mount(openingHost, model, "cerrado", true, CAMPAIGN_ACCENTS[waxId]);
+      const mounted = opening;
+      openingHost.querySelector("canvas").addEventListener("webglcontextlost", () => {
+        if (opening === mounted) releaseOpening();
+      }, { once: true, signal });
+      figure.setAttribute("data-campaign-live", "");
       schedule();
     } catch (_) {
-      if (signal.aborted || job !== changeId) return;
-      failed.add(figure);
-      if (requested === figure) {
-        showStatus(figure, "unavailable3d");
-        figure.querySelector("[data-campaign-view-status]").classList.add("campaign-visible-status");
-      }
-      if (hardFailure) figures.forEach((item) => setLive(item, false));
-      else setLive(figure, false);
+      releaseOpening();
+    } finally {
+      if (!opening && motion.matches) openingRequested = false;
     }
   }
 
-  function display(figure) {
-    if (figure === chosen) return;
-    const old = chosen;
-    chosen = figure;
-    const job = ++changeId;
-    if (old && old !== active) setLive(old, false);
-    leaveModel();
-    if (!figure) return;
-    const enable = figure.querySelector("[data-campaign-enable]");
-    if (enable) {
-      enable.disabled = true;
-      enable.textContent = campaignText("loading3d");
-    }
-    mountModel(figure, job);
+  function releaseOpening() {
+    opening?.dispose();
+    opening = undefined;
+    figure.removeAttribute("data-campaign-live");
   }
 
-  function automatic() {
-    return idle && !motion.matches && pointer.matches && !connection?.saveData &&
-      !/^(slow-)?2g$/.test(connection?.effectiveType || "") && !(navigator.deviceMemory > 0 && navigator.deviceMemory < 4);
-  }
+  const openingObserver = new IntersectionObserver(([entry]) => {
+    openingVisible = entry.isIntersecting;
+    if (openingVisible) loadOpening();
+    schedule();
+  });
+  openingObserver.observe(figure);
 
   function storyPosition() {
     const range = hero.getBoundingClientRect();
@@ -371,52 +275,28 @@ function mountCampaign() {
     storyNext.textContent = index === 0 ? campaignText("scroll") :
       (index === CAMPAIGN_STORY.length - 1 ? campaignText("discover") : campaignLocalized(CAMPAIGN_STORY[index + 1].label));
     mobileHint.textContent = "↓ " + storyNext.textContent;
-    if (active?.dataset.campaignFigure !== "hero") poster.src = storyAsset(waxId, CAMPAIGN_STORY[index]);
+    const scene = CAMPAIGN_STORY[index];
+    poster.src = storyAsset(waxId, scene);
+    poster.alt = figure.dataset.productName + " · " + campaignLocalized(scene.label);
   }
 
   function update() {
     scheduled = 0;
-    const height = window.innerHeight;
     const { progress } = storyPosition();
     setStoryChapter(progress >= 0.91 ? 3 : progress >= 0.58 ? 2 : progress >= 0.27 ? 1 : 0);
     hero.style.setProperty("--story-progress", String(progress));
     hero.style.setProperty("--light-x", `${50 + lookX * 4 - progress * 5}%`);
-
-    let nearest = null;
-    let best = 0;
-    if (!document.hidden && !hardFailure) for (const figure of figures) {
-      const story = figure.dataset.campaignFigure === "hero";
-      const enabled = manuallyEnabled.has(figure.dataset.campaignFigure) || automatic() ||
-        (story && idle && !motion.matches && !connection?.saveData && !/^(slow-)?2g$/.test(connection?.effectiveType || ""));
-      if (!enabled || failed.has(figure)) continue;
-      const rect = figure.getBoundingClientRect();
-      const visible = Math.min(height, rect.bottom) - Math.max(0, rect.top);
-      if (visible <= 0 || visible < Math.min(rect.height * 0.3, height * 0.2)) continue;
-      const score = visible / Math.min(height, rect.height) + (figure === active ? 0.06 : 0);
-      if (score > best || figure === requested || figure === drag?.figure) {
-        best = (figure === requested || figure === drag?.figure) ? Infinity : score;
-        nearest = figure;
-      }
-    }
-    display(nearest);
-    if (active?.dataset.campaignFigure === "hero" && !motion.matches) renderer.compose(progress, lookX, lookY);
+    if (openingVisible) opening?.compose(progress, lookX, lookY);
   }
 
   function schedule() {
     if (!scheduled && !signal.aborted) scheduled = requestAnimationFrame(update);
   }
 
-  function registerFigures() {
-    figures = [...root.querySelectorAll("[data-campaign-3d]")];
-    if (chosen && !chosen.isConnected) display(null);
-    schedule();
-  }
-
   function refreshRecommendation(announce = true) {
     const markup = campaignRecommendation();
     if (recommendation.innerHTML !== markup) recommendation.innerHTML = markup;
     if (announce) root.querySelector("[data-campaign-announcement]").textContent = recommendation.querySelector(".campaign-detail h3")?.textContent || "";
-    registerFigures();
   }
 
   function selectGoal(goal, announce) {
@@ -435,14 +315,13 @@ function mountCampaign() {
   }
 
   const playback = startStudioPlayback(recommendation, style.querySelector("[data-campaign-playback]"),
-    advanceRecommendation, () => !!drag || (requested === chosen && !!requested && !failed.has(requested)) ||
-      !!style.querySelector(":focus-visible:not([data-campaign-playback])"), { pauseOnHover: false });
+    advanceRecommendation, () => !!style.querySelector(":focus-visible:not([data-campaign-playback])"));
 
   function click(event) {
     const button = event.target.closest("button");
     if (!button) return;
     if (style.contains(button)) playback.reset();
-    const { campaignJump, campaignGoal: goal, campaignPose, campaignRotate } = button.dataset;
+    const { campaignJump, campaignGoal: goal } = button.dataset;
     if (button.hasAttribute("data-story-step")) {
       seekStory(Number(button.dataset.storyStep));
       return;
@@ -461,79 +340,32 @@ function mountCampaign() {
       style.scrollIntoView({ behavior: motion.matches ? "instant" : "smooth", block: "start" });
       return;
     }
-    if (goal) {
-      selectGoal(goal, true);
-      return;
-    }
-    const figure = button.closest("[data-campaign-3d]");
-    if (!figure) return;
-    if (button.hasAttribute("data-campaign-enable")) {
-      manuallyEnabled.add(figure.dataset.campaignFigure);
-      requested = figure;
-      schedule();
-    } else if (campaignPose) selectPose(figure, campaignPose);
-    else if (campaignRotate && active === figure) {
-      const turn = campaignRotate === "full" ? (motion.matches ? Math.PI : 2 * Math.PI) : Number(campaignRotate) * (Math.PI / 6);
-      renderer.turn(0, turn, motion.matches);
-    }
-  }
-
-  function dragStart(event) {
-    const visual = event.target.closest("[data-campaign-visual]");
-    if (!active || active.dataset.campaignFigure === "hero" || !visual || !active.contains(visual) || event.button !== 0 || !event.isPrimary) return;
-    drag = { figure: active, id: event.pointerId, x: event.clientX, y: event.clientY };
-    visual.setPointerCapture(event.pointerId);
-  }
-
-  function dragMove(event) {
-    if (!drag || event.pointerId !== drag.id) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-    if (dx || dy) renderer.turn(event.pointerType === "touch" ? 0 : dy * 0.007, dx * 0.011, motion.matches);
-  }
-
-  function dragEnd(event) {
-    if (event.pointerId === drag?.id) {
-      drag = null;
-      schedule();
-    }
+    if (goal) selectGoal(goal, true);
   }
 
   root.addEventListener("click", click, { signal });
   header.addEventListener("click", click, { signal });
   style.addEventListener("pointerdown", playback.reset, { passive: true, signal });
-  root.addEventListener("pointerdown", dragStart, { signal });
-  root.addEventListener("pointermove", dragMove, { signal });
-  root.addEventListener("pointerup", dragEnd, { signal });
-  root.addEventListener("pointercancel", dragEnd, { signal });
-  root.addEventListener("lostpointercapture", dragEnd, { signal });
-  root.addEventListener("keydown", (event) => {
-    if (!active?.contains(event.target) || !event.target.matches("[data-campaign-visual]")) return;
-    const delta = { ArrowLeft: [0, -0.24], ArrowRight: [0, 0.24], ArrowUp: [-0.18, 0], ArrowDown: [0.18, 0] }[event.key];
-    if (!delta) return;
-    event.preventDefault();
-    renderer.turn(...delta, motion.matches);
-  }, { signal });
   hero.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse" || drag || motion.matches) return;
+    if (event.pointerType !== "mouse" || motion.matches) return;
     const bounds = hero.getBoundingClientRect();
     lookX = 2 * (event.clientX - bounds.left) / bounds.width - 1;
-    lookY = 2 * (event.clientY - bounds.top) / bounds.height - 1;
+    const frame = pin.getBoundingClientRect();
+    lookY = 2 * (event.clientY - frame.top) / frame.height - 1;
     schedule();
   }, { signal });
   hero.addEventListener("pointerleave", () => { lookX = lookY = 0; schedule(); }, { signal });
   window.addEventListener("scroll", schedule, { passive: true, signal });
   window.addEventListener("resize", schedule, { signal });
   document.addEventListener("visibilitychange", schedule, { signal });
-  motion.addEventListener("change", schedule, { signal });
-  pointer.addEventListener("change", schedule, { signal });
-
-  const ready = () => { if (!signal.aborted) { idle = true; schedule(); } };
-  if ("requestIdleCallback" in window) requestIdleCallback(ready, { timeout: 900 });
-  else setTimeout(ready, 300);
-  registerFigures();
+  motion.addEventListener("change", () => {
+    if (motion.matches) {
+      if (opening) openingRequested = false;
+      releaseOpening();
+    } else if (openingVisible) loadOpening();
+    schedule();
+  }, { signal });
+  schedule();
   campaignController = {
     refresh() {
       refreshRecommendation(false);
@@ -541,8 +373,9 @@ function mountCampaign() {
     dispose() {
       controller.abort();
       playback.dispose();
+      openingObserver.disconnect();
+      releaseOpening();
       if (scheduled) cancelAnimationFrame(scheduled);
-      renderer?.dispose();
     },
   };
 }

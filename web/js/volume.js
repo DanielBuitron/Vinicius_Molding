@@ -2,7 +2,6 @@
 const volumeViewers = [];
 const kidsViewers = [];
 const volumeModels = new Map();
-let volumeJob = 0;
 let volumeLogo = null;
 let volumeWord = null;
 let localVolumeTextures;
@@ -102,98 +101,23 @@ const KIT_PARTS = {
   "kit-restaurador": ["shampoo-proteccion", "tonico"],
 };
 
-function releaseVolumes() {
-  while (volumeViewers.length) volumeViewers.pop().dispose();
-}
-
-function mountOrbits(job) {
-  document.querySelectorAll("[data-orbit]").forEach((el) => {
-    if (el.dataset.flat === "1") return;
-    const img = el.querySelector("img");
-    if (!img) return;
-    buildVolume(img.getAttribute("src"), el.dataset.id).then((model) => {
-      if (job !== volumeJob || !el.isConnected || !model) return;
-      volumeViewers.push(attachVolume(el, model));
-      pumpVolumes();
-    }).catch((error) => {
-      console.error(error);
-    });
-  });
-}
-
-async function mountVolumes() {
-  releaseVolumes();
-  volumeJob += 1;
-  const job = volumeJob;
-  if (mountVolumes.observer) mountVolumes.observer.disconnect();
-  const nodes = [...document.querySelectorAll("[data-orbit]")];
-  if (!nodes.length) return;
-  try { await loadVolumeEngine(); } catch (_) { return; }
-  if (job !== volumeJob) return;
-  const maxLive = 8;
-  const active = [];
-  const distance = (el) => {
-    const rect = el.getBoundingClientRect();
-    return Math.abs(rect.top + rect.height / 2 - window.innerHeight / 2);
-  };
-
-  const drop = (el) => {
-    el._token = (el._token || 0) + 1;
-    const viewer = el._viewer;
-    if (viewer) {
+async function mountProductVolume(element, signal) {
+  await loadVolumeEngine();
+  if (signal.aborted) return;
+  const model = await buildVolume(element.querySelector("img").getAttribute("src"), element.dataset.id);
+  if (signal.aborted) return;
+  if (!model) throw new Error("No se encontró el envase 3D.");
+  const viewer = attachVolume(element, model);
+  volumeViewers.push(viewer);
+  pumpVolumes();
+  return {
+    dispose() {
       const index = volumeViewers.indexOf(viewer);
-      if (index >= 0) volumeViewers.splice(index, 1);
+      if (index === -1) return;
+      volumeViewers.splice(index, 1);
       viewer.dispose();
-      el._viewer = null;
-    }
-    delete el.dataset.solid;
-    delete el.dataset.loading;
-    const card = el.querySelector(".orbit-card");
-    if (card) card.style.visibility = "";
-    const index = active.indexOf(el);
-    if (index >= 0) active.splice(index, 1);
+    },
   };
-
-  const take = (el) => {
-    if (job !== volumeJob || !el.isConnected || el._viewer || el.dataset.loading === "1") return;
-    while (active.length >= maxLive) {
-      let worst = active[0];
-      active.forEach((item) => {
-        if (distance(item) > distance(worst)) worst = item;
-      });
-      drop(worst);
-    }
-    const img = el.querySelector("img");
-    if (!img) return;
-    const token = (el._token || 0) + 1;
-    el._token = token;
-    el.dataset.loading = "1";
-    active.push(el);
-    buildVolume(img.getAttribute("src"), el.dataset.id).then((model) => {
-      if (job !== volumeJob || el._token !== token || !el.isConnected || !model) {
-        const index = active.indexOf(el);
-        if (index >= 0 && !el._viewer) active.splice(index, 1);
-        if (el._token === token) delete el.dataset.loading;
-        return;
-      }
-      const viewer = attachVolume(el, model);
-      el._viewer = viewer;
-      delete el.dataset.loading;
-      volumeViewers.push(viewer);
-      pumpVolumes();
-    }).catch((error) => {
-      console.error(error);
-      if (el._token === token) delete el.dataset.loading;
-    });
-  };
-
-  mountVolumes.observer = new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (entry.isIntersecting) take(entry.target);
-      else drop(entry.target);
-    });
-  }, { rootMargin: "160px 0px" });
-  nodes.forEach((el) => mountVolumes.observer.observe(el));
 }
 
 function pumpVolumes() {
@@ -3055,6 +2979,7 @@ function attachVolume(el, model) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
   const catalogCard = Boolean(el.closest(".sku-shot, .pick"));
+  const productPackage = el.closest("[data-product-package]");
   const recording = Boolean(window.VM_RECORD);
   const renderer = new THREE.WebGLRenderer({
     alpha: true,
@@ -3146,7 +3071,7 @@ function attachVolume(el, model) {
 
   const resize = () => {
     const width = el.clientWidth || 300;
-    const reserved = catalogCard ? Math.max(22, (controls?.offsetHeight || 0) + 13) : 22;
+    const reserved = catalogCard || productPackage ? Math.max(22, (controls?.offsetHeight || 0) + 13) : 22;
     const height = Math.max(1, el.clientHeight - reserved);
     resizeVolumeRenderer(renderer, width, height, width > 340 ? 1.6 : 1,
       catalogCard ? 2.2 : 2.5, catalogCard ? 320_000 : 1_800_000);
@@ -3160,10 +3085,62 @@ function attachVolume(el, model) {
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const interactive = !el.hasAttribute("data-kids-stage");
   const startTime = performance.now();
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let held = false;
-  let still = !!model.hold || (model.sway && (!interactive || matchMedia("(prefers-reduced-motion: reduce)").matches));
+  let still = !!model.hold || motion.matches || (model.sway && !interactive);
+  let unboxing;
+  let openingStarted = null;
+
+  function showView(mode) {
+    openingStarted = null;
+    if (unboxing) unboxing.object.visible = false;
+    root.visible = true;
+    camera.position.y = 0;
+    camera.lookAt(0, 0, 0);
+    setCeraView(root, mode);
+    controls?.querySelectorAll("[aria-pressed]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.orbitAct === mode));
+    });
+    if (model.frameParts) {
+      target.x = home.x;
+      target.y = Math.round(root.rotation.y / (2 * Math.PI)) * (2 * Math.PI);
+      frameVisibleParts();
+    }
+  }
+
+  function playOpening() {
+    if (motion.matches) {
+      showView("abierto");
+      return;
+    }
+    if (!unboxing) {
+      unboxing = makeWaxUnboxing(model.object);
+      scene.add(unboxing.object);
+    }
+    unboxing.seek(0);
+    unboxing.object.visible = true;
+    root.visible = false;
+    controls?.querySelectorAll("[aria-pressed]").forEach((button) => button.setAttribute("aria-pressed", "false"));
+    openingStarted = performance.now();
+  }
+
+  function drawOpening(now) {
+    const progress = Math.min((now - openingStarted) / 2900, 1);
+    const reveal = kidsEase((progress - 0.13) / 0.27);
+    const overhead = kidsEase((progress - 0.09) / 0.31);
+    unboxing.seek(progress);
+    unboxing.object.rotation.set(0.22 + overhead * 0.40, -0.10 + progress * 0.19, 0);
+    camera.zoom = 1;
+    camera.updateProjectionMatrix();
+    camera.position.y = 0.56 * reveal;
+    camera.position.z = Math.max(5.7, 5.9 / camera.aspect) * (1 + reveal * 0.35);
+    camera.lookAt(0, camera.position.y, 0);
+    renderer.render(scene, camera);
+    if (progress === 1) showView("completo");
+  }
+
   el.addEventListener("pointerdown", (event) => {
-    if (!interactive || event.button !== 0 || event.target.closest("[data-orbit-act]")) return;
+    if (!interactive || openingStarted !== null || event.button !== 0 || event.target.closest("[data-orbit-act]")) return;
     held = true;
     el.classList.add("dragging");
     el._px = event.clientX;
@@ -3174,7 +3151,7 @@ function attachVolume(el, model) {
   el.addEventListener("pointerup", (event) => {
     held = false;
     el.classList.remove("dragging");
-    if ((el._moved || 0) < 8 && el.dataset.id && !event.target.closest("[data-orbit-act]")) {
+    if (!productPackage && (el._moved || 0) < 8 && el.dataset.id && !event.target.closest("[data-orbit-act]")) {
       location.hash = "#/producto/" + el.dataset.id;
     }
   });
@@ -3199,20 +3176,25 @@ function attachVolume(el, model) {
     event.preventDefault();
     event.stopPropagation();
     still = true;
+    const mode = act.dataset.orbitAct;
+    if (mode === "unbox") {
+      playOpening();
+      return;
+    }
+    if (mode === "cerrado" || mode === "abierto" || mode === "completo") {
+      showView(mode);
+      return;
+    }
+    if (openingStarted !== null) showView("completo");
     if (act.dataset.orbitAct === "up") target.x = 0.98;
     if (act.dataset.orbitAct === "down") target.x = -0.55;
     if (act.dataset.orbitAct === "spin") target.y += Math.PI * 2;
-    if (act.dataset.orbitAct === "cerrado" || act.dataset.orbitAct === "abierto" || act.dataset.orbitAct === "completo") {
-      setCeraView(root, act.dataset.orbitAct);
-      if (model.frameParts) {
-        target.x = home.x;
-        target.y = Math.round(root.rotation.y / (2 * Math.PI)) * (2 * Math.PI);
-        frameVisibleParts();
-      }
-    }
   });
   el.addEventListener("keydown", (event) => {
-    if (event.key.startsWith("Arrow")) still = true;
+    if (!event.key.startsWith("Arrow") || event.target !== el) return;
+    event.preventDefault();
+    if (openingStarted !== null) showView("completo");
+    still = true;
     const step = event.shiftKey ? 0.08 : 0.18;
     if (event.key === "ArrowLeft") target.y -= step;
     if (event.key === "ArrowRight") target.y += step;
@@ -3223,7 +3205,7 @@ function attachVolume(el, model) {
     target.x = home.x;
     target.y = home.y;
   });
-  el.addEventListener("wheel", (event) => {
+  if (!productPackage) el.addEventListener("wheel", (event) => {
     event.preventDefault();
     const next = camera.position.z * (event.deltaY > 0 ? 1.08 : 0.92);
     camera.position.z = clamp(next, sphere.radius * 1.15, sphere.radius * 8);
@@ -3253,6 +3235,10 @@ function attachVolume(el, model) {
       }
       if (recording) {
         renderer.render(scene, camera);
+        return;
+      }
+      if (openingStarted !== null) {
+        drawOpening(performance.now());
         return;
       }
       if (!held && !still) {

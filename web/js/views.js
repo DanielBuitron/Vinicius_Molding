@@ -4,18 +4,14 @@ function shellPublic(content) {
   const links = [["inicio", t("nav.home")], ["catalogo", t("nav.catalog")], ["testimonios", t("nav.voices")]];
   const home = page === "inicio";
   return `
-    <a class="wa-side" href="${waHref()}" target="_blank" rel="noopener" aria-label="${t("nav.advisor")}">${iconWhatsapp()}<span>${t("nav.advisor")}</span></a>
     <header class="site-header ${home ? "campaign-header" : ""}">
       <a class="brand" href="#/inicio"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
       <nav class="nav ${VM.menu ? "open" : ""}" id="site-navigation">
-        ${localeControlsHtml("nav-locale")}
         ${home ? `<button type="button" data-campaign-jump="style">${campaignText("discover")}</button>` : ""}
         ${links.filter(([id]) => !home || id !== "inicio").map(([id, label]) => `<a href="#/${id}" class="${page === id || (id === "catalogo" && page === "linea") ? "active" : ""}">${label}</a>`).join("")}
-        ${home ? `<a data-campaign-account href="${VM.user ? "#/panel/resumen" : "#/login"}">${t(VM.user ? "nav.panel" : "nav.loginShort")}</a>` : `<a href="#/login">${t("nav.panel")}</a>`}
       </nav>
       <div class="header-actions">
-        ${localeControlsHtml("bar-locale")}
-        ${home ? `<a class="campaign-mobile-link" href="#/catalogo">${t("nav.catalog")}</a>` : `<a class="btn touch" href="${waHref()}" target="_blank" rel="noopener">${t("nav.talk")}</a>`}
+        <a class="icon-btn header-whatsapp" href="${waHref()}" target="_blank" rel="noopener" aria-label="${t("nav.advisor")}">${iconWhatsapp()}<span>WhatsApp</span></a>
         <a class="icon-btn" href="#/carrito" aria-label="${t("nav.cart")}">${iconBag()}<span class="cart-count ${count ? "show" : ""}" data-cart-count>${count}</span></a>
         <button type="button" class="menu-toggle" data-act="menu" aria-label="${t("nav.menu")}" aria-controls="site-navigation" aria-expanded="${Boolean(VM.menu)}">${VM.menu ? iconClose() : iconMenu()}</button>
       </div>
@@ -42,6 +38,12 @@ function shellPublic(content) {
         <strong>${t("footer.advisor")}</strong>
         <a href="${waHref()}" target="_blank" rel="noopener">WhatsApp</a>
       </div>
+      <div>
+        <strong>${t("footer.social")}</strong>
+        <a href="https://www.instagram.com/viniciusmolding/" target="_blank" rel="noopener noreferrer">Instagram</a>
+        <a href="https://www.tiktok.com/@viniciusmolding" target="_blank" rel="noopener noreferrer">TikTok</a>
+      </div>
+      ${localeControlsHtml("footer-locale")}
     </footer>`;
 }
 
@@ -303,26 +305,31 @@ function catalogGroups(products = catalogProducts()) {
 }
 
 function catalogBuyRow(item, name) {
-  if (item.consultationOnly) {
-    return `<a class="btn small ghost" href="${waHref(t("wa.product", { name }))}" target="_blank" rel="noopener">${t("product.ask")}</a>`;
+  if (item.consultationOnly || !(Number(item.price) > 0)) {
+    return `<a class="btn small ghost" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${t("product.askPrice")}</a>`;
   }
   return `<span class="price">${priceLabel(item.price)}</span>
-    <button class="btn small" data-act="add" data-id="${esc(item.id)}" ${item.stock && Number(item.price) > 0 ? "" : "disabled"}>${t("catalog.add")}</button>`;
+    <button type="button" class="btn small" data-act="add" data-id="${esc(item.id)}" data-qty="1"
+      aria-label="${esc(t(item.stock > 0 ? "catalog.addNamed" : "stock.out", { name }))}" ${item.stock > 0 ? "" : "disabled"}>
+      ${t(item.stock > 0 ? "catalog.add" : "stock.out")}</button>`;
 }
 
-function catalogCard(item) {
+function catalogCard(item, index) {
   const name = productField(item, "name") || item.name;
-  const title = productField(item, "title") || name;
-  const finish = productField(item, "finish") || item.size;
-  const summary = productField(item, "summary") || item.summary || "";
+  const title = item.variantGroup === "tapete" ? t("product.barberMat") : productField(item, "title") || name;
+  const summary = catalogSummary(item);
+  const contents = catalogContents(item);
+  const details = `#/producto/${esc(item.id)}`;
   return `
-    <article class="sku folio-sku" style="--accent:${esc(item.accent)}">
-      <div class="sku-shot">${catalogMedia(item, name, true)}</div>
+    <article class="sku folio-sku" ${index >= 4 ? "data-catalog-overflow" : ""} style="--accent:${esc(item.accent)}">
+      <div class="sku-shot">${catalogPhoto(item, name, true)}</div>
       <div class="sku-body">
-        ${finish ? `<p class="kicker">${esc(finish)}</p>` : ""}
-        <h3><a href="#/producto/${esc(item.id)}">${esc(title)}</a></h3>
+        <h3><a href="${details}">${esc(title)}</a></h3>
         ${summary ? `<p class="sku-sum">${esc(summary)}</p>` : ""}
-        <div class="sku-row">${catalogBuyRow(item, name)}</div>
+        ${contents ? `<p class="sku-sum sku-contents">${esc(contents)}</p>` : ""}
+        <div class="sku-row">${item.variantGroup
+          ? `<a class="btn small ghost" href="${details}">${t("product.chooseVariant")}</a>`
+          : catalogBuyRow(item, name)}</div>
       </div>
     </article>`;
 }
@@ -331,38 +338,58 @@ function sortCatalogItems(items, mode) {
   const list = items.slice();
   if (mode === "price-asc" || mode === "price-desc") {
     const direction = mode === "price-asc" ? 1 : -1;
-    list.sort((a, b) => (Number(!!a.consultationOnly) - Number(!!b.consultationOnly)) ||
+    const priced = (item) => !item.consultationOnly && Number(item.price) > 0;
+    list.sort((a, b) => (Number(priced(b)) - Number(priced(a))) ||
       direction * (Number(a.price || 0) - Number(b.price || 0)));
+  } else if (mode === "name") {
+    list.sort((a, b) => String(productField(a, "name") || a.name || "").localeCompare(String(productField(b, "name") || b.name || ""), getLang()));
   } else {
-    list.sort((a, b) => String(productField(a, "name") || a.name || "").localeCompare(String(productField(b, "name") || b.name || ""), "es"));
+    list.sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0) || Number(!!b.featured) - Number(!!a.featured));
   }
   return list;
 }
 
 function viewCatalog() {
   const focus = VM.parts[1] || "";
-  const q = String((VM.catalogQuery || "")).trim().toLowerCase();
-  const sort = VM.catalogSort || "name";
+  const searchText = (value) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const q = searchText(VM.catalogQuery.trim());
+  const need = VM.catalogNeed && CATALOG_NEEDS[VM.catalogNeed];
+  const sort = VM.catalogSort;
   const products = catalogProducts();
-  const categories = catalogGroups(products);
+  const categories = catalogGroups(products.filter((item) => !need || need.includes(item.id)));
+  const counts = categories.map((group) => catalogVariantCards(group.items).length);
   const all = categories.map((group) => ({
     ...group,
-    items: sortCatalogItems(group.items.filter((item) => {
+    items: catalogVariantCards(sortCatalogItems(group.items.filter((item) => {
       if (!q) return true;
       const blob = [item.id, item.name, item.summary, item.description, item.finish, item.line, item.sku,
-        productField(item, "name"), productField(item, "finish")]
+        item.variantGroup === "tapete" ? t("product.barberMat") : "",
+        productField(item, "name"), productField(item, "finish"), catalogSummary(item), catalogContents(item)]
         .concat(item.ingredients || [])
-        .join(" ")
-        .toLowerCase();
-      return blob.includes(q);
-    }), sort),
+        .join(" ");
+      return searchText(blob).includes(q);
+    }), sort)),
   })).filter((group) => group.items.length);
   const groups = focus ? all.filter((group) => group.id === focus) : all;
-  const total = products.length;
+  const total = counts.reduce((sum, n) => sum + n, 0);
   const visible = groups.reduce((count, group) => count + group.items.length, 0);
+  const kitReview = TESTIMONIOS[0];
   return `
     <section class="section catalog desk-page" aria-label="${esc(t("catalog.title"))}">
-      <div class="catalog-intro">
+      <header class="catalog-intro">
+        <h1>${t("catalog.heading")}</h1>
+        <a class="catalog-trust" href="#/testimonios">
+          <span><strong>4.9 <span aria-hidden="true">★</span></strong> ${t("catalog.rating")}</span>
+          <span><strong>+1.000</strong> ${t("catalog.orders")}</span>
+        </a>
+        <div class="catalog-needs" role="group" aria-label="${t("catalog.need")}">
+          <h2>${t("catalog.need")}</h2>
+          <div class="catalog-need-options">
+            ${Object.keys(CATALOG_NEEDS).filter((key) => products.some((item) => CATALOG_NEEDS[key].includes(item.id))).map((key) =>
+              `<button type="button" class="chip" data-act="catalog-need" data-need="${key}" aria-pressed="${VM.catalogNeed === key}">${t("catalog.need." + key)}</button>`
+            ).join("")}
+          </div>
+        </div>
         <div class="catalog-tools">
           <label class="catalog-search">
             <span class="sr-only">${t("catalog.search")}</span>
@@ -371,30 +398,38 @@ function viewCatalog() {
           <label class="catalog-sort">
             <span>${t("catalog.sort")}</span>
             <select data-catalog-sort>
+              <option value="recommended" ${sort === "recommended" ? "selected" : ""}>${t("catalog.sort.recommended")}</option>
               <option value="name" ${sort === "name" ? "selected" : ""}>${t("catalog.sort.name")}</option>
               <option value="price-asc" ${sort === "price-asc" ? "selected" : ""}>${t("catalog.sort.priceAsc")}</option>
               <option value="price-desc" ${sort === "price-desc" ? "selected" : ""}>${t("catalog.sort.priceDesc")}</option>
             </select>
           </label>
         </div>
-        <div class="filters" role="tablist" aria-label="${t("catalog.title")}">
-          <a class="chip ${focus ? "" : "on"}" href="#/catalogo">${t("catalog.all")} <span>${total}</span></a>
-          ${categories.map((group) => `<a class="chip ${focus === group.id ? "on" : ""}" href="#/catalogo/${esc(group.id)}">${esc(group.name)} <span>${group.items.length}</span></a>`).join("")}
-        </div>
+        <nav class="filters" aria-label="${t("catalog.categories")}">
+          <a class="chip ${focus ? "" : "on"}" ${focus ? "" : 'aria-current="page"'} href="#/catalogo">${t("catalog.all")} <span>${total}</span></a>
+          ${categories.map((group, index) => `<a class="chip ${focus === group.id ? "on" : ""}" ${focus === group.id ? 'aria-current="page"' : ""} href="#/catalogo/${esc(group.id)}">${esc(group.name)} <span>${counts[index]}</span></a>`).join("")}
+        </nav>
         <p class="catalog-count">${t("catalog.count", { n: visible })}</p>
-      </div>
+      </header>
       ${groups.length ? groups.map((group) => `
         <section class="catalog-block" data-cat="${esc(group.id)}" id="cat-${esc(group.id)}">
           <div class="catalog-head">
             <div>
-              <h3>${esc(group.name)}</h3>
+              <h2>${esc(group.name)}</h2>
               <p>${esc(group.blurb || "")}</p>
             </div>
             <span class="catalog-head-count">${group.items.length}</span>
           </div>
-          <div class="sku-grid">
-            ${group.items.map((item) => catalogCard(item)).join("")}
+          <div class="sku-grid" id="products-${esc(group.id)}">
+            ${group.items.map(catalogCard).join("")}
           </div>
+          ${group.items.length > 4 ? `<button type="button" class="btn ghost catalog-expand" data-act="catalog-expand"
+            aria-controls="products-${esc(group.id)}" aria-expanded="false">${t("catalog.showMore", { n: group.items.length - 4 })}</button>` : ""}
+          ${group.id === "kits" ? `<figure class="catalog-review">
+            <span class="stars" aria-label="${t("voices.stars")}">★★★★★</span>
+            <blockquote>“${esc(ensureTextTranslated(kitReview.text, getLang()))}”</blockquote>
+            <figcaption>${esc(kitReview.name)} · ${esc(ensureTextTranslated(kitReview.product, getLang()))}</figcaption>
+          </figure>` : ""}
         </section>`).join("") : `<p class="catalog-empty">${t("catalog.empty")}</p>`}
     </section>`;
 }
@@ -407,7 +442,7 @@ function productCard(item) {
   const name = productField(item, "name") || item.name;
   const summary = productField(item, "summary") || item.summary;
   return `<article class="pick" style="--accent:${esc(item.accent)}">
-    ${catalogMedia(item, name, true)}
+    ${catalogPhoto(item, name, true)}
     <h3><a href="#/producto/${esc(item.id)}">${esc(name)}</a></h3>
     ${summary ? `<p>${esc(summary)}</p>` : ""}
     <div class="pick-row">${catalogBuyRow(item, name)}</div>
@@ -435,20 +470,22 @@ function viewProduct() {
   const qty = VM.qty[product.id] || 1;
   const name = productField(product, "name") || product.name;
   const finish = productField(product, "finish") || product.finish;
+  const summary = catalogSummary(product);
+  const contents = catalogContents(product);
   const description = productField(product, "description") || product.description;
-  const hold = product.hold ? `<div class="hold" aria-label="${t("product.hold", { n: product.hold })}">${[1, 2, 3, 4, 5].map((n) => `<i class="${n <= product.hold ? "on" : ""}"></i>`).join("")}</div>` : "";
-  const facts = product.consultationOnly ? [] : [
+  const priced = !product.consultationOnly && Number(product.price) > 0;
+  const facts = [
     [t("product.line"), product.line],
     [t("product.size"), product.size],
     [t("product.finish"), finish],
     [t("product.sku"), product.sku],
-  ];
-  const family = catalogProducts().filter((item) => item.category === product.category);
-  const priceDetails = product.consultationOnly ? "" : `
-    <div class="price" style="font-size:34px">${priceLabel(product.price)}</div>
-    <p class="fine">${Number(product.price) > 0 ? moneyAlt(product.price) : ""}</p>
-    ${stockLabel(product)}`;
-  const purchase = product.consultationOnly ? "" : `
+    [t("product.holdLabel"), product.hold ? t("product.holdValue", { n: product.hold }) : ""],
+  ].filter(([, value]) => value);
+  const variants = catalogVariants(product);
+  const priceDetails = priced ? `
+    <div class="price product-price">${priceLabel(product.price)}</div>
+    ${stockLabel(product)}` : "";
+  const purchase = !priced ? "" : `
     <div class="qty">
       <button type="button" data-act="qty" data-id="${esc(product.id)}" data-dir="-1">−</button>
       <span>${qty}</span>
@@ -457,23 +494,29 @@ function viewProduct() {
     <button class="btn" data-act="add" data-id="${esc(product.id)}" data-qty="${qty}" ${product.stock && Number(product.price) > 0 ? "" : "disabled"}>${t("product.add")}</button>`;
   return `
     <article class="product-stage" style="--accent:${esc(product.accent)}">
+      <div class="product-shot-lg">${catalogPhoto(product, name, false)}</div>
       <div class="product-copy">
         <a class="kicker" href="#/catalogo/${esc(product.category)}">${esc(categoryName(product.category))}</a>
         <h1>${esc(name)}</h1>
-        ${description ? `<p class="lede">${esc(description)}</p>` : ""}
+        ${summary ? `<p class="lede">${esc(summary)}</p>` : ""}
+        ${variants.length > 1 ? `<label class="product-variant">${t("product.chooseVariant")}
+          <select data-product-variant>
+            ${variants.map((item) => `<option value="${esc(item.id)}" ${item.id === product.id ? "selected" : ""}>${esc(
+              product.variantGroup === "tapete" ? productField(item, "name") || item.name : productField(item, "finish") || item.finish
+            )}</option>`).join("")}
+          </select>
+        </label>` : ""}
         ${priceDetails}
-        ${hold}
-        ${facts.length ? `<dl class="facts">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
-        <div class="meta">${(product.ingredients || []).map((item) => `<span class="tag">${esc(item)}</span>`).join("")}</div>
         <div class="buy-row">
           ${purchase}
-          <a class="btn ghost" href="${waHref(t("wa.product", { name }))}" target="_blank" rel="noopener">${t("product.ask")}</a>
+          <a class="btn ghost" href="${waHref(t(priced ? "wa.product" : "wa.price", { name }))}" target="_blank" rel="noopener">${t(priced ? "product.askWhatsapp" : "product.askPrice")}</a>
         </div>
+        ${description && description !== summary ? `<p class="product-description">${esc(description)}</p>` : ""}
+        ${contents ? `<p class="product-description">${esc(contents)}</p>` : ""}
+        ${facts.length ? `<dl class="facts">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
+        <div class="meta">${(product.ingredients || []).map((item) => `<span class="tag">${esc(item)}</span>`).join("")}</div>
       </div>
-      <div class="product-shot-lg">${catalogMedia(product, name, false)}</div>
-      <nav class="product-dots" aria-label="${t("product.more")}">
-        ${family.map((item) => `<a href="#/producto/${esc(item.id)}" class="${item.id === product.id ? "on" : ""}" aria-label="${esc(productField(item, "name") || item.name)}" style="--accent:${esc(item.accent)}"></a>`).join("")}
-      </nav>
+      ${productPackage(product, name)}
     </article>
     ${carousel(t("product.recommend"), recommendedFor(product))}`;
 }
@@ -676,14 +719,14 @@ function viewShop() {
 
 function viewCart() {
   const items = cartDetailed();
-  if (!items.length) return `<section class="page"><h2 class="block-title">${t("cart.empty")}</h2><a class="btn" href="#/inicio">${t("cart.back")}</a></section>`;
+  if (!items.length) return `<section class="page"><h1 class="block-title">${t("cart.empty")}</h1><a class="btn" href="#/catalogo">${t("cart.back")}</a></section>`;
   return `
     <section class="cart-layout">
       <div>
-        <h2 class="block-title" style="margin-bottom:16px">${t("cart.title")}</h2>
+        <h1 class="block-title" style="margin-bottom:16px">${t("cart.title")}</h1>
         ${items.map((item) => `
           <article class="line-item">
-            <img src="${esc(cutoutSrc(item.image))}" alt="">
+            <img src="${esc(studioPhotoChoices(item.id)[0]?.small || item.image)}" alt="" loading="lazy">
             <div>
               <strong>${esc(productField(item, "name") || item.name)}</strong>
               <div class="fine">${money(item.price)}</div>
@@ -706,7 +749,8 @@ function viewCart() {
         <p class="fine">${t("cur.trm", { rate: new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 }).format(usdRate()) + " COP" })}</p>
         <a class="btn full" href="#/pago">${t("cart.send")}</a>
       </aside>
-    </section>`;
+    </section>
+    ${carousel(t("cart.complements"), complementaryFor(items[items.length - 1]))}`;
 }
 
 function viewCheckout() {
@@ -715,37 +759,16 @@ function viewCheckout() {
   return `
     <section class="checkout-layout">
       <form class="form panel-card" data-form="checkout">
-        <h3>${t("checkout.title")}</h3>
+        <h1>${t("checkout.title")}</h1>
         <p class="fine">${t("checkout.fine")}</p>
-        <label>${t("checkout.name")}<input name="name" required></label>
-        <label>${t("checkout.phone")}<input name="phone" required inputmode="tel"></label>
-        <label>${t("checkout.city")}<input name="city" value="Cali"></label>
-        <label>${t("checkout.address")}<input name="address"></label>
-        <label>${t("checkout.note")}<textarea name="note" rows="3" placeholder="${t("checkout.notePh")}"></textarea></label>
+        <label>${t("checkout.name")}<input name="name" autocomplete="name" maxlength="80" required></label>
+        <label>${t("checkout.city")}<input name="city" autocomplete="address-level2" maxlength="80" required></label>
         <button class="btn" type="submit">${t("checkout.submit")}</button>
       </form>
       <aside class="summary">
         <h3>${money(cartTotal())}</h3>
         ${items.map((item) => `<div class="sum-row"><span>${item.qty} × ${esc(productField(item, "name") || item.name)}</span><span>${money(item.price * item.qty)}</span></div>`).join("")}
-        <p class="fine">${t("checkout.aside")}</p>
       </aside>
-    </section>`;
-}
-
-function viewQuoteReady() {
-  const quote = VM.pendingQuote;
-  if (!quote) return viewCheckout();
-  return `
-    <section class="section quote-ready">
-      <div class="kicker">Cotización de ${esc(quote.name)}</div>
-      <h2>Comprar con Vinicius</h2>
-      <video class="quote-video" src="assets/videos/cotizacion.mp4" playsinline hidden></video>
-      <div class="quote-benefits">
-        <p>Al comprar, el dinero de tu pedido queda en seguimiento. Si aparece un problema, se revisa según las políticas de la compra.</p>
-        <p class="fine">Este es el mensaje corto de 15 segundos. El guion se puede ajustar cuando lo definas.</p>
-      </div>
-      ${ratingForm()}
-      <button class="btn full" type="button" data-act="quote-send">Enviar cotización por WhatsApp</button>
     </section>`;
 }
 

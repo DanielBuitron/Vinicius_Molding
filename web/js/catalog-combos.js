@@ -41,8 +41,8 @@ const CATALOG_COMBOS = [
   ]],
 ].map(([id, accent, names, descriptions = []]) => {
   const [es, en, zh] = names.map((name, index) => {
-    const description = descriptions[index];
-    return description ? { name, summary: description, description } : { name };
+    const description = descriptions[index] || name;
+    return { name, summary: description, description };
   });
   return {
     ...es,
@@ -50,7 +50,7 @@ const CATALOG_COMBOS = [
     zh,
     id,
     accent,
-    category: "kits",
+    category: "combos",
     consultationOnly: true,
     image: studioCover(id),
   };

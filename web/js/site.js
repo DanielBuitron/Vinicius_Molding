@@ -18,7 +18,8 @@ function pieceLabel(n) {
 
 const CATALOG = [
   { id: "molding", name: "Línea Molding", blurb: "Ceras, pasta, pomada y gel para armar el peinado y sostenerlo." },
-  { id: "kits", name: "Kits y combos", blurb: "Rutinas completas de crecimiento, restauración y cuidado capilar." },
+  { id: "kits", name: "Kits", blurb: "Rutinas completas de crecimiento, restauración y cuidado capilar." },
+  { id: "combos", name: "Combos", blurb: "Productos que puedes comprar juntos." },
   { id: "limpieza", name: "Limpieza", blurb: "Shampoos sin sal y ducha íntima." },
   { id: "tratamiento", name: "Tratamiento", blurb: "Tónico para el cuero cabelludo y serum de barba." },
   { id: "kids", name: "Kids", blurb: "La cera de fibra, en una edición para los más jóvenes." },
@@ -90,7 +91,46 @@ function orbit(src, alt, id) {
   return productShot(src, alt, id);
 }
 
-const CATALOG_VOLUME_LINES = new Set(["molding", "limpieza", "tratamiento", "kids", "cuerpo"]);
+const OPENABLE_PACKAGES = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids"]);
+const PRODUCT_PACKAGES = new Set([...OPENABLE_PACKAGES, "pasta-minoxidil", "shampoo-proteccion", "shampoo-carbon",
+  "ducha-intima", "tonico", "tonico-minoxidil", "tonico-23", "serum-barba", "splash", "shaving-gel"]);
+const CATALOG_NEEDS = {
+  styling: ["cera-brillo", "cera-fibra", "pasta", "pomada", "pasta-minoxidil", "cera-kids"],
+  hair: ["shampoo-proteccion", "tonico", "tonico-minoxidil", "tonico-23", "kit-capilar", "kit-capilar-avanzado",
+    "kit-capilar-avanzado-plus", "kit-capilar-completo", "kit-12-5", "kit-crecimiento-23", "kit-organico",
+    "kit-organico-avanzado", "kit-restaurador", "shampoo-y-minoxidil-12-5"],
+  beard: ["serum-barba", "tonico", "tonico-minoxidil", "lapiz-para-barba", "kit-capilar-avanzado",
+    "kit-capilar-avanzado-plus", "kit-capilar-completo", "kit-12-5", "kit-organico", "kit-organico-avanzado"],
+  gray: ["gel-cubre-canas"],
+  dandruff: ["shampoo-carbon", "ducha-intima-y-shampoo-carbon"],
+};
+const KIT_CONTENTS = {
+  "kit-capilar": ["shampoo", "tonic125"],
+  "kit-capilar-avanzado": ["tonic23", "roller"],
+  "kit-capilar-avanzado-plus": ["shampoo", "tonic23", "roller"],
+  "kit-capilar-completo": ["shampoo", "tonic125", "roller"],
+  "kit-12-5": ["tonic125", "roller"],
+  "kit-crecimiento-23": ["shampoo", "tonic23"],
+  "kit-organico": ["shampoo", "organic", "roller"],
+  "kit-organico-avanzado": ["organic", "roller"],
+  "kit-restaurador": ["shampoo", "organic"],
+};
+const CATALOG_BENEFITS = {
+  "pasta-minoxidil": "minoxidilPaste",
+  "ducha-intima": "wash",
+  "tonico-23": "scalp",
+  splash: "refresh",
+  "shaving-gel": "shave",
+  "kit-capilar": "scalp",
+  "kit-capilar-avanzado": "hairBeard",
+  "kit-capilar-avanzado-plus": "hairBeard",
+  "kit-capilar-completo": "hairBeard",
+  "kit-12-5": "hairBeard",
+  "kit-crecimiento-23": "scalp",
+  "kit-organico": "hairBeard",
+  "kit-organico-avanzado": "hairBeard",
+  "kit-restaurador": "scalp",
+};
 const CATALOG_ADDITIONS = CATALOG_ACCESSORIES.concat(CATALOG_COMBOS, {
   id: "tonico-23",
   name: "Tónico Minoxidil 23%",
@@ -117,9 +157,13 @@ const LEGACY_ACCESSORIES = new Map(Object.entries({
 }));
 function catalogEntry(product) {
   const approved = CATALOG_ADDITIONS_BY_ID.get(product.id);
+  if (approved?.category === "combos") {
+    return { ...approved, ...product, category: "combos", consultationOnly: !(Number(product.price) > 0) };
+  }
   const image = String(product.image || "").split("?")[0].replace(/^\//, "");
-  if (approved?.category !== "accesorios" || (image && !image.startsWith("assets/products/" + product.id + "."))) {
-    return product;
+  if (approved?.category !== "accesorios") return product;
+  if (image && !image.startsWith("assets/products/" + product.id + ".")) {
+    return { ...product, variantGroup: approved.variantGroup };
   }
   return { ...product, ...approved, consultationOnly: !(Number(product.price) > 0) };
 }
@@ -133,7 +177,7 @@ function catalogProducts() {
   for (const product of CATALOG_ADDITIONS) {
     if (!products.has(product.id)) products.set(product.id, product);
   }
-  return [...products.values()];
+  return [...products.values()].filter((item) => !["kits", "combos"].includes(item.category) || Number(item.price) > 0);
 }
 
 function catalogProductById(id) {
@@ -142,31 +186,56 @@ function catalogProductById(id) {
   return product ? catalogEntry(product) : CATALOG_ADDITIONS_BY_ID.get(canonicalId);
 }
 
-function catalogPhoto(product, alt, linked) {
+function catalogVariants(product, products = catalogProducts()) {
+  return product.variantGroup ? products.filter((item) => item.variantGroup === product.variantGroup) : [];
+}
+
+function catalogVariantCards(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    if (!item.variantGroup) return true;
+    if (seen.has(item.variantGroup)) return false;
+    seen.add(item.variantGroup);
+    return true;
+  });
+}
+
+function catalogSummary(product) {
+  const benefit = CATALOG_BENEFITS[product.id];
+  if (benefit) return t("catalog.benefit." + benefit);
+  return productField(product, "summary") || product.summary || "";
+}
+
+function catalogContents(product) {
+  const components = KIT_CONTENTS[product.id];
+  if (components) return t("catalog.includes", { items: components.map((key) => t("catalog.component." + key)).join(" + ") });
+  return "";
+}
+
+function catalogPhoto(product, alt, linked, { autoplay = true } = {}) {
   const photos = studioPhotoChoices(product.id);
   const studio = photos.length > 0;
   if (!studio) photos.push({ src: product.image || "", small: product.image || "", label: t("gallery.front") });
   const cover = photos[0];
-  const style = studio ? "catalog-photo cutout" : "catalog-photo";
-  const image = `<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}" loading="${linked ? "lazy" : "eager"}" decoding="async" draggable="false">`;
+  const style = cover.cutout ? "catalog-photo cutout" : "catalog-photo";
+  const image = `<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}"
+    ${linked ? 'loading="lazy"' : 'fetchpriority="high"'} decoding="async" draggable="false">`;
   const slide = linked
     ? `<a class="${style}" href="#/producto/${esc(product.id)}">${image}</a>`
-    : `<button type="button" class="${style}" data-studio-zoom aria-label="${esc(t("gallery.zoom"))}">${image}</button>`;
+    : `<button type="button" class="${style}" data-studio-zoom aria-label="${esc(t("gallery.zoom"))}">
+      ${image}<span class="photo-zoom-sign" aria-hidden="true">+</span></button>`;
   const arrows = studio ? studioArrows() : "";
   return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
     <div class="photo-carousel-stage" data-photo-stage>${slide}${arrows}
       <span class="photo-carousel-count" data-photo-count aria-live="polite" ${studio ? "" : "hidden"}>1 / ${photos.length}</span>
-      ${studio ? `<button type="button" class="photo-carousel-playback" data-studio-playback aria-label="${esc(t("gallery.pause"))}">Ⅱ</button>` : ""}
+      ${studio && autoplay ? `<button type="button" class="photo-carousel-playback" data-studio-playback aria-label="${esc(t("gallery.pause"))}">Ⅱ</button>` : ""}
     </div>
-    ${linked ? "" : `<div class="photo-gallery-controls">
-      ${studio ? `<div class="photo-thumbnails">${photos.map((photo, index) =>
+    ${!linked && studio ? `<div class="photo-thumbnails">${photos.map((photo, index) =>
         `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}">
           <img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false"><span>${esc(photo.label)}</span>
         </button>`
       ).join("")}</div>` : ""}
-      <button type="button" data-studio-zoom>${esc(t("gallery.zoom"))}</button>
-    </div>
-    <dialog class="photo-gallery-dialog" aria-label="${esc(alt)}">
+    ${linked ? "" : `<dialog class="photo-gallery-dialog" aria-label="${esc(alt)}">
       <form method="dialog"><button type="submit">${esc(t("mag.close"))}</button></form>
       <div class="photo-carousel-stage" data-photo-stage><img alt="${esc(alt)}">${arrows}</div>
     </dialog>`}
@@ -178,37 +247,53 @@ function studioArrows() {
     <button type="button" class="photo-carousel-arrow next" data-photo-step="1" aria-label="${esc(t("gallery.next"))}">›</button>`;
 }
 
-function catalogMedia(product, alt, linked) {
-  return CATALOG_VOLUME_LINES.has(product.category)
-    ? catalogOrbit(product.image, alt, product.id)
-    : catalogPhoto(product, alt, linked);
+function productPackage(product, name) {
+  if (!PRODUCT_PACKAGES.has(product.id)) return "";
+  const parts = OPENABLE_PACKAGES.has(product.id) ? `
+    <button type="button" data-orbit-act="cerrado" aria-pressed="false">${t("package.closed")}</button>
+    <button type="button" data-orbit-act="abierto" aria-pressed="false">${t("package.open")}</button>
+    <button type="button" data-orbit-act="completo" aria-pressed="true">${t("package.full")}</button>
+    <button type="button" data-orbit-act="unbox">${t("package.unbox")}</button>` : "";
+  return `<details class="product-package" data-product-package>
+    <summary>${t("package.title")}</summary>
+    <div data-package-content></div>
+    <template>
+      <p class="package-status" role="status">${t("package.loading")}</p>
+      <div class="orbit" data-orbit data-id="${esc(product.id)}" tabindex="0" role="group"
+        aria-label="${esc(t("package.model", { name }))}">
+        <span class="orbit-shadow"></span>
+        <span class="orbit-scene"></span>
+        <span class="orbit-card"><img src="${esc(studioCover(product.id) || product.image)}" alt="${esc(name)}" decoding="async" draggable="false"></span>
+        <span class="orbit-tools" role="group" aria-label="${t("package.controls")}">
+          <button type="button" data-orbit-act="down">${t("package.bottom")}</button>
+          <button type="button" data-orbit-act="spin">${t("package.rotate")}</button>
+          <button type="button" data-orbit-act="up">${t("package.top")}</button>${parts}
+        </span>
+      </div>
+    </template>
+  </details>`;
 }
 
-function catalogOrbit(src, alt, id) {
-  const preview = studioCover(id) || (id === "pasta-minoxidil"
-    ? "assets/revista-productos/pasta-minoxidil.webp?v=4"
-    : cutoutSrc(src));
-  const img = `<img src="${esc(preview)}" alt="${esc(alt)}" loading="lazy" decoding="async" draggable="false">`;
-  const parts = typeof MOLDING_STAGE_ART !== "undefined" && Object.hasOwn(MOLDING_STAGE_ART, id) ? `
-      <button type="button" data-orbit-act="cerrado">Cerrado</button>
-      <button type="button" data-orbit-act="abierto">Abierto</button>
-      <button type="button" data-orbit-act="completo">Completo</button>` : "";
-  const tools = `<span class="orbit-tools">
-      <button type="button" data-orbit-act="down">Abajo</button>
-      <button type="button" data-orbit-act="spin">360</button>
-      <button type="button" data-orbit-act="up">Arriba</button>${parts}
-    </span>`;
-  return `<div class="orbit" data-orbit${id ? ` data-id="${esc(id)}"` : ""} tabindex="0" aria-label="${esc(alt)}">
-    <span class="orbit-shadow"></span>
-    <span class="orbit-scene"></span>
-    <span class="orbit-card">${img}</span>
-    ${tools}
-  </div>`;
+function complementaryFor(product) {
+  const byCategory = {
+    molding: ["shampoo-proteccion", "shampoo-carbon"],
+    kids: ["shampoo-proteccion"],
+    limpieza: ["cera-brillo", "serum-barba"],
+    tratamiento: ["shampoo-proteccion", "cera-fibra"],
+    cuerpo: ["splash", "shaving-gel", "ducha-intima"],
+    kits: ["cera-brillo", "serum-barba"],
+    combos: ["serum-barba", "cera-fibra"],
+    accesorios: ["shaving-gel", "cera-brillo"],
+  };
+  return (byCategory[product.category] || []).map(catalogProductById).filter((item) =>
+    item && item.id !== product.id && item.stock > 0 && Number(item.price) > 0 && !VM.cart.some((row) => row.id === item.id)
+  ).slice(0, 2);
 }
 
 function recommendedFor(product) {
-  const products = catalogProducts();
-  const rest = products.filter((item) => item.id !== product.id);
+  const rest = catalogVariantCards(catalogProducts().filter((item) =>
+    item.id !== product.id && (!product.variantGroup || item.variantGroup !== product.variantGroup)
+  ));
   const same = rest.filter((item) => item.category === product.category);
   const other = rest.filter((item) => item.category !== product.category);
   return same.concat(other).slice(0, 8);

@@ -11,7 +11,8 @@ const VM = {
   qs: new URLSearchParams(),
   comments: [],
   catalogQuery: "",
-  catalogSort: "name",
+  catalogSort: "recommended",
+  catalogNeed: "",
 };
 
 try {
@@ -227,13 +228,32 @@ async function api(path, options = {}) {
   return data;
 }
 
-function toast(message) {
+function toast(message, action) {
   document.querySelectorAll(".toast").forEach((node) => node.remove());
   const node = document.createElement("div");
   node.className = "toast";
-  node.textContent = message;
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  status.textContent = message;
+  node.appendChild(status);
+  if (action) {
+    const link = document.createElement("a");
+    link.href = action.href;
+    link.textContent = action.label;
+    node.classList.add("toast-action");
+    node.appendChild(link);
+  }
   document.body.appendChild(node);
-  setTimeout(() => node.remove(), 2600);
+  if (!action) {
+    setTimeout(() => node.remove(), 2600);
+    return;
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", t("mag.close"));
+  close.addEventListener("click", () => node.remove());
+  node.appendChild(close);
 }
 
 function iconBag() {

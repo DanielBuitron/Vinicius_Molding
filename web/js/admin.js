@@ -127,7 +127,7 @@ function viewInventory(payload) {
           <label>Línea<input name="line" value="${esc(editorProduct.line || "")}"></label>
           <label>Categoría
             <select name="category">
-              ${[["molding","Molding"],["kits","Kits"],["limpieza","Limpieza"],["tratamiento","Tratamiento"],["kids","Kids"],["cuerpo","Cuerpo"]].map(([id, label]) => `<option value="${id}" ${String(editorProduct.category || "") === id ? "selected" : ""}>${label}</option>`).join("")}
+              ${[["molding","Molding"],["kits","Kits"],["combos","Combos"],["limpieza","Limpieza"],["tratamiento","Tratamiento"],["kids","Kids"],["cuerpo","Cuerpo"]].map(([id, label]) => `<option value="${id}" ${String(editorProduct.category || "") === id ? "selected" : ""}>${label}</option>`).join("")}
             </select>
           </label>
           <label>Acabado<input name="finish" value="${esc(editorProduct.finish || "")}"></label>

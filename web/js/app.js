@@ -3,6 +3,7 @@ let bootCatalog, bootConfig, bootSession, bootComments;
 let advisorDone = false;
 let checkoutOrder = null;
 let storeVolumeModule;
+let disposeProductPackage;
 const storeScriptUrl = document.currentScript.src;
 
 function loadStoreVolume() {
@@ -10,7 +11,7 @@ function loadStoreVolume() {
   if (!storeVolumeModule) {
     storeVolumeModule = new Promise((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = new URL("volume.js?v=339", storeScriptUrl).href;
+      script.src = new URL("volume.js?v=341", storeScriptUrl).href;
       script.onload = resolve;
       script.onerror = () => { script.remove(); reject(new Error("No se pudo cargar el visor.")); };
       document.head.appendChild(script);
@@ -306,6 +307,8 @@ function mountWhatsappQr() {
 function paint(html, bodyClass) {
   const page = (VM.parts && VM.parts[0]) || "inicio";
   unmountCampaign(page !== "inicio");
+  disposeProductPackage?.();
+  disposeProductPackage = undefined;
   const extras = [];
   const keepGl = document.body.classList.contains("gl");
   if (bodyClass === "site" && (page === "inicio" || !page)) extras.push("home");
@@ -322,9 +325,8 @@ function paint(html, bodyClass) {
   const header = document.querySelector(".site-header");
   if (header) header.classList.toggle("scrolled", window.scrollY > 8);
   if (page !== "tienda") {
-    bindOrbits();
+    if (page === "producto") bindProductPackage();
     bindShowcases();
-    bindReel();
   }
   mountWhatsappQr();
   const thread = document.getElementById("wa-thread");
@@ -348,84 +350,38 @@ function refreshShop() {
   window.scrollTo(0, y);
 }
 
-function bindReel() {
-  const video = document.querySelector("[data-reel-video]");
-  const bar = document.querySelector("[data-reel-bar]");
-  const sound = document.querySelector("[data-act='reel-sound']");
-  if (!video) return;
-  video.muted = VM.reelMuted !== false;
-  const syncSound = () => {
-    if (!sound) return;
-    sound.textContent = video.muted ? "Toca para oír" : "Sonido on";
-    sound.classList.toggle("on", !video.muted);
+function bindProductPackage() {
+  const details = document.querySelector("[data-product-package]");
+  if (!details) return;
+  const content = details.querySelector("[data-package-content]");
+  let controller;
+  let viewer;
+  const cleanup = () => {
+    controller?.abort();
+    viewer?.dispose();
+    viewer = undefined;
+    content.replaceChildren();
   };
-  syncSound();
-  video.addEventListener("timeupdate", () => {
-    if (bar && video.duration) bar.style.width = `${(100 * video.currentTime / video.duration).toFixed(2)}%`;
-  });
-  video.addEventListener("click", () => {
-    video.muted = !video.muted;
-    VM.reelMuted = video.muted;
-    if (video.paused) video.play().catch(() => {});
-    syncSound();
-  });
-  video.play().catch(() => {});
-}
-
-function offerWelcome() {
-  if (sessionStorage.getItem("vm_intro_v3") || document.getElementById("intro-video")) return;
-  const wrap = document.createElement("div");
-  wrap.id = "intro-video";
-  wrap.className = "intro-video";
-  wrap.innerHTML = '<button type="button" class="intro-close" data-act="intro-close" aria-label="Cerrar">×</button><div class="intro-stage"><video playsinline src="assets/videos/bienvenida.mp4?v=298"></video><div class="intro-controls"><button type="button" data-act="intro-pause">Pausa</button><button type="button" data-act="intro-mute">Silencio</button><button type="button" data-act="intro-vol-down" aria-label="Bajar volumen">−</button><span class="intro-vol">Vol 100</span><button type="button" data-act="intro-vol-up" aria-label="Subir volumen">+</button></div></div>';
-  document.body.appendChild(wrap);
-  const video = wrap.querySelector("video");
-  video.volume = 1;
-  const close = () => {
-    sessionStorage.setItem("vm_intro_v3", "1");
-    video.pause();
-    wrap.remove();
-  };
-  const sync = () => {
-    const pause = wrap.querySelector("[data-act=intro-pause]");
-    const mute = wrap.querySelector("[data-act=intro-mute]");
-    const label = wrap.querySelector(".intro-vol");
-    if (pause) pause.textContent = video.paused ? "Reanudar" : "Pausa";
-    if (mute) mute.textContent = video.muted || video.volume === 0 ? "Activar sonido" : "Silencio";
-    if (label) label.textContent = "Vol " + (video.muted ? 0 : Math.round(video.volume * 100));
-  };
-  const start = () => {
-    video.play().then(sync).catch(() => {
-      video.muted = true;
-      sync();
-      video.play().then(sync).catch(() => {});
-    });
-  };
-  video.addEventListener("loadeddata", start);
-  video.addEventListener("play", sync);
-  video.addEventListener("pause", sync);
-  video.addEventListener("volumechange", sync);
-  video.addEventListener("timeupdate", () => {
-    if (video.currentTime >= 30) close();
-  });
-  video.addEventListener("ended", close);
-  video.addEventListener("error", () => wrap.remove());
-  wrap.syncIntro = sync;
-}
-
-function bindOrbits() {
-  if (typeof mountVolumes === "function") mountVolumes();
-  const video = document.querySelector(".quote-video");
-  if (!video) return;
-  video.addEventListener("loadeddata", () => {
-    video.hidden = false;
-    const copy = document.querySelector(".quote-benefits");
-    if (copy) copy.hidden = true;
-    video.play().catch(() => {});
-  });
-  video.addEventListener("timeupdate", () => {
-    if (video.currentTime >= 15) {
-      video.pause();
+  disposeProductPackage = cleanup;
+  details.addEventListener("toggle", async () => {
+    cleanup();
+    if (!details.open || !details.isConnected) return;
+    controller = new AbortController();
+    const { signal } = controller;
+    content.append(details.querySelector("template").content.cloneNode(true));
+    const status = content.querySelector("[role=status]");
+    try {
+      await loadStoreVolume();
+      if (signal.aborted) return;
+      const mounted = await mountProductVolume(content.querySelector("[data-orbit]"), signal);
+      if (signal.aborted) {
+        mounted?.dispose();
+        return;
+      }
+      viewer = mounted;
+      status.remove();
+    } catch (error) {
+      if (!signal.aborted) status.textContent = t("package.unavailable");
     }
   });
 }
@@ -440,14 +396,13 @@ async function render() {
     producto: bootCatalog,
     carrito: bootCatalog,
     pago: Promise.all([bootCatalog, bootConfig]),
+    cotizacion: Promise.all([bootCatalog, bootConfig]),
     login: bootSession,
     panel: bootSession,
     vincular: bootSession,
     testimonios: bootComments,
   }[page];
-  if (["catalogo", "linea", "producto"].includes(page)) {
-    await Promise.all([required, loadStoreVolume().catch(() => {})]);
-  } else if (required) await required;
+  if (required) await required;
   if (seq !== renderSeq) return;
   VM.parts = route.parts;
   VM.qs = route.qs;
@@ -556,7 +511,7 @@ async function render() {
     catalogo: viewCatalog,
     linea: viewCatalog,
     testimonios: viewTestimonials,
-    cotizacion: viewQuoteReady,
+    cotizacion: viewCheckout,
     producto: viewProduct,
     marca: viewMarca,
     asesor: () => viewAsesor(advisorDone),
@@ -899,152 +854,49 @@ function addToCart(id, qty) {
   if (row) row.qty = next;
   else VM.cart.push({ id, qty: amount });
   saveCart();
-  toast(product.name + " en el carrito");
-  if (VM.parts[0] === "inicio") {
-    const count = cartCount();
-    document.querySelectorAll("[data-cart-count]").forEach((badge) => {
-      badge.textContent = String(count);
-      badge.classList.toggle("show", count > 0);
-    });
-  } else render();
+  const inCart = VM.parts[0] === "carrito";
+  toast(t("cart.added", { name: productField(product, "name") || product.name }),
+    inCart ? { href: "#/pago", label: t("cart.send") } : { href: "#/carrito", label: t("cart.view") });
+  if (inCart) {
+    render();
+    return;
+  }
+  const count = cartCount();
+  document.querySelectorAll("[data-cart-count]").forEach((badge) => {
+    badge.textContent = String(count);
+    badge.classList.toggle("show", count > 0);
+  });
 }
 window.addToCart = addToCart;
 
-const PDF_LATIN = { "á":"\xE1","é":"\xE9","í":"\xED","ó":"\xF3","ú":"\xFA","ñ":"\xF1","ü":"\xFC","Á":"\xC1","É":"\xC9","Í":"\xCD","Ó":"\xD3","Ú":"\xDA","Ñ":"\xD1","Ü":"\xDC","¿":"\xBF","¡":"\xA1" };
-
-function pdfText(value) {
-  return String(value || "").replace(/[^\x00-\x7F]/g, (ch) => PDF_LATIN[ch] || "?").replace(/[\\()]/g, (ch) => "\\" + ch);
-}
-
-function orderPdf(lines) {
-  const body = ["BT", "/F1 11 Tf", "48 790 Td", "15 TL"];
-  lines.forEach((line, index) => {
-    const text = "(" + pdfText(line) + ") Tj";
-    body.push(index ? "T* " + text : text);
-  });
-  body.push("ET");
-  const stream = body.join("\n");
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    "<< /Length " + stream.length + " >>\nstream\n" + stream + "\nendstream",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-  ];
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  objects.forEach((object, index) => {
-    offsets.push(pdf.length);
-    pdf += (index + 1) + " 0 obj\n" + object + "\nendobj\n";
-  });
-  const xref = pdf.length;
-  pdf += "xref\n0 " + (objects.length + 1) + "\n";
-  pdf += "0000000000 65535 f \n";
-  offsets.slice(1).forEach((offset) => {
-    pdf += String(offset).padStart(10, "0") + " 00000 n \n";
-  });
-  pdf += "trailer << /Size " + (objects.length + 1) + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF";
-  const bytes = new Uint8Array(pdf.length);
-  for (let i = 0; i < pdf.length; i += 1) bytes[i] = pdf.charCodeAt(i) & 255;
-  return new File([bytes], "pedido.pdf", { type: "application/pdf" });
-}
-
-function downloadFile(file) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(file);
-  link.download = file.name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
-}
-
-async function sendOrderWhatsapp(data) {
-  const name = String(data.name || "").trim();
-  const phone = String(data.phone || "").replace(/\D/g, "");
-  if (name.length < 2) {
-    toast("Escribe tu nombre");
-    return;
-  }
-  if (phone.length < 7) {
-    toast("Escribe un celular válido");
+function sendOrderWhatsapp(data) {
+  const name = String(data.name || "").trim().replace(/\s+/g, " ");
+  const city = String(data.city || "").trim().replace(/\s+/g, " ");
+  if (!name || !city) {
+    toast(t("checkout.required"));
     return;
   }
   const items = cartDetailed();
   if (!items.length) {
-    toast("El carrito está vacío");
+    toast(t("cart.empty"));
     return;
   }
-  VM.pendingQuote = {
-    name,
-    phone,
-    city: String(data.city || "").trim(),
-    address: String(data.address || "").trim(),
-    note: String(data.note || "").trim(),
-  };
-  location.hash = "#/cotizacion";
-}
-
-async function deliverPendingQuote() {
-  const quote = VM.pendingQuote;
-  const items = cartDetailed();
-  if (!quote || !items.length) {
-    toast("Vuelve a llenar tus datos");
-    location.hash = "#/pago";
-    return;
-  }
-  const name = quote.name;
-  const phone = quote.phone;
-  const ref = "VM-" + Date.now().toString(36).toUpperCase();
-  const lines = [
-    "VINICIUS MOLDING",
-    "Pedido " + ref,
-    new Date().toLocaleString("es-CO"),
-    "",
-    "Cliente: " + name,
-    "Celular: " + phone,
-    "Ciudad: " + (quote.city || "-"),
-    "Direccion: " + (quote.address || "-"),
-    quote.note ? "Nota: " + quote.note : "",
-    "",
-    "Productos",
-  ];
-  items.forEach((item) => {
-    lines.push(item.qty + " x " + item.name + "  " + (item.sku || ""));
-    lines.push("   " + money(item.price) + " c/u   =   " + money(item.price * item.qty));
+  const cop = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
+  const lines = items.map((item) => {
+    const sku = item.sku ? ` (${item.sku})` : "";
+    return `${item.qty} × ${item.name}${sku} · ${cop.format(item.price * item.qty)}`;
   });
-  lines.push("");
-  lines.push("TOTAL  " + money(cartTotal()));
-  lines.push("");
-  lines.push("Asesor: verificar productos, valor y datos de entrega.");
-  const clean = lines.filter((line) => line !== "");
-  const file = orderPdf(clean);
-  const named = new File([file], "Pedido-" + ref + ".pdf", { type: "application/pdf" });
-  const message = clean.join("\n");
-  const caption = message.length > 900 ? message.slice(0, 900) + "…" : message;
-  const canFile = !!(navigator.canShare && navigator.canShare({ files: [named] }));
-  if (canFile) {
-    try {
-      await navigator.share({ files: [named], title: "Pedido " + ref, text: caption });
-      VM.cart = [];
-      saveCart();
-      VM.pendingQuote = null;
-      toast("Envía el PDF al chat del asesor");
-      location.hash = "#/testimonios";
-      return;
-    } catch (err) {
-      if (err && err.name === "AbortError") {
-        toast("No se envió el PDF");
-        return;
-      }
-    }
-  }
-  downloadFile(named);
-  const chat = window.open(waHref(message), "_blank", "noopener");
-  if (!chat) location.href = waHref(message);
-  VM.cart = [];
-  saveCart();
-  VM.pendingQuote = null;
-  toast("Se abrió el WhatsApp del asesor. Adjunta el PDF del pedido");
-  location.hash = "#/testimonios";
+  const message = [
+    "Hola, quiero hacer un pedido a Vinicius Molding.",
+    `Nombre: ${name}`,
+    `Ciudad: ${city}`,
+    "",
+    ...lines,
+    "",
+    `Total de productos: ${cop.format(cartTotal())} COP`,
+    "¿Me pueden confirmar el envío?",
+  ].join("\n");
+  location.assign(waHref(message));
 }
 
 function bind() {
@@ -1069,57 +921,9 @@ function bind() {
       if (form) form.querySelectorAll("[data-act=star]").forEach((btn) => btn.classList.toggle("on", Number(btn.dataset.value) <= value));
       return;
     }
-    if (act === "quote-send") {
-      await deliverPendingQuote();
-      return;
-    }
-    if (act === "intro-pause" || act === "intro-mute" || act === "intro-vol-down" || act === "intro-vol-up") {
-      const video = document.querySelector("#intro-video video");
-      if (!video) return;
-      if (act === "intro-pause") {
-        if (video.paused) video.play().catch(() => {});
-        else video.pause();
-      } else if (act === "intro-mute") {
-        video.muted = !video.muted;
-        if (!video.muted && video.volume === 0) video.volume = 0.8;
-      } else {
-        video.muted = false;
-        const step = act === "intro-vol-up" ? 0.2 : -0.2;
-        video.volume = Math.max(0, Math.min(1, Math.round((video.volume + step) * 10) / 10));
-        if (video.volume === 0) video.muted = true;
-      }
-      const layer = document.getElementById("intro-video");
-      if (layer && layer.syncIntro) layer.syncIntro();
-      return;
-    }
-    if (act === "intro-close") {
-      sessionStorage.setItem("vm_intro_v3", "1");
-      const layer = document.getElementById("intro-video");
-      const video = layer && layer.querySelector("video");
-      if (video) video.pause();
-      if (layer) layer.remove();
-      return;
-    }
     if (act === "menu") {
       VM.menu = !VM.menu;
       if (!showCampaignMenu(VM.menu)) render();
-      return;
-    }
-    if (act === "reel-sound") {
-      const video = document.querySelector("[data-reel-video]");
-      if (!video) return;
-      video.muted = !video.muted;
-      VM.reelMuted = video.muted;
-      if (video.paused) video.play().catch(() => {});
-      node.textContent = video.muted ? "Toca para oír" : "Sonido on";
-      node.classList.toggle("on", !video.muted);
-      return;
-    }
-    if (act === "reel-seek") {
-      const video = document.querySelector("[data-reel-video]");
-      if (!video) return;
-      video.currentTime = Number(node.dataset.t) || 0;
-      video.play().catch(() => {});
       return;
     }
     if (act === "slide") {
@@ -1137,6 +941,27 @@ function bind() {
     if (act === "filter") {
       VM.filter = node.dataset.cat;
       render();
+      return;
+    }
+    if (act === "catalog-need") {
+      const need = node.dataset.need;
+      VM.catalogNeed = VM.catalogNeed === need ? "" : need;
+      if (VM.parts[1]) {
+        location.hash = "#/catalogo";
+      } else {
+        await render();
+        document.querySelector(`[data-need="${need}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (act === "catalog-expand") {
+      const block = node.closest(".catalog-block");
+      const expanded = block.toggleAttribute("data-catalog-expanded");
+      node.setAttribute("aria-expanded", String(expanded));
+      node.textContent = expanded ? t("catalog.showLess") : t("catalog.showMore", {
+        n: block.querySelectorAll("[data-catalog-overflow]").length,
+      });
+      if (!expanded) node.focus();
       return;
     }
     if (act === "add") {
@@ -1457,9 +1282,13 @@ function bind() {
   });
 
   document.body.addEventListener("change", async (event) => {
+    if (event.target.matches("[data-product-variant]")) {
+      location.hash = "#/producto/" + encodeURIComponent(event.target.value);
+      return;
+    }
     const sort = event.target && event.target.closest("[data-catalog-sort]");
     if (sort) {
-      VM.catalogSort = sort.value || "name";
+      VM.catalogSort = sort.value || "recommended";
       render();
       return;
     }
@@ -1543,7 +1372,7 @@ function bind() {
         return;
       }
       if (kind === "checkout") {
-        await sendOrderWhatsapp(data);
+        sendOrderWhatsapp(data);
         return;
       }
       if (kind === "wa-api") {
@@ -1606,6 +1435,7 @@ function bind() {
 
 window.addEventListener("hashchange", () => {
   VM.menu = false;
+  document.querySelector(".toast-action")?.remove();
   const next = (location.hash || "#/inicio").replace(/^#\/?/, "").split(/[/?]/)[0];
   if (next !== "asesor") advisorDone = false;
   render();
@@ -1655,11 +1485,6 @@ function boot() {
     VM.token = VM.user ? "cookie" : "";
     localStorage.removeItem("vm_token");
     localStorage.removeItem("vm_user");
-    const account = document.querySelector("[data-campaign-account]");
-    if (account) {
-      account.href = VM.user ? "#/panel/resumen" : "#/login";
-      account.textContent = t(VM.user ? "nav.panel" : "nav.loginShort");
-    }
   });
   bootComments = read("/api/comments").then((data) => {
     try {

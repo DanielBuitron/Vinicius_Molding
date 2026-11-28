@@ -35,39 +35,55 @@ const STUDIO_GALLERY_VIEWS = {
 };
 
 const STUDIO_PRODUCT_COVERS = {
-  "cera-brillo": "detalles/cera-moldeadora-envase.webp?v=2",
-  "cera-fibra": "detalles/cera-fibra-envase.webp?v=2",
-  pasta: "detalles/pasta-moldeadora-caja.webp?v=2",
-  pomada: "detalles/pomada-envase.webp?v=2",
+  "cera-brillo": "detalles/cera-moldeadora-envase.webp",
+  "cera-fibra": "revista/cera-y-fibra.webp",
+  pasta: "revista/pasta-moldeadora.webp",
+  pomada: "revista/pomada-moldeadora.webp",
+  "pasta-minoxidil": "revista/pasta-minoxidil.webp",
   "gel-cubre-canas": "revista/gel-cubre-canas.webp",
   "cera-kids": "revista/cera-y-fibra-kids.webp",
-  "shampoo-proteccion": "detalles/shampoo-proteccion-caja.webp?v=2",
+  "shampoo-proteccion": "revista/shampoo-proteccion-capilar.webp",
   "shampoo-carbon": "revista/shampoo-carbon-activo.webp",
   "ducha-intima": "revista/ducha-intima-for-men.webp",
   "serum-barba": "revista/serum-barba-y-bigote.webp",
-  tonico: "detalles/tonico-organico-caja.webp?v=2",
-  "tonico-minoxidil": "detalles/minoxidil-12-5-caja.webp?v=2",
-  "tonico-23": "detalles/minoxidil-23-caja.webp?v=2",
+  tonico: "revista/tonico-organico.webp",
+  "tonico-minoxidil": "revista/tonico-minoxidil-12-5.webp",
+  "tonico-23": "revista/tonico-minoxidil-23.webp",
   splash: "revista/body-splash-for-men-estudio.webp",
   "shaving-gel": "revista/shaving-gel-for-men-estudio.webp",
 };
 
+const STUDIO_RENDERED_TINS = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids"]);
+
 function studioCover(id) {
+  if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) return `assets/estudio/${STUDIO_PRODUCT_COVERS[id]}`;
   if (Object.hasOwn(STUDIO_GALLERY_VIEWS, id)) return `assets/estudio/principales/${id}.webp`;
-  return Object.hasOwn(STUDIO_PRODUCT_COVERS, id) ? `assets/estudio/${STUDIO_PRODUCT_COVERS[id]}` : "";
+  return "";
 }
 
 function studioPhotoChoices(id) {
-  if (!Object.hasOwn(STUDIO_GALLERY_VIEWS, id)) return [];
-  const slide = (src, label, version = "") => ({
+  const cover = studioCover(id);
+  if (!cover) return [];
+  const slide = (src, label, version = "", cutout = true) => ({
     src: src + version,
     small: src.replace(/\.webp$/, "-480.webp") + version,
     label: t("gallery." + label),
+    cutout,
   });
-  return [
-    slide(studioCover(id), "front"),
-    ...STUDIO_GALLERY_VIEWS[id].map(([file, label]) => slide(`assets/estudio/detalles/${file}.webp`, label, "?v=2")),
-  ];
+  const photos = [slide(cover, "front")];
+  if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) {
+    const add = (name, label, cutout) => photos.push(slide(`assets/estudio/nuevas/${id}-${name}.webp`, label, "", cutout));
+    if (STUDIO_RENDERED_TINS.has(id)) {
+      add("envase-cerrado", "closed");
+      add("caja", "pack");
+    } else {
+      add("lateral", "side");
+      add("perspectiva", "angle");
+    }
+    if (id === "cera-brillo" || id === "cera-fibra") add("estudio", "angle", false);
+    return photos;
+  }
+  return photos.concat(STUDIO_GALLERY_VIEWS[id].map(([file, label]) => slide(`assets/estudio/detalles/${file}.webp`, label, "?v=2")));
 }
 
 function selectStudioPhoto(gallery, index) {
@@ -78,6 +94,7 @@ function selectStudioPhoto(gallery, index) {
   gallery.dataset.photoIndex = current;
   const alt = gallery.dataset.photoName + " · " + photo.label;
   const image = gallery.querySelector("[data-photo-image]");
+  image.parentElement.classList.toggle("cutout", photo.cutout);
   image.src = gallery.classList.contains("photo-carousel-card") ? photo.small : photo.src;
   image.alt = alt;
   gallery.querySelector("[data-photo-count]").textContent = `${current + 1} / ${photos.length}`;
