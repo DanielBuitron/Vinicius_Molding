@@ -9,6 +9,7 @@ function shellPublic(content) {
       <nav class="nav ${VM.menu ? "open" : ""}" id="site-navigation">
         ${home ? `<button type="button" data-campaign-jump="style">${campaignText("discover")}</button>` : ""}
         ${links.filter(([id]) => !home || id !== "inicio").map(([id, label]) => `<a href="#/${id}" class="${page === id || (id === "catalogo" && page === "linea") ? "active" : ""}">${label}</a>`).join("")}
+        <a href="#/login">${t("nav.login")}</a>
       </nav>
       <div class="header-actions">
         <a class="icon-btn header-whatsapp" href="${waHref()}" target="_blank" rel="noopener" aria-label="${t("nav.advisor")}">${iconWhatsapp()}<span>WhatsApp</span></a>
