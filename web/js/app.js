@@ -921,6 +921,15 @@ function bind() {
       if (form) form.querySelectorAll("[data-act=star]").forEach((btn) => btn.classList.toggle("on", Number(btn.dataset.value) <= value));
       return;
     }
+    if (act === "login-password") {
+      const input = node.closest("form[data-form=login]")?.elements.password;
+      if (!input) return;
+      const visible = input.type === "password";
+      input.type = visible ? "text" : "password";
+      node.setAttribute("aria-pressed", String(visible));
+      node.textContent = t(visible ? "login.hide" : "login.show");
+      return;
+    }
     if (act === "menu") {
       VM.menu = !VM.menu;
       if (!showCampaignMenu(VM.menu)) render();
@@ -1323,13 +1332,25 @@ function bind() {
         return;
       }
       if (kind === "login") {
-        const result = await api("/api/auth/login", { method: "POST", body: data });
-        if (!result.user) throw new Error("No se pudo iniciar sesión.");
-        VM.token = "cookie";
-        VM.user = result.user;
-        localStorage.removeItem("vm_token");
-        localStorage.removeItem("vm_user");
-        location.hash = "#/panel/resumen";
+        const submit = form.querySelector("button[type=submit]");
+        if (submit.disabled) return;
+        const message = form.querySelector("[data-login-error]");
+        submit.disabled = true;
+        message.hidden = true;
+        try {
+          const result = await api("/api/auth/login", { method: "POST", body: { ...data, password: form.elements.password.value } });
+          if (!result.user) throw new Error("No se pudo iniciar sesión.");
+          VM.token = "cookie";
+          VM.user = result.user;
+          localStorage.removeItem("vm_token");
+          localStorage.removeItem("vm_user");
+          location.hash = "#/panel/resumen";
+        } catch (err) {
+          message.textContent = err.message;
+          message.hidden = false;
+        } finally {
+          submit.disabled = false;
+        }
         return;
       }
       if (kind === "comment") {

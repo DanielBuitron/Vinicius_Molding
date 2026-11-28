@@ -799,21 +799,31 @@ function viewOrder(order, pending) {
 
 function viewLogin() {
   return `
-    <div class="login-wrap">
-      <div class="login-art">
-        <img src="assets/logo.png" alt="Vinicius Molding">
-        <span class="login-bars" aria-hidden="true"></span>
-      </div>
-      <div class="login-side">
-        <form class="login-card form" data-form="login">
-          <div class="kicker">${t("nav.panel")}</div>
-          <h1>${t("login.title")}</h1>
-          ${localeControlsHtml("lang-inline")}
-          <label>${t("login.user")}<input name="username" autocomplete="username" required value="admin"></label>
-          <label>${t("login.pass")}<input name="password" type="password" autocomplete="current-password" required></label>
+    <main class="panel-login">
+      <header class="panel-login-header">
+        <a class="panel-brand" href="#/inicio"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
+        <a class="panel-crumb" href="#/inicio">← ${t("nav.home")}</a>
+      </header>
+      <div class="panel-login-body">
+        <div class="panel-login-visual" aria-hidden="true"><div class="panel-login-orbit">
+          <span class="panel-login-ring"></span><span class="panel-login-ring"></span>
+          <img src="assets/inicio/cera-cerrada.webp" width="675" height="608" alt="">
+        </div></div>
+        <div class="panel-login-access"><form class="login-card form" data-form="login">
+          <div class="panel-login-intro">
+            <p class="panel-eyebrow">${t("nav.panel")}</p>
+            <h1>${t("login.title")}</h1>
+            <p>${t("login.hint")}</p>
+          </div>
+          <label>${t("login.user")}<input name="username" autocomplete="username" autocapitalize="none" required></label>
+          <div class="panel-login-field"><label for="panel-auth-key">${t("login.pass")}</label>
+            <div class="panel-login-secret"><input id="panel-auth-key" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" data-act="login-password" aria-controls="panel-auth-key" aria-pressed="false">${t("login.show")}</button></div>
+          </div>
+          <p class="panel-form-error" data-login-error role="alert" hidden></p>
           <button class="btn" type="submit">${t("login.submit")}</button>
-          <p class="hint">${t("login.hint")}</p>
         </form>
+        ${langSwitcherHtml("lang-inline")}</div>
       </div>
-    </div>`;
+    </main>`;
 }
