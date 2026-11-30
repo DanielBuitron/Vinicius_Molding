@@ -5,8 +5,8 @@ const fieldPanelHome = () => VM.user?.role === "admin" ? "#/panel/resumen" : "#/
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=8", "js/route-map.js?v=2", "js/campaigns.js?v=2",
-    "js/operations.js?v=7", "js/admin.js?v=281",
+    "css/panel.css?v=9", "js/route-map.js?v=2", "js/campaigns.js?v=2",
+    "js/receivables.js?v=1", "js/operations.js?v=8", "js/admin.js?v=281",
   ];
   return Promise.all(files.map((file) => {
     if (!panelAssets.has(file)) {
@@ -206,13 +206,17 @@ function pushNotifToast(note) {
 
 async function pollNotificationsOnce() {
   if (!VM.user || !VM.token) return;
+  const user = VM.user;
   try {
-    const data = await api("/api/admin/notifications");
-    VM.notifData = data;
+    const advisor = user.role === "asesor";
+    const data = await api(advisor ? "/api/operations/receivables/notices" : "/api/admin/notifications");
+    if (VM.user?.id !== user.id || VM.parts[0] !== "panel") return;
+    if (!advisor) VM.notifData = data;
     VM.notifUnread = Number(data.unread || 0);
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
-    for (const link of document.querySelectorAll(".side a[href='#/panel/notificaciones']")) {
+    const target = advisor ? "cobros" : "notificaciones";
+    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}']`)) {
       let badge = link.querySelector(".side-badge");
       if (!VM.notifUnread) badge?.remove();
       else {
@@ -229,9 +233,9 @@ async function pollNotificationsOnce() {
 
 function startNotificationsPoll() {
   stopNotificationsPoll();
-  if (!fieldIsAdmin() || !VM.token) return;
+  if (!VM.user || !VM.token) return;
   pollNotificationsOnce();
-  VM.notifPollTimer = setInterval(pollNotificationsOnce, 4000);
+  VM.notifPollTimer = setInterval(pollNotificationsOnce, fieldIsAdmin() ? 4000 : 15000);
 }
 
 function startWhatsappPoll() {
@@ -433,6 +437,7 @@ async function render() {
   VM.parts = route.parts;
   VM.qs = route.qs;
   titles();
+  if (page !== "panel") stopNotificationsPoll();
   if ((page === "panel" && VM.user) || page === "vincular") {
     try {
       await loadPanelAssets();
@@ -508,7 +513,7 @@ async function render() {
       if (seq !== renderSeq) return;
       paint(html, "admin-body");
       mountFieldTrack();
-      if (!FIELD_TABS.includes(VM.parts[1])) startNotificationsPoll();
+      startNotificationsPoll();
     } catch (err) {
       if (seq !== renderSeq) return;
       leaveFieldRoute([]);
@@ -589,7 +594,6 @@ async function adminView() {
     } catch (err) {
       VM.notifData = { notifications: [], quotes: [], unread: 0, autoReply: true, advisorWaiting: 0 };
     }
-    startNotificationsPoll();
     return viewNotifications(VM.notifData);
   }
   if (tab === "asesor" || tab === "contacto") {

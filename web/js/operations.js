@@ -248,6 +248,7 @@ function customerRows(customers, filtered) {
 }
 
 function fieldCustomers(data) {
+  const admin = fieldIsAdmin();
   const filtered = fieldCustomerQuery.get("q") || fieldCustomerQuery.get("type");
   const register = `<form class="form" data-form="field-customer"><fieldset><legend>Datos del cliente</legend><div class="field-form">
       <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
@@ -256,14 +257,14 @@ function fieldCustomers(data) {
       ${data.advisors.length ? `<label>Asesor asignado<select name="advisorId"><option value="">Mi cuenta</option>${data.advisors.map((user) => fieldOption(user.id, user.name)).join("")}</select></label>` : ""}
       </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs()}</div></fieldset>
       ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button></div></form>`;
-  return adminShell("Clientes y sedes", `${fieldCreatePanel("new-customer", "Registrar cliente", register)}${fieldWorkbook(data)}
+  return adminShell("Clientes y sedes", `${admin ? fieldCreatePanel("new-customer", "Registrar cliente", register) + fieldWorkbook(data) : ""}
     <section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2><small data-field-client-count>${fieldCount(data.customers.length, "cliente", "clientes")}</small></header>
       <form class="form field-form panel-search" data-form="field-search"><label>Documento, celular o correo<input name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
         <label>Tipo de documento<select name="type"><option value="">Todos</option>${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc, fieldCustomerQuery.get("type"))).join("")}</select></label>
         <div class="panel-form-actions"><button class="btn ghost" type="submit">Buscar</button>${filtered ? `<button class="btn ghost" data-field-clear-search type="button">Limpiar</button>` : ""}</div></form>
       <div class="panel-list" data-field-customers>${customerRows(data.customers, filtered)}</div></section>`, {
     description: "Consulta los contactos, las sedes y el historial de cada cliente.",
-    actions: fieldCreateButton("new-customer", "Registrar cliente"),
+    actions: admin ? fieldCreateButton("new-customer", "Registrar cliente") : "",
   });
 }
 
@@ -272,10 +273,6 @@ function fieldOrderLine(required = true) {
     ${VM.products.map((product) => fieldOption(product.id, product.name)).join("")}</select></label>
     <label>Cantidad<input type="number" name="quantity" min="1" max="10000" ${required ? "required" : ""}></label>
     <label>Precio unitario (COP)<input type="number" name="unitPrice" min="1" max="999999999" ${required ? "required" : ""}></label></div>`;
-}
-
-function fieldDueLine() {
-  return `<div class="field-form field-due-line"><label>Fecha del abono<input type="date" name="dueOn"></label><label>Importe previsto (COP)<input type="number" name="commitment" min="1"></label></div>`;
 }
 
 function fieldOrder(order) {
@@ -289,51 +286,52 @@ function fieldOrder(order) {
       <label>Importe (COP)<input type="number" name="amount" min="1" max="${order.balance}" required></label>
       <label>Fecha<input type="date" name="paidOn" value="${fieldToday()}" min="${esc(order.deliveredOn)}" required></label>
       <label>Medio de pago<select name="method"><option>Efectivo</option><option>Transferencia</option><option>Otro</option></select></label><button class="btn" type="submit">Registrar abono</button></form>` : ""}
+    ${order.mode === "venta" && order.balance > order.dues.reduce((sum, due) => sum + due.balance, 0) ?
+      `<form class="form field-form panel-subform" data-form="field-schedule" data-id="${esc(order.id)}">
+        <label>Fecha acordada del saldo<input type="date" name="dueOn" min="${esc(order.dues.at(-1)?.dueOn || order.deliveredOn)}" required></label>
+        <button class="btn" type="submit">Guardar fecha</button>
+      </form>` : ""}
   </details>`;
 }
 
 function fieldCustomer({ customer, orders }) {
+  const admin = fieldIsAdmin();
   const balance = orders.reduce((total, order) => total + order.balance, 0);
   const register = `<form class="form" data-form="field-order" data-id="${esc(customer.id)}">
       <fieldset><legend>Datos de entrega</legend><div class="field-form"><label>Sede<select name="siteId">${customer.sites.map((site) => fieldOption(site.id, site.name)).join("")}</select></label>
         <label>Modalidad<select name="mode"><option value="venta">Venta</option><option value="consignacion">Consignación</option></select></label>
         <label>Fecha de entrega<input type="date" name="deliveredOn" value="${fieldToday()}" required></label>
-        <label data-field-review hidden>Fecha de revisión<input name="reviewOn" type="date" disabled></label></div></fieldset>
+        <label data-field-review hidden>Fecha de revisión<input name="reviewOn" type="date" disabled></label>
+        <label data-field-terms>Pago<select name="terms" required><option value="">Selecciona el tipo de pago</option><option value="contado">Pago completo al contado</option><option value="credito">Crédito</option></select></label>
+        <label data-field-order-date hidden>Fecha de pago acordada<input name="dueOn" type="date" disabled></label>
+        <label data-field-order-date hidden>Abono recibido (opcional)<input name="initialPayment" type="number" min="0" value="0" disabled></label>
+        </div></fieldset>
       <fieldset><legend>Productos</legend><div data-field-order-lines>${fieldOrderLine()}</div><button class="btn ghost" type="button" data-field-add="order">Agregar producto</button></fieldset>
-      <fieldset><legend>Vencimientos (opcional)</legend><div data-field-due-lines>${fieldDueLine()}</div><button class="btn ghost" type="button" data-field-add="due">Agregar vencimiento</button></fieldset>
-      <div class="panel-form-actions"><button class="btn" type="submit">Guardar pedido</button></div></form>`;
-  return adminShell(customer.name, `${fieldCreatePanel("new-order", "Registrar pedido entregado", register)}
+      <p class="panel-meta">Si eliges crédito, el saldo y el vencimiento se agendan al guardar la venta.</p>
+      <div class="panel-form-actions"><button class="btn" type="submit">Guardar venta</button></div></form>`;
+  const channel = customer.collectionChannel || "panel";
+  const collectionSettings = `<form class="form field-form panel-subform" data-form="field-collection" data-id="${esc(customer.id)}">
+    <label>Avisos de cobro al cliente<select name="channel">
+      ${fieldOption("panel", "Solo en el panel", channel)}
+      ${customer.email ? fieldOption("email", "Correo electrónico", channel) : ""}
+      ${fieldOption("whatsapp", "WhatsApp", channel)}</select></label>
+    <button class="btn ghost" type="submit">Guardar canal autorizado</button>
+  </form>`;
+  return adminShell(customer.name, `${admin ? fieldCreatePanel("new-order", "Registrar venta", register) : ""}
     <div class="panel-stack"><section class="panel-card"><header class="panel-panel-heading"><h2>Contacto</h2></header><dl class="field-facts">
       <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}</dd></div>
       <div><dt>Teléfono</dt><dd>${esc(customer.phone)}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
+      ${admin ? collectionSettings + `<details class="panel-subform panel-disclosure"><summary>Permisos comerciales</summary>
       <form class="form" data-form="field-permissions" data-id="${esc(customer.id)}">
         ${contactPreferences(customer)}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar permisos</button></div>
-      </form></section>
-    <div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>Pedidos y abonos</h2><small>Saldo total ${fieldMoney(balance)}</small></header>
-      <div class="panel-list panel-record-list">${orders.map(fieldOrder).join("") || fieldEmpty("Este cliente aún no tiene pedidos registrados.")}</div></section>
+      </form></details>` : ""}</section>
+    <div class="panel-columns">${admin ? `<section class="panel-card"><header class="panel-panel-heading"><h2>Ventas y pagos</h2><small>Saldo total ${fieldMoney(balance)}</small></header>
+      <div class="panel-list panel-record-list">${orders.map(fieldOrder).join("") || fieldEmpty("Este cliente aún no tiene pedidos registrados.")}</div></section>` : ""}
     <section class="panel-card"><header class="panel-panel-heading"><h2>Sedes</h2><small>${fieldCount(customer.sites.length, "registrada", "registradas")}</small></header>
       <div class="panel-list panel-record-list">${customer.sites.map((site) => `<article class="field-record"><strong class="panel-row-title">${esc(site.name)}</strong><p class="panel-meta">${esc(site.address)} · ${esc(site.city)}</p>${site.contact ? `<p class="panel-meta">Contacto · ${esc(site.contact)}</p>` : ""}</article>`).join("")}</div>
-      <details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details></section></div></div>`, {
+      ${admin ? `<details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details>` : ""}</section></div></div>`, {
     back: { href: "#/panel/clientes", label: "Clientes y sedes" },
-    actions: fieldCreateButton("new-order", "Registrar pedido entregado"),
-  });
-}
-
-function fieldReceivables(dues) {
-  const today = fieldToday();
-  const overdue = dues.filter((due) => due.dueOn < today).length;
-  const balance = dues.reduce((sum, due) => sum + due.balance, 0);
-  return adminShell("Agenda de cobros", `<div class="panel-stack">${panelMetrics([
-    { label: "Saldo con vencimiento", value: fieldMoney(balance) },
-    { label: "Por cobrar", value: dues.length, tone: "gold" },
-    { label: "Vencidos", value: overdue, tone: "red" },
-  ], "Indicadores de cobro")}
-    <section class="panel-card"><header class="panel-panel-heading"><h2>Vencimientos pendientes</h2></header><div class="panel-list">${dues.map((due) => {
-    const status = due.dueOn < today ? ["Vencido", "vencido"] : due.dueOn === today ? ["Hoy", "hoy"] : ["Programado", ""];
-    return `<div class="panel-row"><a class="panel-row-main" href="${fieldLink("clientes", due.customerId)}"><strong class="panel-row-title">${esc(due.siteName)}</strong><small>${esc(due.dueOn)} · ${fieldMoney(due.balance)}</small></a>
-      ${fieldPill(...status)}<button type="button" class="btn ghost" data-field-calendar="${esc(due.dueOn)}" data-field-event="${esc(due.orderId)}-${due.index}">Calendario (.ics)</button></div>`;
-  }).join("") || fieldEmpty("No hay vencimientos pendientes.")}</div></section></div>`, {
-    description: "Consulta los próximos pagos y abre la ficha del cliente para registrar un abono.",
+    actions: admin ? fieldCreateButton("new-order", "Registrar venta") : "",
   });
 }
 
@@ -341,7 +339,7 @@ async function fieldView(tab, id) {
   if (tab === "perfil") return fieldProfile();
   if (tab === "campanas") return fieldCampaigns(await api(FIELD_API + "/campaigns"));
   if (tab === "usuarios") return fieldUsers((await api(FIELD_API + "/users")).users);
-  if (tab === "cobros") return fieldReceivables((await api(FIELD_API + "/receivables")).dues);
+  if (tab === "cobros") return fieldReceivables(await api(FIELD_API + "/receivables"));
   if (tab === "clientes") return id ? fieldCustomer(await api(fieldEndpoint("customers", id))) :
     fieldCustomers(await api(FIELD_API + "/customers?" + fieldCustomerQuery));
   if (!id) {
@@ -611,6 +609,14 @@ async function submitFieldForm(form, data, submitter) {
       setFieldGpsStatus(fieldGps, "Sincronizando el recorrido antes de cerrar.");
       while (fieldGps?.queue.length) await flushFieldGps(fieldGps);
     }
+  } else if (kind === "field-calendar-link") {
+    endpoint = FIELD_API + "/receivables/calendar";
+    data.enabled = data.enabled === "true";
+  } else if (kind === "field-collection") {
+    endpoint = fieldEndpoint("customers", id) + "/collection";
+    method = "PATCH";
+  } else if (kind === "field-schedule") {
+    endpoint = fieldEndpoint("orders", id) + "/schedule";
   } else if (kind === "field-permissions") {
     endpoint = fieldEndpoint("customers", id) + "/permissions";
     method = "PATCH";
@@ -629,10 +635,10 @@ async function submitFieldForm(form, data, submitter) {
       quantity: Number(row.querySelector("[name=quantity]").value),
       unitPrice: Number(row.querySelector("[name=unitPrice]").value),
     }));
-    data.commitments = [...form.querySelectorAll(".field-due-line")].map((row) => ({
-      dueOn: row.querySelector("[name=dueOn]").value,
-      amount: Number(row.querySelector("[name=commitment]").value),
-    })).filter((row) => row.dueOn || row.amount);
+    if (data.terms === "credito") data.initialPayment = Number(data.initialPayment || 0);
+    const signature = JSON.stringify(data);
+    if (form.fieldSaleKey?.signature !== signature) form.fieldSaleKey = { signature, id: crypto.randomUUID() };
+    data.requestId = form.fieldSaleKey.id;
   } else throw new Error("Acción del panel desconocida.");
 
   const result = await api(endpoint, { method, body: data });
@@ -675,6 +681,17 @@ document.addEventListener("change", (event) => {
     group.hidden = isZone ? control.value !== "ciudad" : control.value !== "consignacion";
     input.disabled = group.hidden;
     input.required = isZone && !group.hidden;
+  }
+  if (form.dataset.form === "field-order" && (control.name === "mode" || control.name === "terms")) {
+    const sale = form.elements.mode.value === "venta";
+    const terms = form.elements.terms;
+    terms.closest("[data-field-terms]").hidden = terms.disabled = !sale;
+    const credit = sale && terms.value === "credito";
+    for (const label of form.querySelectorAll("[data-field-order-date]")) {
+      label.hidden = !credit;
+      label.querySelector("input").disabled = !credit;
+    }
+    form.elements.dueOn.required = credit;
   }
   if (control.name === "productId") {
     const price = VM.products.find((product) => product.id === control.value)?.price;
@@ -723,28 +740,11 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  const calendar = event.target.closest("[data-field-calendar]");
-  if (calendar) {
-    const due = calendar.dataset.fieldCalendar.replaceAll("-", "");
-    const now = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "") + "Z";
-    const eventId = calendar.dataset.fieldEvent;
-    const content = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vinicius Molding//Cobros//ES", "BEGIN:VEVENT",
-      `UID:${eventId}@vinicius`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${due}`, "SUMMARY:Vencimiento Vinicius Molding",
-      "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
-    const url = URL.createObjectURL(new Blob([content], { type: "text/calendar" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `vinicius-vencimiento-${due}.ics`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return;
-  }
-  const button = event.target.closest("[data-field-add]");
+  const button = event.target.closest('[data-field-add="order"]');
   if (!button) return;
-  const product = button.dataset.fieldAdd === "order";
-  const rows = button.form.querySelector(product ? "[data-field-order-lines]" : "[data-field-due-lines]");
-  rows.insertAdjacentHTML("beforeend", product ? fieldOrderLine() : fieldDueLine());
-  button.disabled = rows.children.length >= (product ? 30 : 12);
+  const rows = button.form.querySelector("[data-field-order-lines]");
+  rows.insertAdjacentHTML("beforeend", fieldOrderLine());
+  button.disabled = rows.children.length >= 30;
   rows.lastElementChild.querySelector("select, input").focus();
 });
 

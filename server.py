@@ -24,6 +24,7 @@ import campaign_media
 import campaigns
 import client_workbook
 import product_photos
+import receivables
 import whatsapp_advice
 
 import operations
@@ -43,6 +44,7 @@ SERVER_PORT = 8080
 _bridge_proc = None
 _bridge_lock = threading.Lock()
 _campaign_signal = threading.Event()
+_collection_signal = threading.Event()
 _trm_cache = {"value": 0.0, "date": "", "source": "", "at": 0.0}
 
 try:
@@ -2110,6 +2112,8 @@ class Handler(BaseHTTPRequestHandler):
             message = message.replace(self.path, "/api/operations/customers", 1)
         if self.path.startswith("/api/campaign-unsubscribe?"):
             message = message.replace(self.path, "/api/campaign-unsubscribe", 1)
+        if self.path.startswith("/api/collection-calendar.ics?"):
+            message = message.replace(self.path, "/api/collection-calendar.ics", 1)
         sys.stdout.write("%s  %s\n" % (self.log_date_time_string(), message))
 
     def route(self, method):
@@ -2263,6 +2267,9 @@ class Handler(BaseHTTPRequestHandler):
         return user
 
     def handle_api(self, method, path, query):
+        if path == "/api/collection-calendar.ics" and method == "GET":
+            self.serve_collection_calendar(query)
+            return
         if path == "/api/campaign-unsubscribe" and method in ("GET", "POST"):
             self.campaign_unsubscribe(method, query)
             return
@@ -2654,9 +2661,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(404, "Ruta no encontrada.")
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
                 if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
+                    collection_changed = resource in ("orders", "payments", "schedule", "collection")
+                    if collection_changed:
+                        receivables.plan_notices(store)
                     save_store(store)
                     if section == "campaigns":
                         _campaign_signal.set()
+                    if collection_changed:
+                        _collection_signal.set()
             self.send_json(status, payload)
         except operations.OperationError as error:
             self.send_json(error.status, {"error": str(error)})
@@ -2730,8 +2742,17 @@ class Handler(BaseHTTPRequestHandler):
                 operations.audit(store, actor, "cliente.permisos-contacto", record_id)
                 return 200, {"customer": customer}
             if record_id and method == "POST" and resource == "orders":
+                if not operations.can_review(actor):
+                    raise operations.OperationError(403, "Administración registra las ventas y sus fechas de pago.")
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 return 201, {"order": operations.record_order(store, actor, customer, body)}
+            if record_id and method == "PATCH" and resource == "collection":
+                if not operations.can_review(actor):
+                    raise operations.OperationError(403, "Administración configura los avisos de cobro.")
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                customer["collectionChannel"] = receivables.customer_channel(customer, body.get("channel"))
+                operations.audit(store, actor, "cliente.avisos-cobro", record_id)
+                return 200, {"customer": customer}
             if record_id and method == "POST" and resource == "sites":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 site = operations.customer_site(body)
@@ -2741,18 +2762,54 @@ class Handler(BaseHTTPRequestHandler):
                 customer["sites"].append(site)
                 operations.audit(store, actor, "cliente.agregar-sede", customer["id"])
                 return 201, {"customer": customer}
-        if section == "orders" and record_id and method == "POST" and resource == "payments":
+        if section == "orders" and record_id and method == "POST" and resource in ("payments", "schedule"):
+            if not operations.can_review(actor):
+                raise operations.OperationError(403, "Administración confirma los pagos y acuerdos.")
             customer_ids = {row["id"] for row in operations.owned(store.get("fieldCustomers", []), actor)}
             order = operations.find([row for row in store.get("fieldOrders", []) if row["customerId"] in customer_ids],
                                     record_id, "Pedido no encontrado.")
-            return 201, {"order": operations.apply_field_payment(store, actor, order, body)}
-        if section == "receivables" and not record_id and method == "GET":
-            customers = {row["id"]: row for row in operations.owned(store.get("fieldCustomers", []), actor)}
-            upcoming = [{**due, "customerId": order["customerId"], "siteName": order["siteName"], "orderId": order["id"]}
-                        for order in store.get("fieldOrders", []) if order["customerId"] in customers
-                        for due in operations.order_summary(order)["dues"] if due["balance"]]
-            return 200, {"dues": sorted(upcoming, key=lambda due: due["dueOn"])}
+            order = (receivables.assign_date(store, actor, order, body) if resource == "schedule"
+                     else operations.apply_field_payment(store, actor, order, body))
+            return 201, {"order": order}
+        if section == "receivables" and not resource:
+            if method == "GET" and record_id == "notices":
+                notices = receivables.visible_notices(store, actor)
+                return 200, {"notifications": notices, "unread": sum(not note["read"] for note in notices)}
+            if method == "GET" and record_id is None:
+                entries = receivables.calendar_entries(store, actor)
+                return 200, {**entries, "notifications": receivables.visible_notices(store, actor, entries),
+                             "calendarUrl": self.collection_calendar_url(actor) if operations.can_review(actor) else ""}
+            if method == "POST" and record_id == "calendar":
+                if not operations.can_review(actor):
+                    raise operations.OperationError(403, "El calendario externo se configura desde Administración.")
+                if body.get("enabled") is True:
+                    actor.setdefault("collectionCalendarToken", secrets.token_urlsafe(24))
+                elif body.get("enabled") is False:
+                    actor.pop("collectionCalendarToken", None)
+                else:
+                    raise operations.OperationError(400, "Indica si quieres habilitar el calendario.")
+                return 200, {"calendarUrl": self.collection_calendar_url(actor)}
         raise operations.OperationError(404, "Ruta no encontrada.")
+
+    def collection_calendar_url(self, actor):
+        token = actor.get("collectionCalendarToken")
+        return self.base_url() + "/api/collection-calendar.ics?token=" + token if token else ""
+
+    def serve_collection_calendar(self, query):
+        token = (query.get("token") or [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+            self.send_json(404, {"error": "Calendario no disponible."})
+            return
+        with LOCK:
+            store = load_store()
+            actor = next((user for user in store["users"] if user.get("active", True) and user.get("role") == "admin"
+                          and secrets.compare_digest(token, user.get("collectionCalendarToken", ""))), None)
+            entries = receivables.calendar_entries(store, actor) if actor else None
+        if entries is None:
+            self.send_json(404, {"error": "Calendario no disponible."})
+            return
+        self.send_bytes(200, receivables.calendar_feed(entries, receivables.local_now()),
+                        "text/calendar; charset=utf-8", {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     def prepare_campaign(self, store, actor, body, jobs, ready):
         request_id = body.get("requestId")
@@ -3448,11 +3505,13 @@ class Handler(BaseHTTPRequestHandler):
     def notifications_admin_get(self):
         with LOCK:
             store = load_store()
-            if not self.require_user(store):
+            actor = self.require_user(store)
+            if not actor:
                 return
             cfg = read_config()
             api = wa_cfg(cfg)
-            notes = store.get("notifications") or []
+            notes = receivables.visible_notices(store, actor) + (store.get("notifications") or [])
+            notes.sort(key=lambda note: note.get("at", ""), reverse=True)
             quotes = store.get("whatsappQuotes") or []
             chats = list((store.get("whatsappChats") or {}).values())
             unread = sum(1 for n in notes if not n.get("read"))
@@ -3470,7 +3529,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         with LOCK:
             store = load_store()
-            if not self.require_user(store):
+            actor = self.require_user(store)
+            if not actor:
                 return
             cfg = read_config()
             if "autoReply" in body:
@@ -3481,8 +3541,11 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("markAll"):
                 for note in notes:
                     note["read"] = True
+                receivables.mark_read(store, actor)
             note_id = str(body.get("id") or "").strip()
             if note_id:
+                if note_id.startswith("cobro:"):
+                    receivables.mark_read(store, actor, note_id)
                 for note in notes:
                     if note.get("id") == note_id:
                         note["read"] = True
@@ -3491,7 +3554,8 @@ class Handler(BaseHTTPRequestHandler):
                 store["notifications"] = [n for n in notes if not n.get("read")]
             save_store(store)
             api = wa_cfg(cfg)
-            unread = sum(1 for n in (store.get("notifications") or []) if not n.get("read"))
+            notes = receivables.visible_notices(store, actor) + (store.get("notifications") or [])
+            unread = sum(1 for n in notes if not n.get("read"))
         self.send_json(200, {"ok": True, "autoReply": api["autoReply"], "unread": unread})
 
     def whatsapp_admin_send(self):
@@ -4163,6 +4227,75 @@ def run_campaign_queue():
             sys.stdout.write("La cola de campañas interrumpió el envío; revisa su estado en el panel.\n")
 
 
+def next_collection_notice():
+    cfg = read_config()
+    wa = wa_cfg(cfg)
+    providers = campaigns.readiness(wa)
+    settings = cfg.get("receivables") or {}
+    templates = {"scheduled": os.environ.get("VM_COLLECTION_WA_SCHEDULED_TEMPLATE") or settings.get("scheduledTemplate", ""),
+                 "due": os.environ.get("VM_COLLECTION_WA_DUE_TEMPLATE") or settings.get("dueTemplate", ""),
+                 "language": os.environ.get("VM_COLLECTION_WA_LANGUAGE") or settings.get("language") or "es_CO"}
+    selected = None
+    with LOCK:
+        store = load_store()
+        dirty = receivables.plan_notices(store)
+        notices = store["collectionNotices"]
+        candidates = [(key, notice) for key, notice in notices.items() if notice["state"] == "pendiente"
+                      and providers.get(notice["channel"])
+                      and (notice["channel"] != "whatsapp" or templates.get(notice["phase"]))]
+        if candidates:
+            active = {item["id"]: item for item in receivables.calendar_entries(store)["dues"]}
+            customers = {item["id"]: item for item in store.get("fieldCustomers", [])}
+            for key, notice in candidates:
+                entry = active.get(notice["entryId"])
+                customer = customers.get(notice["customerId"])
+                if not entry or not customer or customer.get("collectionChannel") != notice["channel"] or not receivables.contact_channel(customer, notice["channel"]):
+                    notice["state"] = "omitido"
+                    dirty = True
+                    continue
+                notice["state"] = "enviando"
+                dirty = True
+                selected = key, notice, entry, customer
+                break
+        if dirty:
+            save_store(store)
+    if selected is None:
+        return False
+    key, notice, entry, customer = selected
+    result = "enviado"
+    try:
+        receivables.send_notice(notice, entry, customer, templates, wa)
+    except (urllib.error.HTTPError, campaigns.smtplib.SMTPResponseException, ValueError):
+        result = "fallido"
+    except (urllib.error.URLError, OSError, campaigns.smtplib.SMTPException):
+        result = "incierto"
+    with LOCK:
+        store = load_store()
+        record = store["collectionNotices"][key]
+        record.update(state=result, updatedAt=now_iso())
+        save_store(store)
+    return True
+
+
+def run_collection_queue():
+    with LOCK:
+        store = load_store()
+        interrupted = [notice for notice in store.get("collectionNotices", {}).values() if notice["state"] == "enviando"]
+        if interrupted:
+            for notice in interrupted:
+                notice["state"] = "incierto"
+            save_store(store)
+    _collection_signal.set()
+    while True:
+        _collection_signal.wait(30)
+        _collection_signal.clear()
+        try:
+            while next_collection_notice():
+                time.sleep(1)
+        except Exception:
+            sys.stdout.write("La agenda de cobros volverá a revisar sus avisos pendientes.\n")
+
+
 def main():
     global SERVER_PORT, _bridge_proc
     load_store()
@@ -4187,6 +4320,7 @@ def main():
     SERVER_PORT = port
     ensure_wa_bridge()
     threading.Thread(target=run_campaign_queue, name="vinicius-campaigns", daemon=True).start()
+    threading.Thread(target=run_collection_queue, name="vinicius-receivables", daemon=True).start()
     print("")
     print("  Vinicius Molding")
     print("  Tienda    http://%s:%s" % (host, port))

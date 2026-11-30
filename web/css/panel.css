@@ -121,6 +121,13 @@
 .campaign-media .panel-meta { margin: 0; }
 .campaign-media [data-campaign-media-list]:empty, .campaign-media [data-campaign-media-progress]:empty { display: none; }
 .campaign-media .panel-row { padding-block: 6px; overflow-wrap: anywhere; }
+.collection-calendar h2 { text-transform: capitalize; }
+.collection-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; text-align: center; }
+.collection-calendar-grid > span { color: var(--panel-quiet); font-size: 11px; }
+.collection-day { display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 42px; padding: 3px; border: 1px solid var(--panel-edge); border-radius: 6px; background: var(--panel-deep); color: var(--panel-text); }
+.collection-day.today, .collection-day[aria-pressed=true] { border-color: var(--teal); }
+.collection-day small { padding-inline: 5px; border-radius: 8px; color: #fff; background: var(--red-deep); }
+.admin [data-field-order-date][hidden], .admin [data-field-terms][hidden] { display: none; }
 .admin input[type=date] { color-scheme: dark; }
 .admin fieldset { margin: 0; min-width: 0; padding: 0; border: 0; }
 .admin fieldset > legend { margin-bottom: 10px; font: 600 17px/1.3 var(--display); }

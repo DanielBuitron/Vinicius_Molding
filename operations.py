@@ -1,6 +1,8 @@
 """Users and field operations for the Vinicius web panel."""
 
 import math
+import hashlib
+import json
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -322,6 +324,15 @@ def order_summary(order):
 
 
 def record_order(store, actor, customer, body):
+    request_id = text(body, "requestId", 55)
+    signature = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
+    if request_id:
+        prior = next((order for order in store.get("fieldOrders", []) if order["customerId"] == customer["id"]
+                      and order.get("requestId") == request_id), None)
+        if prior:
+            if prior.get("requestSignature") != signature:
+                raise OperationError(409, "Ese identificador pertenece a otro pedido.")
+            return order_summary(prior)
     site = find(customer["sites"], body.get("siteId"), "Sede no encontrada.")
     mode = body.get("mode")
     if mode not in ("venta", "consignacion"):
@@ -336,7 +347,20 @@ def record_order(store, actor, customer, body):
                       "quantity": integer(item, "quantity", 1, 10000), "unitPrice": integer(item, "unitPrice", 1, 999999999)})
     delivered_on = iso_date(body.get("deliveredOn"))
     total = sum(line["quantity"] * line["unitPrice"] for line in lines)
+    terms = body.get("terms")
+    payments = []
     commitments = body.get("commitments", [])
+    if terms is not None:
+        if mode != "venta" or terms not in ("contado", "credito") or commitments:
+            raise OperationError(400, "Selecciona contado o crédito para registrar la venta.")
+        if terms == "credito":
+            commitments = [{"dueOn": body.get("dueOn"), "amount": total}]
+            paid = integer({"paid": body.get("initialPayment", 0)}, "paid", 0, total - 1)
+        else:
+            paid = total
+        if paid:
+            payments.append({"amount": paid, "paidOn": delivered_on,
+                             "method": "Pago al registrar la venta", "by": actor["name"], "at": stamp()})
     if not isinstance(commitments, list) or len(commitments) > 12 or not all(isinstance(item, dict) for item in commitments):
         raise OperationError(400, "Registra hasta 12 compromisos de pago.")
     dues = sorted(({"dueOn": iso_date(row.get("dueOn")), "amount": integer(row, "amount", 1, total)}
@@ -347,8 +371,12 @@ def record_order(store, actor, customer, body):
     if review and review < delivered_on:
         raise OperationError(400, "La visita de revisión debe quedar después de la entrega o ese mismo día.")
     order = {"id": secrets.token_hex(12), "customerId": customer["id"], "siteId": site["id"], "siteName": site["name"],
-             "mode": mode, "items": lines, "total": total, "commitments": dues, "payments": [],
+             "mode": mode, "items": lines, "total": total, "commitments": dues, "payments": payments,
              "deliveredOn": delivered_on, "reviewOn": review, "createdAt": stamp()}
+    if dues:
+        order["automaticCollection"] = True
+    if request_id:
+        order.update(requestId=request_id, requestSignature=signature)
     store.setdefault("fieldOrders", []).insert(0, order)
     audit(store, actor, "pedido.registrar", order["id"])
     return order_summary(order)

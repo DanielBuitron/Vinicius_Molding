@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -143,13 +143,14 @@ class FieldOperationsTests(unittest.TestCase):
         order = {"siteId": customer["sites"][0]["id"], "mode": "venta", "deliveredOn": "2026-11-23",
                  "items": [{"productId": "cera-brillo", "quantity": 2, "unitPrice": 36000}],
                  "commitments": [{"dueOn": "2026-11-30", "amount": 72000}]}
-        data, _ = self.request("POST", endpoint + "/orders", self.advisor, order, 201)
+        self.request("POST", endpoint + "/orders", self.advisor, order, 403)
+        data, _ = self.request("POST", endpoint + "/orders", self.admin, order, 201)
         self.assertEqual(data["order"]["total"], 72000)
         payment_path = "/api/operations/orders/" + data["order"]["id"] + "/payments"
         payment = {"amount": 20000, "paidOn": "2026-11-25", "method": "Transferencia", "requestId": "prueba-abono"}
-        self.request("POST", payment_path, self.other, payment, 404)
+        self.request("POST", payment_path, self.other, payment, 403)
         for _ in range(2):
-            data, _ = self.request("POST", payment_path, self.advisor, payment, 201)
+            data, _ = self.request("POST", payment_path, self.admin, payment, 201)
             self.assertEqual(data["order"]["balance"], 52000)
         dues, _ = self.request("GET", "/api/operations/receivables", self.admin)
         self.assertEqual(dues["dues"][0]["balance"], 52000)
@@ -220,3 +221,105 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual((result["total"], result["attachments"], result["messagesPerRecipient"]), (1, 1, 1))
         self.assertFalse(result["ready"])
         self.request("POST", endpoint, self.admin, {**draft, "imageTemplate": ""}, 400)
+
+    def test_credit_creates_calendar_and_notice_without_advisor_action(self):
+        customer = self.create_customer()
+        route = "/api/operations/customers/" + customer["id"]
+        starts = server.receivables.local_now().date()
+        due = (starts + timedelta(days=3)).isoformat()
+        body = {"siteId": customer["sites"][0]["id"], "mode": "venta", "terms": "credito",
+                "deliveredOn": starts.isoformat(), "dueOn": due, "initialPayment": 20000, "requestId": "venta-automatico-01",
+                "items": [{"productId": "cera-brillo", "quantity": 2, "unitPrice": 36000}]}
+        ids = [self.request("POST", route + "/orders", self.admin, body, 201)[0]["order"]["id"] for _ in range(2)]
+        self.assertEqual(ids[0], ids[1])
+        agenda = "/api/operations/receivables"
+        data, _ = self.request("GET", agenda, self.advisor)
+        self.assertEqual([(row["dueOn"], row["balance"]) for row in data["dues"]], [(due, 52000)])
+        self.assertEqual([item["title"] for item in data["notifications"]], ["Cobro agendado"])
+        outsider, _ = self.request("GET", agenda, self.other)
+        self.assertEqual(outsider["dues"], [])
+        self.request("POST", agenda + "/calendar", self.advisor, {"enabled": True}, 403)
+        feed, _ = self.request("POST", agenda + "/calendar", self.admin, {"enabled": True})
+        from urllib.parse import urlsplit
+        parts = urlsplit(feed["calendarUrl"])
+        calendar_path = parts.path + "?" + parts.query
+
+        def calendar_status():
+            con = HTTPConnection(*self.http.server_address, timeout=5)
+            try:
+                con.request("GET", calendar_path)
+                result = con.getresponse()
+                return result.status, result.read().decode("utf-8")
+            finally:
+                con.close()
+
+        status, ical = calendar_status()
+        self.assertEqual(status, 200)
+        self.assertIn("DTSTART;VALUE=DATE:" + due.replace("-", ""), ical)
+        self.assertNotIn(customer["name"], ical)
+        self.assertNotIn("52000", ical)
+        payment = {"amount": 52000, "paidOn": starts.isoformat(), "method": "Transferencia", "requestId": "pago-final"}
+        self.request("POST", "/api/operations/orders/" + ids[0] + "/payments", self.admin, payment, 201)
+        data, _ = self.request("GET", agenda, self.advisor)
+        self.assertEqual(data["dues"], [])
+        self.assertNotIn("BEGIN:VEVENT", calendar_status()[1])
+        self.request("POST", agenda + "/calendar", self.admin, {"enabled": False})
+        self.assertEqual(calendar_status()[0], 404)
+
+    def test_cash_sale_never_creates_debt_or_calendar_entry(self):
+        customer = self.create_customer()
+        data, _ = self.request("POST", "/api/operations/customers/" + customer["id"] + "/orders", self.admin,
+                               {"siteId": customer["sites"][0]["id"], "mode": "venta", "terms": "contado",
+                                "deliveredOn": "2026-10-21",
+                                "items": [{"productId": "cera-brillo", "quantity": 1, "unitPrice": 36000}]}, 201)
+        self.assertEqual((data["order"]["balance"], data["order"]["dues"]), (0, []))
+
+    def test_collection_queue_uses_authorized_channels_and_current_balance(self):
+        customer = self.create_customer()
+        route = "/api/operations/customers/" + customer["id"]
+        self.request("PATCH", route + "/collection", self.admin, {"channel": "whatsapp"})
+        start = datetime(2026, 11, 30, 8, tzinfo=server.receivables.COLOMBIA)
+        sale = {"siteId": customer["sites"][0]["id"], "mode": "venta", "terms": "credito",
+                "deliveredOn": "2026-11-30", "dueOn": "2026-12-02",
+                "items": [{"productId": "cera-brillo", "quantity": 2, "unitPrice": 36000}]}
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "readiness", return_value={"whatsapp": False}) as channels, \
+                patch.object(server.campaigns, "deliver_whatsapp") as transport, \
+                patch.dict(os.environ, {"VM_COLLECTION_WA_SCHEDULED_TEMPLATE": "agendado_demo",
+                                        "VM_COLLECTION_WA_DUE_TEMPLATE": "vence_demo",
+                                        "VM_COLLECTION_WA_LANGUAGE": "es_CO"}):
+            order = self.request("POST", route + "/orders", self.admin, sale, 201)[0]["order"]
+            self.assertFalse(server.next_collection_notice())
+            transport.assert_not_called()
+            channels.return_value = {"whatsapp": True}
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            job, to, _ = transport.call_args.args
+            self.assertEqual((job["template"], job["variables"][2], to["address"]),
+                             ("agendado_demo", "$72.000 COP", "573001002000"))
+            payments = "/api/operations/orders/" + order["id"] + "/payments"
+            self.request("POST", payments, self.admin,
+                         {"amount": 20000, "paidOn": "2026-11-30", "method": "Transferencia", "requestId": "abono-prueba"}, 201)
+            clock.return_value = start + timedelta(days=2, minutes=59)
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=2, hours=1)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            job = transport.call_args.args[0]
+            self.assertEqual((job["template"], job["variables"][2]), ("vence_demo", "$52.000 COP"))
+            self.assertEqual(transport.call_count, 2)
+
+    def test_pending_reminder_is_cancelled_when_payment_clears_balance(self):
+        customer = self.create_customer()
+        route = "/api/operations/customers/" + customer["id"]
+        self.request("PATCH", route + "/collection", self.admin, {"channel": "whatsapp"})
+        now = server.receivables.local_now().date()
+        sale = {"siteId": customer["sites"][0]["id"], "mode": "venta", "terms": "credito",
+                "deliveredOn": now.isoformat(), "dueOn": (now + timedelta(days=2)).isoformat(),
+                "items": [{"productId": "cera-brillo", "quantity": 1, "unitPrice": 36000}]}
+        order = self.request("POST", route + "/orders", self.admin, sale, 201)[0]["order"]
+        key = order["id"] + "-0:scheduled"
+        self.assertEqual(server.load_store()["collectionNotices"][key]["state"], "pendiente")
+        self.request("POST", "/api/operations/orders/" + order["id"] + "/payments", self.admin,
+                     {"amount": 36000, "paidOn": now.isoformat(), "method": "Transferencia", "requestId": "liquidado-prueba"}, 201)
+        self.assertEqual(server.load_store()["collectionNotices"][key]["state"], "omitido")

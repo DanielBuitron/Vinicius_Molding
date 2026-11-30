@@ -136,10 +136,6 @@ def personalize(value, recipient):
 
 def deliver_email(job, recipient, unsubscribe_url, folder=None):
     settings = smtp_settings()
-    security = settings["security"] or "starttls"
-    if security not in ("starttls", "ssl"):
-        raise ValueError("El correo requiere STARTTLS o SSL.")
-    port = int(settings["port"] or (465 if security == "ssl" else 587))
     message = EmailMessage()
     message["From"] = settings["from"]
     message["To"] = recipient["address"]
@@ -150,6 +146,15 @@ def deliver_email(job, recipient, unsubscribe_url, folder=None):
         kind, subtype = item["mime"].split("/")
         message.add_attachment(media_file(folder, item["id"]).read_bytes(), maintype=kind,
                                subtype=subtype, filename=item["name"])
+    send_email(message)
+
+
+def send_email(message):
+    settings = smtp_settings()
+    security = settings["security"] or "starttls"
+    if security not in ("starttls", "ssl"):
+        raise ValueError("El correo requiere STARTTLS o SSL.")
+    port = int(settings["port"] or (465 if security == "ssl" else 587))
     context = ssl.create_default_context()
     if security == "ssl":
         connection = smtplib.SMTP_SSL(settings["host"], port, timeout=15, context=context)
