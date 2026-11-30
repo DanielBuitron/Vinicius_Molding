@@ -1618,7 +1618,7 @@ textarea { min-height: 90px; resize: vertical; }
 .login-card input:focus { outline: none; border-bottom-color: #00C8C2; }
 .hint { color: var(--muted); font-size: 13px; }
 
-.admin { min-height: 100vh; display: grid; grid-template-columns: 240px 1fr; background: #09090b; }
+.admin { min-height: 100vh; display: grid; grid-template-columns: 240px minmax(0, 1fr); background: #09090b; }
 .side {
   background: #000;
   border-right: 1px solid var(--line);
@@ -1665,6 +1665,29 @@ th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--lin
 th { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
 td img { width: 72px; height: 48px; object-fit: cover; border-radius: 8px; }
 .admin input, .admin select, .admin textarea { background: #0c0c0e; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; color: #fff; width: 100%; }
+.field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px; align-items: start; }
+.field-section { margin-block: 16px; }
+.field-back { display: inline-flex; margin-bottom: 5px; }
+.field-header, .field-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.field-header { justify-content: space-between; }
+.field-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); align-items: end; gap: 12px; }
+.field-form > label { min-width: 0; }
+.field-form [hidden] { display: none; }
+.field-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin: 16px 0; }
+.field-facts > div { padding: 10px; background: #0c0c0e; border: 1px solid var(--line); border-radius: 10px; }
+.field-facts dt, .field-row span, .field-record summary span { color: var(--muted); font-size: 13px; }
+.field-facts dd { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
+.field-note { border-inline-start: 3px solid var(--red); padding-inline-start: 10px; }
+.field-row { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.field-row:hover strong { color: var(--red); }
+.field-record { margin-block: 8px; padding-block: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.field-record summary { cursor: pointer; }
+.field-record summary span { margin-inline-start: 5px; }
+.field-record .form, .field-order-line + .field-order-line, .field-due-line + .field-due-line { margin-top: 12px; }
+.field-track { display: block; width: 100%; background: #0c0c0e; border: 1px solid var(--line); border-radius: 10px; }
+.field-track + p { color: var(--muted); font-size: 13px; }
+.field-profile { max-width: 420px; }
+.field-history { color: var(--muted); overflow-wrap: anywhere; }
 .inv-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1755,6 +1778,16 @@ td img { width: 72px; height: 48px; object-fit: cover; border-radius: 8px; }
 .btn.ghost { background: transparent; color: #fff; border: 1px solid var(--line); }
 .inv-photo img { width: 100%; height: 300px; object-fit: cover; border-radius: 14px; background: #000; }
 .inv-photo .btn { margin-top: 10px; }
+.inv-photo .btn:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
+.admin .inv-photo input[type=file] { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; opacity: 0; }
+.inv-photo .inv-cover { height: auto; aspect-ratio: 1; object-fit: contain; }
+.inv-photo [hidden] { display: none; }
+.inv-photo-list { display: grid; gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; }
+.inv-photo-list li { display: grid; grid-template-columns: 52px 1fr; gap: 8px; align-items: center; }
+.inv-photo-list img { width: 52px; height: 52px; border-radius: 7px; object-fit: contain; }
+.inv-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
+.inv-photo-actions button { border: 0; background: transparent; color: var(--ink); padding: 7px 0; text-decoration: underline; }
+.inv-photo-actions button:disabled { display: none; }
 .inv-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .inv-fields label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .inv-fields label.wide, .inv-fields .btn { grid-column: 1 / -1; }

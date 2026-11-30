@@ -1,0 +1,758 @@
+const FIELD_API = "/api/operations";
+const FIELD_TABS = ["rutas", "clientes", "cobros", "usuarios", "perfil", "campanas"];
+const FIELD_ROLES = { admin: "Administrador", asesor: "Asesor comercial" };
+const FIELD_STATES = { propuesta: "Por revisar", observada: "Con observaciones", aprobada: "Aprobada", en_curso: "En curso", finalizada: "Finalizada" };
+const FIELD_ACTIONS = {
+  proponer: "Propuso la ruta", aprobar: "Aprobó la ruta", observar: "Dejó observaciones", reenviar: "Reenvió la propuesta",
+  "agregar-parada": "Agregó una parada", iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
+  salida: "Registró la salida", finalizar: "Finalizó la ruta",
+};
+const FIELD_ZONES = ["Sur", "Norte", "Centro", "Oriente", "Occidente"];
+const FIELD_DOCUMENTS = ["CC", "CE", "PPT", "PASAPORTE"];
+const fieldDateTime = new Intl.DateTimeFormat("es-CO", { dateStyle: "short", timeStyle: "short", timeZone: "America/Bogota" });
+const fieldDate = (iso) => fieldDateTime.format(new Date(iso));
+const fieldToday = () => new Date().toLocaleDateString("sv-SE", { timeZone: "America/Bogota" });
+const fieldMoney = (amount) => new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 }).format(amount);
+const fieldEndpoint = (part, id) => `${FIELD_API}/${part}/${encodeURIComponent(id)}`;
+const fieldIsAdmin = () => VM.user?.role === "admin";
+const fieldOption = (value, label, selected = "") => `<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(label)}</option>`;
+const fieldLink = (tab, id) => `#/panel/${tab}/${encodeURIComponent(id)}`;
+const fieldCount = (count, singular, plural) => `${count} ${count === 1 ? singular : plural}`;
+let fieldCustomerQuery = new URLSearchParams();
+
+function fieldDuration(seconds) {
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
+}
+
+function fieldCreateButton(id, label) {
+  return `<button type="button" class="btn" data-panel-open="${id}" aria-expanded="false" aria-controls="${id}">${label}</button>`;
+}
+
+function fieldCreatePanel(id, title, body) {
+  return `<section class="panel-card panel-create" id="${id}" aria-label="${title}" hidden>
+    <header class="panel-panel-heading"><h2>${title}</h2><button class="btn ghost" type="button" data-panel-close="${id}">Cancelar</button></header>${body}</section>`;
+}
+
+function fieldPill(label, state = "") {
+  return `<span class="panel-pill state-${esc(state)}">${esc(label)}</span>`;
+}
+
+function fieldEmpty(message) {
+  return `<p class="panel-empty">${esc(message)}</p>`;
+}
+
+function fieldUsers(users) {
+  const editor = (user = {}) => `<form class="form field-form" data-form="field-user" data-id="${esc(user.id)}">
+    <label>Nombre<input name="name" value="${esc(user.name)}" maxlength="80" required></label>
+    <label>Usuario<input name="username" value="${esc(user.username)}" ${user.id ? "readonly" : "required minlength='3' maxlength='40'"} autocomplete="off"></label>
+    <label>Rol<select name="role" ${user.id === VM.user.id ? "disabled" : ""} required>${Object.entries(FIELD_ROLES).map(([id, label]) => fieldOption(id, label, user.role || "asesor")).join("")}</select></label>
+    ${user.id && user.id !== VM.user.id ? `<label>Acceso<select name="active">${fieldOption("true", "Activo", String(user.active))}${fieldOption("false", "Desactivado", String(user.active))}</select></label>` : ""}
+    ${user.id === VM.user.id ? "" : `<label>${user.id ? "Nueva clave (opcional)" : "Clave inicial"}<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" ${user.id ? "" : "required"}></label>`}
+    <button class="btn" type="submit">${user.id ? "Guardar usuario" : "Crear usuario"}</button>
+  </form>`;
+  const list = users.map((user) => `<details class="field-record panel-disclosure"><summary class="panel-record-summary">
+    <span class="panel-record-title"><strong>${esc(user.name)}</strong><small>@${esc(user.username)} · ${esc(FIELD_ROLES[user.role])}</small></span>
+    ${fieldPill(user.active ? "Activo" : "Desactivado", user.active ? "finalizada" : "")}</summary>${editor(user)}</details>`).join("");
+  return adminShell("Usuarios y roles", `${fieldCreatePanel("new-user", "Nuevo usuario", editor())}
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Equipo</h2><small>${fieldCount(users.filter((user) => user.active).length, "cuenta activa", "cuentas activas")} · ${users.length} en total</small></header>
+      <div class="panel-list panel-record-list">${list}</div></section>`, {
+    description: "Gestiona el acceso del equipo y los permisos de cada cuenta.",
+    actions: fieldCreateButton("new-user", "Crear usuario"),
+  });
+}
+
+function fieldProfile() {
+  return adminShell("Mi perfil", `<div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>${esc(VM.user.name)}</h2></header>
+    <dl class="field-facts"><div><dt>Usuario</dt><dd>${esc(VM.user.username)}</dd></div><div><dt>Rol</dt><dd>${esc(FIELD_ROLES[VM.user.role])}</dd></div></dl></section>
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Cambiar clave</h2></header>
+      <form class="form" data-form="field-password"><label>Clave actual<input type="password" name="current" autocomplete="current-password" required></label>
+      <label>Nueva clave<input type="password" name="next" autocomplete="new-password" minlength="10" maxlength="128" aria-describedby="panel-new-password" required></label>
+      <small class="panel-meta" id="panel-new-password">Usa al menos 10 caracteres.</small>
+      <div class="panel-form-actions"><button type="submit" class="btn">Guardar nueva clave</button></div></form></section></div>`);
+}
+
+function fieldProposal(route = {}, sites = []) {
+  const savedSite = sites.length && !route.id ? `<label>Sede registrada (opcional)<select name="siteId" data-route-site>
+    <option value="">Sin sede programada</option>${sites.map(site => `<option value="${esc(site.id)}" data-kind="${esc(site.kind || "ciudad")}" data-locality="${esc(site.city)}">${esc(site.name)} · ${esc(site.city)}</option>`).join("")}</select></label>` : "";
+  return `<form class="form field-form" data-form="field-route-proposal" data-id="${esc(route.id)}">
+    ${savedSite}<label>Tipo de localidad<select name="kind">${fieldOption("ciudad", "Ciudad", route.kind)}${fieldOption("pueblo", "Pueblo", route.kind)}</select></label>
+    <label>Localidad<input name="locality" value="${esc(route.locality)}" maxlength="100" required></label>
+    <label data-field-zone ${route.kind === "pueblo" ? "hidden" : ""}>Zona<select name="zone" ${route.kind === "pueblo" ? "disabled" : "required"}>
+      <option value="">Selecciona una zona</option>${FIELD_ZONES.map((zone) => fieldOption(zone, zone, route.zone)).join("")}</select></label>
+    <label>Tiempo estimado (min)<input type="number" name="estimateMinutes" min="1" max="1440" value="${esc(route.estimateMinutes)}" required></label>
+    <button class="btn" type="submit">${route.id ? "Reenviar propuesta" : "Enviar propuesta"}</button>
+  </form>`;
+}
+
+function fieldRoutes(routes, sites) {
+  const advisor = VM.user.role === "asesor";
+  const filters = [["todas", "Todas"], ["pendientes", "Pendientes"], ["en_curso", "En curso"], ["finalizada", "Finalizadas"]];
+  const routeGroup = (status) => status === "en_curso" || status === "finalizada" ? status : "pendientes";
+  const counts = routes.reduce((result, route) => {
+    result[routeGroup(route.status)] += 1;
+    return result;
+  }, { todas: routes.length, pendientes: 0, en_curso: 0, finalizada: 0 });
+  const delivered = routes.reduce((total, route) => total + route.deliveredCount, 0);
+  const body = `<div class="panel-stack">${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal({}, sites)) : ""}
+    ${panelMetrics([
+      { label: "Por revisar", value: routes.filter((route) => route.status === "propuesta").length, tone: "gold" },
+      { label: "Rutas en curso", value: counts.en_curso },
+      { label: "Entregas registradas", value: delivered, detail: fieldCount(counts.finalizada, "ruta finalizada", "rutas finalizadas"), tone: "red" },
+    ], "Indicadores de rutas")}
+    <section class="panel-card"><header class="panel-panel-heading"><h2>${advisor ? "Mis rutas" : "Rutas del equipo"}</h2></header>
+      <div class="panel-filter" role="group" aria-label="Filtrar rutas por estado">${filters.map(([id, label]) =>
+        `<button type="button" data-route-filter="${id}" aria-pressed="${id === "todas"}">${label} <small>${counts[id]}</small></button>`).join("")}</div>
+      <div class="panel-list">${routes.map((route) => `<a class="panel-row" data-route-row="${routeGroup(route.status)}" href="${fieldLink("rutas", route.id)}">
+        <div class="panel-row-main"><strong class="panel-row-title">${esc(route.locality)}${route.zone ? ` · ${esc(route.zone)}` : ""}</strong>
+          <small>${advisor ? (route.kind === "ciudad" ? "Ciudad" : "Pueblo") : esc(route.advisorName)} · ${fieldDate(route.createdAt)}</small></div>
+        <div class="panel-row-end">${fieldPill(FIELD_STATES[route.status], route.status)}<small>${fieldDuration(route.estimateMinutes * 60)} de recorrido estimado · ${fieldCount(route.deliveredCount, "sede con entrega", "sedes con entrega")}</small></div></a>`).join("")}</div>
+      <p class="panel-empty" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas en este estado." : "Todavía no hay rutas registradas."}</p></section></div>`;
+  return adminShell("Rutas de entrega", body, {
+    description: advisor ? "Propón recorridos y registra tus entregas." : "Revisa propuestas y consulta las entregas del equipo.",
+    actions: advisor ? fieldCreateButton("new-route", "Proponer ruta") : "",
+  });
+}
+
+function fieldRouteAction(route, action, label, siteId = "", primary = false) {
+  return `<form data-form="field-route-action" data-id="${esc(route.id)}">
+    <input type="hidden" name="action" value="${action}">${siteId ? `<input type="hidden" name="siteId" value="${esc(siteId)}">` : ""}
+    <button class="btn${primary ? "" : " ghost"}" type="submit">${label}</button></form>`;
+}
+
+function fieldTrackMarkup(points) {
+  if (!points.length) return `<p class="empty">La ruta aún no tiene posiciones registradas.</p>`;
+  const latitudes = points.map((point) => point.lat);
+  const longitudes = points.map((point) => point.lng);
+  const last = points.at(-1);
+  const latitude = (Math.min(...latitudes) + Math.max(...latitudes)) / 2;
+  const longitude = (Math.min(...longitudes) + Math.max(...longitudes)) / 2;
+  const longitudeScale = Math.cos(latitude * Math.PI / 180);
+  const spanX = (Math.max(...longitudes) - Math.min(...longitudes)) * longitudeScale;
+  const spanY = Math.max(...latitudes) - Math.min(...latitudes);
+  const scale = Math.min(550 / Math.max(spanX, 0.00001), 218 / Math.max(spanY, 0.00001));
+  const plot = (point) => [300 + (point.lng - longitude) * longitudeScale * scale, 132 - (point.lat - latitude) * scale];
+  const [x, y] = plot(last);
+  const [startX, startY] = plot(points[0]);
+  return `<svg class="field-track" viewBox="0 0 600 264" role="img" aria-label="Trazado de las posiciones GPS de la ruta">
+    <polyline points="${points.map((point) => plot(point).join(",")).join(" ")}" fill="none" stroke="#00c8c2" stroke-width="4" stroke-linejoin="round" />
+    <circle cx="${startX}" cy="${startY}" r="6" fill="#00c8c2"/><circle cx="${x}" cy="${y}" r="7" fill="#e52c3b"/></svg>`;
+}
+
+function fieldTrackSummary(points) {
+  const last = points.at(-1);
+  return last ? `Última posición · ${fieldDate(last.at)} · ${fieldCount(points.length, "punto", "puntos")}` : "";
+}
+
+const fieldCoordinates = (points) => points.map(({ lat, lng }) => [lat, lng]);
+const fieldDistance = (metres) => (Number(metres) >= 1000 ? (metres / 1000).toFixed(2).replace(".", ",") + " km" : (Number(metres) || 0) + " m");
+
+function fieldRoute(route, customers) {
+  const advisor = VM.user.role === "asesor";
+  const active = route.status === "en_curso";
+  const open = route.stops.some((stop) => stop.arrivedAt && !stop.departedAt);
+  const sites = customers.flatMap((customer) => customer.sites).filter((site) => !route.stops.some((stop) => stop.id === site.id));
+  const delivered = route.deliveredCount;
+  const actual = route.actualSeconds;
+  const difference = actual === null ? null : actual - route.estimateMinutes * 60;
+  const lastObservation = route.history.findLast((event) => event.action === "observar");
+  const stage = ({ propuesta: 0, observada: 0, aprobada: 1, en_curso: 2, finalizada: 3 })[route.status];
+  const canStart = advisor && route.status === "aprobada";
+  const canFinish = advisor && active && !open;
+  const stops = route.stops.map((stop) => {
+    const status = stop.deliveredAt ? fieldPill("Entregada", "finalizada") : stop.departedAt ? fieldPill("Sin entrega", "observada") :
+      stop.arrivedAt ? fieldPill("En visita", "en_curso") : fieldPill("Pendiente");
+    let actions = "";
+    if (advisor && active && !stop.arrivedAt && !open) actions = fieldRouteAction(route, "llegada", "Registrar llegada", stop.id);
+    if (advisor && active && stop.arrivedAt && !stop.departedAt) {
+      actions = `${stop.deliveredAt ? "" : fieldRouteAction(route, "entrega", "Confirmar entrega", stop.id, true)}${fieldRouteAction(route, "salida", "Registrar salida", stop.id)}`;
+    }
+    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(stop.address)}</p></div>${status}</div>
+      ${stop.arrivedAt ? `<p class="panel-meta">Llegada ${fieldDate(stop.arrivedAt)}${stop.departedAt ? ` · Salida ${fieldDate(stop.departedAt)} · ${fieldDuration(stop.durationSeconds)}` : ""}</p>` : ""}
+      ${actions ? `<div class="field-actions">${actions}</div>` : ""}</article>`;
+  }).join("");
+  const body = `<div class="panel-stack">
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Resumen de ruta</h2>${fieldPill(FIELD_STATES[route.status], route.status)}</header>
+      <div class="panel-route-state"><ol class="panel-stage-strip" aria-label="Etapas de la ruta">${["Propuesta", "Aprobación", "Entregas", "Cierre"].map((label, index) =>
+      `<li${index < stage ? ' class="is-done"' : index === stage ? ' aria-current="step"' : ""}>${label}</li>`).join("")}</ol></div>
+      <dl class="field-facts"><div><dt>Estimado</dt><dd>${fieldDuration(route.estimateMinutes * 60)}</dd></div>
+        <div><dt>Tiempo real</dt><dd>${actual === null ? "Pendiente" : fieldDuration(actual)}</dd></div>
+        <div><dt>Diferencia</dt><dd>${difference === null ? "Pendiente" : difference === 0 ? "A tiempo" : `${fieldDuration(Math.abs(difference))} ${difference > 0 ? "más" : "menos"}`}</dd></div>
+        <div><dt>Sedes con entrega</dt><dd>${delivered} de ${route.stops.length}</dd></div>
+        <div><dt>Distancia GPS</dt><dd data-field-distance>${fieldDistance(route.distanceMeters)}</dd></div></dl>
+      ${lastObservation ? `<p class="field-note"><strong>Última observación de ${esc(lastObservation.by)}</strong><br>${esc(lastObservation.note)}</p>` : ""}
+      ${!advisor && route.status === "propuesta" ? `<form class="form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><label>Observaciones<textarea name="note" rows="2" maxlength="500"></textarea></label>
+        <div class="field-actions"><button class="btn" type="submit" name="action" value="aprobar">Aprobar ruta</button><button class="btn ghost" type="submit" name="action" value="observar">Devolver con observaciones</button></div></form>` : ""}
+      ${advisor && route.status === "observada" ? `<div class="panel-subform">${fieldProposal(route)}</div>` : ""}
+    </section>
+    <div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
+      <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
+      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
+    </section><section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2></header>
+      <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldCoordinates(route.points)))}">
+        <div data-field-track-drawing>${fieldTrackMarkup(route.points)}</div>
+        <div class="field-map-viewport field-map-trace" data-map-canvas role="region" aria-label="Recorrido GPS en Google Maps" hidden></div>
+        <p class="panel-meta field-track-summary" data-field-track-summary>${fieldTrackSummary(route.points)}</p>
+        ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Compartir ubicación</button></form>
+          <p class="panel-meta" data-field-gps-status role="status">El GPS se registra durante la ruta con esta página abierta y tu permiso.</p>` : ""}
+        ${fieldGoogleMapMarkup(active)}
+      </div>
+    </section></div><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
+      ${route.history.slice().reverse().map((event) => `<li><strong>${FIELD_ACTIONS[event.action]}</strong><small>${fieldDate(event.at)} · ${esc(event.by)}</small>${event.note ? `<span>${esc(event.note)}</span>` : ""}</li>`).join("")}</ol></details></div>`;
+  return adminShell(`${route.locality}${route.zone ? ` · ${route.zone}` : ""}`, body, {
+    back: { href: "#/panel/rutas", label: "Rutas de entrega" },
+    description: `${route.kind === "ciudad" ? "Ciudad" : "Pueblo"} · ${route.advisorName}`,
+    actions: canStart ? fieldRouteAction(route, "iniciar", "Iniciar ruta", "", true) : canFinish ? fieldRouteAction(route, "finalizar", "Finalizar ruta") : "",
+  });
+}
+
+function fieldSiteInputs() {
+  return `<label>Nombre comercial<input name="business" maxlength="100" required></label><label>Dirección<input name="address" maxlength="170" required></label>
+    <label>Tipo de localidad<select name="localityKind"><option value="ciudad">Ciudad</option><option value="pueblo">Pueblo</option></select></label>
+    <label>Localidad<input name="city" maxlength="100" required></label><label>Persona de contacto<input name="contact" maxlength="90"></label>`;
+}
+
+function contactPreferences(customer = {}) {
+  return `<fieldset class="field-contact-preferences"><legend>Permisos de contacto comercial</legend>
+    <label><input name="allowWhatsAppCampaigns" type="checkbox" ${customer.allowWhatsAppCampaigns ? "checked" : ""}> WhatsApp</label>
+    <label><input name="allowEmailCampaigns" type="checkbox" ${customer.allowEmailCampaigns ? "checked" : ""}> Correo electrónico</label>
+  </fieldset>`;
+}
+
+function fieldWorkbook(data) {
+  const advisors = data.advisors.length ? `<label>Asignar a<select name="advisorId"><option value="">Mi cuenta</option>${data.advisors.map(user => fieldOption(user.id, user.name)).join("")}</select></label>` : "";
+  return `<details class="panel-card panel-disclosure">
+    <summary>Importar o exportar clientes con Excel</summary>
+    <div class="field-actions panel-subform">
+      <button class="btn ghost" type="button" data-field-xlsx="template">Descargar plantilla</button>
+      <button class="btn ghost" type="button" data-field-xlsx="export">Exportar clientes</button>
+    </div>
+    <form class="form panel-subform" data-form="field-import">
+      <label>Archivo Excel<input type="file" name="workbook" accept=".xlsx" required></label>${advisors}
+      <div data-field-import-result role="status"></div>
+      <div class="field-actions">
+        <button class="btn ghost" type="submit" value="preview">Revisar archivo</button>
+        <button class="btn" type="submit" value="apply" hidden>Importar filas válidas</button>
+      </div>
+    </form>
+  </details>`;
+}
+
+function customerRows(customers, filtered) {
+  return customers.map((customer) => `<a class="panel-row" href="${fieldLink("clientes", customer.id)}"><div class="panel-row-main">
+    <strong class="panel-row-title">${esc(customer.name)}</strong>
+    <small>${esc(customer.documentType)} ${esc(customer.document)} · ${esc(customer.phone)}${customer.email ? " · " + esc(customer.email) : ""}</small></div>
+    <div class="panel-row-end"><small>${fieldCount(customer.sites.length, "sede", "sedes")}</small></div></a>`).join("") ||
+    fieldEmpty(filtered ? "No se encontraron clientes con esos filtros." : "Todavía no hay clientes registrados.");
+}
+
+function fieldCustomers(data) {
+  const filtered = fieldCustomerQuery.get("q") || fieldCustomerQuery.get("type");
+  const register = `<form class="form" data-form="field-customer"><fieldset><legend>Datos del cliente</legend><div class="field-form">
+      <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
+      <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
+      <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
+      ${data.advisors.length ? `<label>Asesor asignado<select name="advisorId"><option value="">Mi cuenta</option>${data.advisors.map((user) => fieldOption(user.id, user.name)).join("")}</select></label>` : ""}
+      </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs()}</div></fieldset>
+      ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button></div></form>`;
+  return adminShell("Clientes y sedes", `${fieldCreatePanel("new-customer", "Registrar cliente", register)}${fieldWorkbook(data)}
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2><small data-field-client-count>${fieldCount(data.customers.length, "cliente", "clientes")}</small></header>
+      <form class="form field-form panel-search" data-form="field-search"><label>Documento, celular o correo<input name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
+        <label>Tipo de documento<select name="type"><option value="">Todos</option>${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc, fieldCustomerQuery.get("type"))).join("")}</select></label>
+        <div class="panel-form-actions"><button class="btn ghost" type="submit">Buscar</button>${filtered ? `<button class="btn ghost" data-field-clear-search type="button">Limpiar</button>` : ""}</div></form>
+      <div class="panel-list" data-field-customers>${customerRows(data.customers, filtered)}</div></section>`, {
+    description: "Consulta los contactos, las sedes y el historial de cada cliente.",
+    actions: fieldCreateButton("new-customer", "Registrar cliente"),
+  });
+}
+
+function fieldOrderLine(required = true) {
+  return `<div class="field-form field-order-line"><label>Producto<select name="productId" ${required ? "required" : ""}><option value="">Selecciona</option>
+    ${VM.products.map((product) => fieldOption(product.id, product.name)).join("")}</select></label>
+    <label>Cantidad<input type="number" name="quantity" min="1" max="10000" ${required ? "required" : ""}></label>
+    <label>Precio unitario (COP)<input type="number" name="unitPrice" min="1" max="999999999" ${required ? "required" : ""}></label></div>`;
+}
+
+function fieldDueLine() {
+  return `<div class="field-form field-due-line"><label>Fecha del abono<input type="date" name="dueOn"></label><label>Importe previsto (COP)<input type="number" name="commitment" min="1"></label></div>`;
+}
+
+function fieldOrder(order) {
+  return `<details class="field-record panel-disclosure"><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>${esc(order.deliveredOn)}</small></span>
+    ${fieldPill(order.balance ? `Saldo ${fieldMoney(order.balance)}` : "Pagado", order.balance ? "propuesta" : "finalizada")}</summary>
+    <p class="panel-meta">${order.mode === "venta" ? "Venta" : "Consignación"} · Total ${fieldMoney(order.total)}${order.reviewOn ? ` · Revisar ${esc(order.reviewOn)}` : ""}</p>
+    <div class="panel-order-details"><div><strong>Productos</strong><ul>${order.items.map((item) => `<li>${esc(item.name)} × ${item.quantity} · ${fieldMoney(item.unitPrice)} por unidad</li>`).join("")}</ul></div>
+    ${order.dues.length ? `<div><strong>Vencimientos</strong><ul>${order.dues.map((due) => `<li>${esc(due.dueOn)} · ${fieldMoney(due.balance)} pendientes de ${fieldMoney(due.amount)}</li>`).join("")}</ul></div>` : ""}
+    ${order.payments.length ? `<div><strong>Abonos recibidos</strong><ul>${order.payments.map((row) => `<li>${esc(row.paidOn)} · ${fieldMoney(row.amount)} · ${esc(row.method)} · ${esc(row.by)}</li>`).join("")}</ul></div>` : ""}</div>
+    ${order.balance ? `<form class="form field-form panel-subform" data-form="field-payment" data-id="${esc(order.id)}">
+      <label>Importe (COP)<input type="number" name="amount" min="1" max="${order.balance}" required></label>
+      <label>Fecha<input type="date" name="paidOn" value="${fieldToday()}" min="${esc(order.deliveredOn)}" required></label>
+      <label>Medio de pago<select name="method"><option>Efectivo</option><option>Transferencia</option><option>Otro</option></select></label><button class="btn" type="submit">Registrar abono</button></form>` : ""}
+  </details>`;
+}
+
+function fieldCustomer({ customer, orders }) {
+  const balance = orders.reduce((total, order) => total + order.balance, 0);
+  const register = `<form class="form" data-form="field-order" data-id="${esc(customer.id)}">
+      <fieldset><legend>Datos de entrega</legend><div class="field-form"><label>Sede<select name="siteId">${customer.sites.map((site) => fieldOption(site.id, site.name)).join("")}</select></label>
+        <label>Modalidad<select name="mode"><option value="venta">Venta</option><option value="consignacion">Consignación</option></select></label>
+        <label>Fecha de entrega<input type="date" name="deliveredOn" value="${fieldToday()}" required></label>
+        <label data-field-review hidden>Fecha de revisión<input name="reviewOn" type="date" disabled></label></div></fieldset>
+      <fieldset><legend>Productos</legend><div data-field-order-lines>${fieldOrderLine()}</div><button class="btn ghost" type="button" data-field-add="order">Agregar producto</button></fieldset>
+      <fieldset><legend>Vencimientos (opcional)</legend><div data-field-due-lines>${fieldDueLine()}</div><button class="btn ghost" type="button" data-field-add="due">Agregar vencimiento</button></fieldset>
+      <div class="panel-form-actions"><button class="btn" type="submit">Guardar pedido</button></div></form>`;
+  return adminShell(customer.name, `${fieldCreatePanel("new-order", "Registrar pedido entregado", register)}
+    <div class="panel-stack"><section class="panel-card"><header class="panel-panel-heading"><h2>Contacto</h2></header><dl class="field-facts">
+      <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}</dd></div>
+      <div><dt>Teléfono</dt><dd>${esc(customer.phone)}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
+      <form class="form" data-form="field-permissions" data-id="${esc(customer.id)}">
+        ${contactPreferences(customer)}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar permisos</button></div>
+      </form></section>
+    <div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>Pedidos y abonos</h2><small>Saldo total ${fieldMoney(balance)}</small></header>
+      <div class="panel-list panel-record-list">${orders.map(fieldOrder).join("") || fieldEmpty("Este cliente aún no tiene pedidos registrados.")}</div></section>
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Sedes</h2><small>${fieldCount(customer.sites.length, "registrada", "registradas")}</small></header>
+      <div class="panel-list panel-record-list">${customer.sites.map((site) => `<article class="field-record"><strong class="panel-row-title">${esc(site.name)}</strong><p class="panel-meta">${esc(site.address)} · ${esc(site.city)}</p>${site.contact ? `<p class="panel-meta">Contacto · ${esc(site.contact)}</p>` : ""}</article>`).join("")}</div>
+      <details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details></section></div></div>`, {
+    back: { href: "#/panel/clientes", label: "Clientes y sedes" },
+    actions: fieldCreateButton("new-order", "Registrar pedido entregado"),
+  });
+}
+
+function fieldReceivables(dues) {
+  const today = fieldToday();
+  const overdue = dues.filter((due) => due.dueOn < today).length;
+  const balance = dues.reduce((sum, due) => sum + due.balance, 0);
+  return adminShell("Agenda de cobros", `<div class="panel-stack">${panelMetrics([
+    { label: "Saldo con vencimiento", value: fieldMoney(balance) },
+    { label: "Por cobrar", value: dues.length, tone: "gold" },
+    { label: "Vencidos", value: overdue, tone: "red" },
+  ], "Indicadores de cobro")}
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Vencimientos pendientes</h2></header><div class="panel-list">${dues.map((due) => {
+    const status = due.dueOn < today ? ["Vencido", "vencido"] : due.dueOn === today ? ["Hoy", "hoy"] : ["Programado", ""];
+    return `<div class="panel-row"><a class="panel-row-main" href="${fieldLink("clientes", due.customerId)}"><strong class="panel-row-title">${esc(due.siteName)}</strong><small>${esc(due.dueOn)} · ${fieldMoney(due.balance)}</small></a>
+      ${fieldPill(...status)}<button type="button" class="btn ghost" data-field-calendar="${esc(due.dueOn)}" data-field-event="${esc(due.orderId)}-${due.index}">Calendario (.ics)</button></div>`;
+  }).join("") || fieldEmpty("No hay vencimientos pendientes.")}</div></section></div>`, {
+    description: "Consulta los próximos pagos y abre la ficha del cliente para registrar un abono.",
+  });
+}
+
+async function fieldView(tab, id) {
+  if (tab === "perfil") return fieldProfile();
+  if (tab === "campanas") return fieldCampaigns(await api(FIELD_API + "/campaigns"));
+  if (tab === "usuarios") return fieldUsers((await api(FIELD_API + "/users")).users);
+  if (tab === "cobros") return fieldReceivables((await api(FIELD_API + "/receivables")).dues);
+  if (tab === "clientes") return id ? fieldCustomer(await api(fieldEndpoint("customers", id))) :
+    fieldCustomers(await api(FIELD_API + "/customers?" + fieldCustomerQuery));
+  if (!id) {
+    const { routes, sites } = await api(FIELD_API + "/routes");
+    return fieldRoutes(routes, sites);
+  }
+  const [{ route }, { customers }] = await Promise.all([api(fieldEndpoint("routes", id)),
+    VM.user.role === "asesor" ? api(FIELD_API + "/customers") : { customers: [] }]);
+  return fieldRoute(route, customers);
+}
+
+let fieldGps;
+let fieldTrackPoll;
+let fieldRouteMap;
+
+function cacheFieldGps(state) {
+  try {
+    if (state.queue.length) sessionStorage.setItem(state.cacheKey, JSON.stringify(state.queue));
+    else sessionStorage.removeItem(state.cacheKey);
+  } catch (_) { /* the active trace stays in memory */ }
+}
+
+function restoreFieldGps(id) {
+  const cacheKey = "vm-route-points:" + VM.user?.id + ":" + id;
+  let queue = [];
+  try { queue = JSON.parse(sessionStorage.getItem(cacheKey) || "[]"); } catch (_) { /* fresh route */ }
+  return { id, watch: null, cacheKey, queue, lastAt: 0 };
+}
+
+function setFieldGpsStatus(state, message) {
+  if (fieldGps !== state) return;
+  const button = document.querySelector("[data-field-gps-button]");
+  const status = document.querySelector("[data-field-gps-status]");
+  if (button) button.textContent = state.watch == null ? "Compartir ubicación" : "Pausar ubicación";
+  if (status && message) status.textContent = message;
+}
+
+function pauseFieldGps(state) {
+  if (!state || state.watch == null) return;
+  navigator.geolocation.clearWatch(state.watch);
+  state.watch = null;
+}
+
+async function flushFieldGps(state) {
+  if (state.sync) return state.sync;
+  if (!state.queue.length) return;
+  const points = state.queue.slice(0, 60);
+  state.sync = api(fieldEndpoint("routes", state.id) + "/points", { method: "POST", body: { points } }).then(() => {
+    state.queue.splice(0, points.length);
+    cacheFieldGps(state);
+    setFieldGpsStatus(state, state.watch == null ? "Ubicación en pausa." : "Ubicación compartida con el equipo.");
+  }).catch((error) => {
+    if (error.status >= 400 && error.status < 500) {
+      pauseFieldGps(state);
+      state.queue.splice(0, points.length);
+      cacheFieldGps(state);
+      setFieldGpsStatus(state, error.message);
+    } else setFieldGpsStatus(state, `${state.queue.length} posiciones pendientes de sincronizar.`);
+    throw error;
+  }).finally(() => { state.sync = null; });
+  return state.sync;
+}
+
+function toggleFieldGps(id, startedAt) {
+  if (!navigator.geolocation || !window.isSecureContext) throw new Error("Abre el panel por HTTPS para compartir ubicación.");
+  if (!fieldGps || fieldGps.id !== id) fieldGps = restoreFieldGps(id);
+  const state = fieldGps;
+  if (state.watch != null) {
+    pauseFieldGps(state);
+    setFieldGpsStatus(state, "Ubicación en pausa.");
+    return;
+  }
+  state.watch = navigator.geolocation.watchPosition(({ coords, timestamp }) => {
+    if (fieldGps !== state || state.watch == null || timestamp - state.lastAt < 7000) return;
+    if (!Number.isFinite(coords.accuracy) || coords.accuracy > 100) {
+      setFieldGpsStatus(state, "Esperando una señal GPS más precisa.");
+      return;
+    }
+    if (state.last && timestamp - state.lastAt < 30000) {
+      const north = (coords.latitude - state.last.latitude) * 111320;
+      const east = (coords.longitude - state.last.longitude) * 111320 * Math.cos(coords.latitude * Math.PI / 180);
+      if (Math.hypot(north, east) < Math.max(8, Math.min(22, coords.accuracy / 2))) return;
+    }
+    if (timestamp < startedAt) {
+      setFieldGpsStatus(state, "Esperando una posición registrada durante la ruta.");
+      return;
+    }
+    if (state.queue.length >= 480) {
+      setFieldGpsStatus(state, "Hay posiciones pendientes. Restablece la conexión para seguir registrando.");
+      return;
+    }
+    state.lastAt = timestamp;
+    state.last = coords;
+    state.queue.push({ id: crypto.randomUUID(), lat: coords.latitude, lng: coords.longitude,
+      accuracy: coords.accuracy, at: new Date(timestamp).toISOString() });
+    cacheFieldGps(state);
+    flushFieldGps(state).catch(() => {});
+  }, (error) => {
+    if (error.code === 1) pauseFieldGps(state);
+    setFieldGpsStatus(state, error.code === 1 ? "No se concedió permiso de ubicación." : "Buscando señal GPS.");
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 });
+  setFieldGpsStatus(state, "Esperando permiso o señal de ubicación.");
+}
+
+function leaveFieldRoute(parts) {
+  if (parts[0] !== "panel") fieldCustomerQuery = new URLSearchParams();
+  const next = parts[0] === "panel" && parts[1] === "rutas" ? parts[2] : null;
+  if (fieldGps && fieldGps.id !== next) {
+    const previous = fieldGps;
+    pauseFieldGps(previous);
+    flushFieldGps(previous).catch(() => {});
+    fieldGps = null;
+  }
+  clearInterval(fieldTrackPoll);
+  fieldRouteMap?.dispose();
+  fieldRouteMap = null;
+}
+
+function mountFieldTrack() {
+  const plot = document.querySelector("[data-field-track]");
+  const coordinates = plot ? JSON.parse(plot.dataset.fieldPath) : [];
+  if (plot) fieldRouteMap = mountFieldGoogleMap(plot, coordinates);
+  if (plot?.dataset.fieldActive !== "true") {
+    if (fieldGps) {
+      pauseFieldGps(fieldGps);
+      fieldGps = null;
+    }
+    return;
+  }
+  const id = plot.dataset.fieldTrack;
+  const gpsForm = plot.querySelector('[data-form="field-gps"]');
+  if (gpsForm && fieldGps?.id !== id) {
+    fieldGps = restoreFieldGps(id);
+    navigator.permissions?.query({ name: "geolocation" }).then(({ state }) => {
+      if (state === "granted" && plot.isConnected && fieldGps?.id === id && fieldGps.watch == null) {
+        toggleFieldGps(id, Date.parse(gpsForm.dataset.startedAt));
+      }
+    }).catch(() => {});
+  }
+  let pointCount = coordinates.length;
+  let syncing = false;
+  if (fieldGps?.id === id) setFieldGpsStatus(fieldGps, fieldGps.watch == null ? "Ubicación en pausa." : "Compartiendo ubicación con el equipo.");
+  fieldTrackPoll = setInterval(async () => {
+    if (!plot.isConnected || document.hidden || syncing) return;
+    syncing = true;
+    try {
+      if (fieldGps?.id === id) await flushFieldGps(fieldGps);
+      const { route } = await api(fieldEndpoint("routes", id));
+      if (!plot.isConnected) return;
+      if (route.status !== "en_curso") return render();
+      if (route.points.length > pointCount) {
+        pointCount = route.points.length;
+        plot.querySelector("[data-field-track-drawing]").innerHTML = fieldTrackMarkup(route.points);
+        plot.querySelector("[data-field-track-summary]").textContent = fieldTrackSummary(route.points);
+        fieldRouteMap?.update(fieldCoordinates(route.points));
+        const distance = document.querySelector("[data-field-distance]");
+        if (distance) distance.textContent = fieldDistance(route.distanceMeters);
+      }
+    } catch (error) {
+      if (plot.isConnected && (error.status === 401 || error.status === 403)) render();
+    } finally { syncing = false; }
+  }, 8000);
+}
+
+function fileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo Excel."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function importFieldCustomers(form, submitter) {
+  const file = form.elements.workbook.files[0];
+  if (!file) throw new Error("Selecciona el archivo Excel.");
+  if (file.size > 690000) throw new Error("El Excel es demasiado grande. Divide los clientes en varios archivos.");
+  const preview = submitter?.value !== "apply";
+  const result = await api(FIELD_API + "/customers/import", {
+    method: "POST", body: { file: await fileBase64(file), preview, advisorId: form.elements.advisorId?.value || "" },
+  });
+  if (!form.isConnected) return;
+  const panel = form.querySelector("[data-field-import-result]");
+  const rowText = result.errors.slice(0, 12).map(row => `<li>Fila ${row.row}. ${esc(row.message)}</li>`).join("");
+  panel.innerHTML = `<p>${fieldCount(result.accepted, preview ? "fila válida" : "cliente importado", preview ? "filas válidas" : "clientes importados")}.
+    ${result.errors.length} con observaciones.</p>${rowText ? `<ul>${rowText}</ul>` : ""}`;
+  form.querySelector('[value="apply"]').hidden = !preview || !result.accepted;
+  if (!preview) {
+    form.reset();
+    const search = document.querySelector('[data-form="field-search"]');
+    if (search) await filterFieldCustomers(search);
+  }
+}
+
+let fieldCustomerSearch;
+async function filterFieldCustomers(form) {
+  fieldCustomerQuery = new URLSearchParams(new FormData(form));
+  fieldCustomerSearch?.abort();
+  fieldCustomerSearch = new AbortController();
+  const { signal } = fieldCustomerSearch;
+  const { customers } = await api(FIELD_API + "/customers?" + fieldCustomerQuery, { signal });
+  if (signal.aborted || !form.isConnected) return;
+  const filtered = fieldCustomerQuery.get("q") || fieldCustomerQuery.get("type");
+  document.querySelector("[data-field-customers]").innerHTML = customerRows(customers, filtered);
+  document.querySelector("[data-field-client-count]").textContent = fieldCount(customers.length, "cliente", "clientes");
+}
+
+async function downloadFieldCustomers(mode) {
+  const { file } = await api(FIELD_API + "/customers/" + mode);
+  const content = Uint8Array.from(atob(file), (character) => character.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([content], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = mode === "template" ? "Plantilla clientes Vinicius.xlsx" : "Clientes Vinicius.xlsx";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+let fieldSearchTimer;
+document.addEventListener("input", (event) => {
+  const input = event.target;
+  if (!input.matches('[data-form="field-search"] [name="q"], [data-form="field-search"] [name="type"]')) return;
+  clearTimeout(fieldSearchTimer);
+  const form = input.form;
+  fieldSearchTimer = setTimeout(() => filterFieldCustomers(form).catch(error => {
+    if (error.name !== "AbortError") toast(error.message);
+  }), 320);
+});
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-field-xlsx]");
+  if (button) downloadFieldCustomers(button.dataset.fieldXlsx).catch(error => toast(error.message));
+});
+
+async function submitFieldForm(form, data, submitter) {
+  const kind = form.dataset.form;
+  const id = form.dataset.id;
+  if (kind === "field-gps") return toggleFieldGps(id, Date.parse(form.dataset.startedAt));
+  if (kind === "field-search") {
+    clearTimeout(fieldSearchTimer);
+    return filterFieldCustomers(form);
+  }
+  if (kind === "field-import") return importFieldCustomers(form, submitter);
+  if (kind === "field-campaign") return submitFieldCampaign(form, data, submitter);
+  if (kind === "field-customer" || kind === "field-permissions") {
+    for (const name of ["allowWhatsAppCampaigns", "allowEmailCampaigns"]) data[name] = form.elements[name].checked;
+  }
+  let endpoint;
+  let method = "POST";
+  if (kind === "field-user") {
+    endpoint = id ? fieldEndpoint("users", id) : FIELD_API + "/users";
+    if (id) method = "PATCH";
+    if ("active" in data) data.active = data.active === "true";
+    if (form.elements.password) data.password = form.elements.password.value;
+  } else if (kind === "field-password") {
+    endpoint = "/api/auth/password";
+    data = { current: form.elements.current.value, next: form.elements.next.value };
+  } else if (kind === "field-route-proposal" || kind === "field-route-action") {
+    endpoint = id ? fieldEndpoint("routes", id) : FIELD_API + "/routes";
+    if (id) method = "PATCH";
+    if (kind === "field-route-proposal") {
+      data.estimateMinutes = Number(data.estimateMinutes);
+      if (id) data.action = "reenviar";
+    } else data.action ||= submitter?.value;
+    if (data.action === "finalizar" && fieldGps?.id === id) {
+      pauseFieldGps(fieldGps);
+      setFieldGpsStatus(fieldGps, "Sincronizando el recorrido antes de cerrar.");
+      while (fieldGps?.queue.length) await flushFieldGps(fieldGps);
+    }
+  } else if (kind === "field-permissions") {
+    endpoint = fieldEndpoint("customers", id) + "/permissions";
+    method = "PATCH";
+  } else if (kind === "field-customer") endpoint = FIELD_API + "/customers";
+  else if (kind === "field-site") endpoint = fieldEndpoint("customers", id) + "/sites";
+  else if (kind === "field-payment") {
+    endpoint = fieldEndpoint("orders", id) + "/payments";
+    data.amount = Number(data.amount);
+    const signature = JSON.stringify(data);
+    if (form.fieldPaymentKey?.signature !== signature) form.fieldPaymentKey = { signature, id: crypto.randomUUID() };
+    data.requestId = form.fieldPaymentKey.id;
+  } else if (kind === "field-order") {
+    endpoint = fieldEndpoint("customers", id) + "/orders";
+    data.items = [...form.querySelectorAll(".field-order-line")].map((row) => ({
+      productId: row.querySelector("[name=productId]").value,
+      quantity: Number(row.querySelector("[name=quantity]").value),
+      unitPrice: Number(row.querySelector("[name=unitPrice]").value),
+    }));
+    data.commitments = [...form.querySelectorAll(".field-due-line")].map((row) => ({
+      dueOn: row.querySelector("[name=dueOn]").value,
+      amount: Number(row.querySelector("[name=commitment]").value),
+    })).filter((row) => row.dueOn || row.amount);
+  } else throw new Error("Acción del panel desconocida.");
+
+  const result = await api(endpoint, { method, body: data });
+  if (!form.isConnected) return;
+  if (result.user?.id === VM.user?.id && result.user) VM.user = result.user;
+  const destination = !id && result.route ? fieldLink("rutas", result.route.id) :
+    !id && result.customer ? fieldLink("clientes", result.customer.id) : "";
+  if (data.action === "iniciar" && result.route) {
+    try { toggleFieldGps(result.route.id, Date.parse(result.route.startedAt)); } catch (error) { toast(error.message); }
+  }
+  if (data.action === "finalizar" && fieldGps?.id === id) {
+    cacheFieldGps({ ...fieldGps, queue: [] });
+    fieldGps = null;
+  }
+  toast("Cambios guardados");
+  if (destination) location.hash = destination;
+  else render();
+}
+
+document.addEventListener("change", (event) => {
+  const control = event.target;
+  const form = control.closest("[data-form^='field-']");
+  if (!form) return;
+  if (form.dataset.form === "field-import") {
+    form.querySelector('[value="apply"]').hidden = true;
+    form.querySelector("[data-field-import-result]").replaceChildren();
+  }
+  if (control.matches("[data-route-site]")) {
+    const option = control.selectedOptions[0];
+    if (option.value) {
+      form.elements.locality.value = option.dataset.locality;
+      form.elements.kind.value = option.dataset.kind;
+      form.elements.kind.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+  if (control.name === "kind" || control.name === "mode") {
+    const isZone = control.name === "kind";
+    const group = form.querySelector(isZone ? "[data-field-zone]" : "[data-field-review]");
+    const input = group.querySelector("select, input");
+    group.hidden = isZone ? control.value !== "ciudad" : control.value !== "consignacion";
+    input.disabled = group.hidden;
+    input.required = isZone && !group.hidden;
+  }
+  if (control.name === "productId") {
+    const price = VM.products.find((product) => product.id === control.value)?.price;
+    const input = control.closest(".field-order-line").querySelector("[name=unitPrice]");
+    if (Number(price) > 0) input.value = price;
+  }
+});
+
+document.addEventListener("click", (event) => {
+  const menu = document.querySelector(".panel-mobile-nav[open]");
+  if (menu && !menu.contains(event.target)) menu.open = false;
+
+  const disclosure = event.target.closest("[data-panel-open], [data-panel-close]");
+  if (disclosure) {
+    const id = disclosure.dataset.panelOpen || disclosure.dataset.panelClose;
+    const panel = document.getElementById(id);
+    if (!panel) return;
+    const opener = document.querySelector(`[data-panel-open="${id}"]`);
+    const show = !disclosure.hasAttribute("data-panel-close") && panel.hidden;
+    panel.hidden = !show;
+    opener.setAttribute("aria-expanded", String(show));
+    if (show) {
+      panel.scrollIntoView({ block: "nearest" });
+      panel.querySelector("form :is(input, select, textarea):enabled")?.focus({ preventScroll: true });
+    } else opener.focus();
+    return;
+  }
+
+  const filter = event.target.closest("[data-route-filter]");
+  if (filter) {
+    const group = filter.dataset.routeFilter;
+    const list = filter.closest(".panel-card");
+    list.querySelectorAll("[data-route-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
+    let visible = 0;
+    list.querySelectorAll("[data-route-row]").forEach((row) => {
+      row.hidden = group !== "todas" && row.dataset.routeRow !== group;
+      if (!row.hidden) visible += 1;
+    });
+    list.querySelector("[data-route-empty]").hidden = visible !== 0;
+    return;
+  }
+
+  if (event.target.closest("[data-field-clear-search]")) {
+    fieldCustomerQuery = new URLSearchParams();
+    render();
+    return;
+  }
+
+  const calendar = event.target.closest("[data-field-calendar]");
+  if (calendar) {
+    const due = calendar.dataset.fieldCalendar.replaceAll("-", "");
+    const now = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "") + "Z";
+    const eventId = calendar.dataset.fieldEvent;
+    const content = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vinicius Molding//Cobros//ES", "BEGIN:VEVENT",
+      `UID:${eventId}@vinicius`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${due}`, "SUMMARY:Vencimiento Vinicius Molding",
+      "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
+    const url = URL.createObjectURL(new Blob([content], { type: "text/calendar" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `vinicius-vencimiento-${due}.ics`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+  const button = event.target.closest("[data-field-add]");
+  if (!button) return;
+  const product = button.dataset.fieldAdd === "order";
+  const rows = button.form.querySelector(product ? "[data-field-order-lines]" : "[data-field-due-lines]");
+  rows.insertAdjacentHTML("beforeend", product ? fieldOrderLine() : fieldDueLine());
+  button.disabled = rows.children.length >= (product ? 30 : 12);
+  rows.lastElementChild.querySelector("select, input").focus();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const menu = document.querySelector(".panel-mobile-nav[open]");
+  if (menu) {
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  }
+});

@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -19,6 +20,13 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import campaigns
+import client_workbook
+import product_photos
+import whatsapp_advice
+
+import operations
+
 try:
     import qrcode
 except Exception:
@@ -33,6 +41,7 @@ BRIDGE_URL = "http://127.0.0.1:%s" % BRIDGE_PORT
 SERVER_PORT = 8080
 _bridge_proc = None
 _bridge_lock = threading.Lock()
+_campaign_signal = threading.Event()
 _trm_cache = {"value": 0.0, "date": "", "source": "", "at": 0.0}
 
 try:
@@ -52,7 +61,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 56,
         "accent": "#E52C3B",
-        "image": "assets/products/cera-brillo.jpg",
+        "image": "assets/estudio/detalles/cera-moldeadora-envase.webp",
         "summary": "Define y moldea con brillo medio. Keratina, romero y aloe vera.",
         "description": "Cera moldeadora de brillo medio. Keratina, romero, aloe vera y cera de abeja para un peinado que se mantiene.",
         "ingredients": [
@@ -78,7 +87,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 48,
         "accent": "#6D4AFF",
-        "image": "assets/products/cera-fibra.jpg",
+        "image": "assets/estudio/revista/cera-y-fibra.webp",
         "summary": "Acabado húmedo con textura, como salido de la barbería.",
         "description": "Cera y fibra en una sola fórmula para un acabado húmedo con textura. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -104,7 +113,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 34,
         "accent": "#00C8C2",
-        "image": "assets/products/pasta.jpg",
+        "image": "assets/estudio/revista/pasta-moldeadora.webp",
         "summary": "Brillo elegante y fijación para un aspecto profesional.",
         "description": "Pasta moldeadora brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -130,7 +139,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 40,
         "accent": "#FFD300",
-        "image": "assets/products/pomada.jpg",
+        "image": "assets/estudio/revista/pomada-moldeadora.webp",
         "summary": "Control para el cabello rebelde, con acabado mate.",
         "description": "Pomada moldeadora mate. Keratina, romero, aloe vera y cera de abeja para un peinado natural.",
         "ingredients": [
@@ -156,7 +165,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 28,
         "accent": "#C5CAD1",
-        "image": "assets/products/gel-cubre-canas.jpg",
+        "image": "assets/estudio/revista/gel-cubre-canas.webp",
         "summary": "Cubre las canas con un acabado húmedo brillante.",
         "description": "Gel cubre canas. Acabado húmedo brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -182,7 +191,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 8,
         "accent": "#E52C3B",
-        "image": "assets/products/cera-kids.jpg",
+        "image": "assets/estudio/revista/cera-y-fibra-kids.webp",
         "summary": "Fórmula suave para el cabello de los más jóvenes.",
         "description": "Cera de fibra Kids. Fijación pensada para cabello infantil, con keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -208,7 +217,7 @@ SEED_PRODUCTS = [
         "price": 49000,
         "stock": 62,
         "accent": "#E52C3B",
-        "image": "assets/products/shampoo-proteccion.jpg",
+        "image": "assets/estudio/revista/shampoo-proteccion-capilar.webp",
         "summary": "Fortalece el cabello y ayuda a reducir la caída por quiebre. Sin sal.",
         "description": "Shampoo de protección capilar con romero, keratina, cebolla, aloe vera, zanahoria y ácido hialurónico. Fórmula sin sal.",
         "ingredients": [
@@ -236,7 +245,7 @@ SEED_PRODUCTS = [
         "price": 49000,
         "stock": 44,
         "accent": "#FFD300",
-        "image": "assets/products/shampoo-carbon.jpg",
+        "image": "assets/estudio/revista/shampoo-carbon-activo.webp",
         "summary": "Ayuda a eliminar la caspa y controla el exceso de grasa. Sin sal.",
         "description": "Shampoo de carbón activo. Adiós caspa y picazón. Romero, keratina, cebolla, aloe vera y ácido hialurónico. Sin sal.",
         "ingredients": [
@@ -264,7 +273,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 38,
         "accent": "#A4D800",
-        "image": "assets/products/ducha-intima.jpg",
+        "image": "assets/estudio/revista/ducha-intima-for-men.webp",
         "summary": "Higiene masculina. Sin fragancia, colorantes ni parabenos.",
         "description": "Ducha íntima for men. Fórmula sin fragancia, sin colorantes y sin parabenos.",
         "ingredients": [
@@ -289,7 +298,7 @@ SEED_PRODUCTS = [
         "price": 67000,
         "stock": 31,
         "accent": "#FFD300",
-        "image": "assets/products/tonico.jpg",
+        "image": "assets/estudio/revista/tonico-organico.webp",
         "summary": "Nutre, fortalece y estimula el crecimiento.",
         "description": "Tónico orgánico para cabello, barba y cejas. Romero, biotina, queratina, ácido hialurónico y aloe vera.",
         "ingredients": [
@@ -316,7 +325,7 @@ SEED_PRODUCTS = [
         "price": 47000,
         "stock": 24,
         "accent": "#00C8C2",
-        "image": "assets/products/tonico-minoxidil.jpg",
+        "image": "assets/estudio/revista/tonico-minoxidil-12-5.webp",
         "summary": "Nutre, fortalece y estimula el crecimiento con minoxidil 12.5%.",
         "description": "Tónico Minoxidil 12.5% para cabello, barba y cejas. Estimula el crecimiento y fortalece el folículo.",
         "ingredients": [
@@ -341,7 +350,7 @@ SEED_PRODUCTS = [
         "price": 30000,
         "stock": 27,
         "accent": "#A4D800",
-        "image": "assets/products/serum-barba.jpg",
+        "image": "assets/estudio/revista/serum-barba-y-bigote.webp",
         "summary": "Nutre, suaviza y fortalece la barba.",
         "description": "Serum para barba y bigote. Aceite de argán, jojoba y aloe vera para peinarla y darle brillo.",
         "ingredients": [
@@ -366,7 +375,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 36,
         "accent": "#4BA3DC",
-        "image": "assets/products/splash.jpg",
+        "image": "assets/estudio/revista/body-splash-for-men-estudio.webp",
         "summary": "Splash corporal. Eucalipto y mentol.",
         "description": "Body splash for men. Se aplica en la zona del cuerpo que se requiera. Agua, alcohol, eucalipto y mentol.",
         "ingredients": [
@@ -391,7 +400,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 33,
         "accent": "#FF6A00",
-        "image": "assets/products/shaving-gel.jpg",
+        "image": "assets/estudio/revista/shaving-gel-for-men-estudio.webp",
         "summary": "Gel de afeitar for men. Con aloe vera.",
         "description": "Shaving gel for men. Contiene aloe vera. 250 ml.",
         "ingredients": [
@@ -416,7 +425,7 @@ SEED_PRODUCTS = [
         "price": 156000,
         "stock": 18,
         "accent": "#E52C3B",
-        "image": "assets/products/kit-capilar.jpg?v=354",
+        "image": "assets/estudio/principales/kit-capilar.webp",
         "summary": "Fortalece el cabello y ayuda a reducir la caída.",
         "description": "Kit Capilar pensado para fortalecer el cabello y ayudar a reducir la caída con una rutina completa.",
         "ingredients": [
@@ -441,7 +450,7 @@ SEED_PRODUCTS = [
         "price": 189000,
         "stock": 14,
         "accent": "#00C8C2",
-        "image": "assets/products/kit-capilar-avanzado.jpg?v=354",
+        "image": "assets/estudio/principales/kit-capilar-avanzado.webp",
         "summary": "Cabello, barba y cejas con dermaroller de microagujas.",
         "description": "Kit Capilar Avanzado para cabello, barba y cejas. Incluye dermaroller para complementar la rutina mediante microagujas.",
         "ingredients": [
@@ -466,7 +475,7 @@ SEED_PRODUCTS = [
         "price": 119000,
         "stock": 16,
         "accent": "#6D4AFF",
-        "image": "assets/products/kit-capilar-avanzado-plus.jpg?v=354",
+        "image": "assets/estudio/principales/kit-capilar-avanzado-plus.webp",
         "summary": "Rutina avanzada para cabello, barba y cejas.",
         "description": "Kit Capilar Avanzado con enfoque en cabello, barba y cejas. Complementa la rutina con dermaroller.",
         "ingredients": [
@@ -490,7 +499,7 @@ SEED_PRODUCTS = [
         "price": 101000,
         "stock": 20,
         "accent": "#FFD300",
-        "image": "assets/products/kit-capilar-completo.jpg?v=354",
+        "image": "assets/estudio/principales/kit-capilar-completo.webp",
         "summary": "Rutina completa con dermaroller de microagujas.",
         "description": "Kit capilar completo. El dermaroller complementa la rutina capilar mediante microagujas.",
         "ingredients": [
@@ -514,7 +523,7 @@ SEED_PRODUCTS = [
         "price": 67000,
         "stock": 22,
         "accent": "#A4D800",
-        "image": "assets/products/kit-12-5.jpg?v=354",
+        "image": "assets/estudio/principales/kit-12-5.webp",
         "summary": "Tónico 12.5% + rodillo para cabello, barba y cejas.",
         "description": "Kit Capilar, Barba y Cejas 12.5%. Incluye tónico y rodillo de microagujas.",
         "ingredients": [
@@ -538,7 +547,7 @@ SEED_PRODUCTS = [
         "price": 205000,
         "stock": 12,
         "accent": "#E52C3B",
-        "image": "assets/products/kit-crecimiento-23.jpg?v=354",
+        "image": "assets/estudio/principales/kit-crecimiento-23.webp",
         "summary": "Fortalece y ayuda a combatir la caída capilar.",
         "description": "Kit de crecimiento capilar 23% para fortalecer y ayudar a combatir la caída.",
         "ingredients": [
@@ -562,7 +571,7 @@ SEED_PRODUCTS = [
         "price": 119000,
         "stock": 15,
         "accent": "#00C8C2",
-        "image": "assets/products/kit-organico.jpg?v=354",
+        "image": "assets/estudio/principales/kit-organico.webp",
         "summary": "Cabello, barba y cejas con dermaroller.",
         "description": "Kit Orgánico para cabello, barba y cejas. Complementa la rutina con dermaroller de microagujas.",
         "ingredients": [
@@ -586,7 +595,7 @@ SEED_PRODUCTS = [
         "price": 189000,
         "stock": 11,
         "accent": "#FFD300",
-        "image": "assets/products/kit-organico-avanzado.jpg?v=354",
+        "image": "assets/estudio/principales/kit-organico-avanzado.webp",
         "summary": "Tratamiento de crecimiento para cabello, barba y cejas + rodillo.",
         "description": "Kit Orgánico Avanzado: tratamiento de crecimiento para cabello, barba y cejas con rodillo de microagujas.",
         "ingredients": [
@@ -611,7 +620,7 @@ SEED_PRODUCTS = [
         "price": 205000,
         "stock": 10,
         "accent": "#585E65",
-        "image": "assets/products/kit-restaurador.jpg?v=354",
+        "image": "assets/estudio/principales/kit-restaurador.webp",
         "summary": "Shampoo + tónico orgánico para combatir la caída.",
         "description": "Kit Restaurador Capilar con shampoo y tónico orgánico. Fortalece y ayuda a combatir la caída capilar.",
         "ingredients": [
@@ -723,7 +732,7 @@ def fresh_store():
     cfg = read_config()
     admin = cfg.get("admin") or {}
     salt = secrets.token_hex(16)
-    password = admin.get("password") or "admin123"
+    password = os.environ.get("VM_ADMIN_PASSWORD") or admin.get("password")
     return {
         "users": [
             {
@@ -734,7 +743,7 @@ def fresh_store():
                 "passwordHash": hash_pw(password, salt),
                 "role": "admin",
             }
-        ],
+        ] if password else [],
         "sessions": {},
         "products": json.loads(json.dumps(SEED_PRODUCTS)),
         "leads": [],
@@ -771,6 +780,8 @@ def load_store():
             dirty = True
             continue
         for key, value in seed.items():
+            if key == "image" and current.get("photos"):
+                continue
             if key not in PRESERVE and current.get(key) != value:
                 current[key] = value
                 dirty = True
@@ -779,8 +790,14 @@ def load_store():
                 current[key] = seed[key]
                 dirty = True
     if not store["users"]:
-        store["users"] = fresh_store()["users"]
-        dirty = True
+        initial_users = fresh_store()["users"]
+        if initial_users:
+            store["users"] = initial_users
+            dirty = True
+    for user in store["users"]:
+        if user.get("role") == "responsable":
+            user["role"] = "asesor"
+            dirty = True
     if dirty:
         save_store(store)
     return store
@@ -796,7 +813,7 @@ def save_store(store):
 def public_product(product):
     keys = (
         "id", "sku", "name", "line", "finish", "category", "size", "price",
-        "stock", "accent", "image", "summary", "description", "ingredients",
+        "stock", "accent", "image", "photos", "summary", "description", "ingredients",
         "hold", "featured", "active",
     )
     return {key: product.get(key) for key in keys}
@@ -1312,6 +1329,7 @@ def wa_cart_clone(cart):
             "sku": row.get("sku") or "",
             "size": row.get("size") or "",
             "price": int(row.get("price") or 0),
+            "image": row.get("image") or "",
             "qty": qty,
         })
     return clean
@@ -1341,6 +1359,7 @@ def wa_cart_add(cart, product, qty):
     found = next((row for row in rows if row.get("id") == product.get("id")), None)
     if found:
         found["qty"] = min(99, int(found["qty"]) + qty)
+        found["image"] = product.get("image") or found["image"]
     else:
         rows.append({
             "id": product.get("id"),
@@ -1348,6 +1367,7 @@ def wa_cart_add(cart, product, qty):
             "sku": product.get("sku") or "",
             "size": product.get("size") or "",
             "price": int(product.get("price") or 0),
+            "image": product.get("image") or "",
             "qty": qty,
         })
     return rows
@@ -1471,20 +1491,8 @@ def wa_quote_pdf(cart, customer_name="", customer_phone="", ref=""):
     for row in rows:
         c.setFillColor(soft)
         c.roundRect(18 * mm, y - 16, width - 36 * mm, 22 * mm, 6, fill=1, stroke=0)
-        product = {"image": "assets/products/%s.jpg" % str(row.get("id") or "")}
-        # Intentar imagen real desde id conocido en carrito.
-        img_path = None
-        try:
-            # Buscar archivo por coincidencia de nombre de producto en assets si hay id.
-            candidate = WEB / "assets" / "products" / ("%s.jpg" % str(row.get("id") or ""))
-            if candidate.exists():
-                img_path = candidate
-            else:
-                png = candidate.with_suffix(".png")
-                if png.exists():
-                    img_path = png
-        except Exception:
-            img_path = None
+        fallback = next((item.get("image") for item in SEED_PRODUCTS if item["id"] == row.get("id")), "")
+        img_path = wa_product_file({"id": row.get("id"), "image": row.get("image") or fallback})
         if img_path is not None:
             try:
                 c.drawImage(wa_image_reader(img_path, max_side=140, quality=55), 22 * mm, y - 12, width=14 * mm, height=14 * mm, preserveAspectRatio=True, mask="auto", anchor="c")
@@ -1581,6 +1589,8 @@ def wa_append_product_image(result, product):
     image = wa_product_file(product)
     if image is None:
         return False
+    if image.suffix.lower() == ".webp":
+        image = product_photos.whatsapp_image(image, DATA.parent)
     result.setdefault("media", []).append({
         "type": "image",
         "path": str(image),
@@ -1600,7 +1610,7 @@ def wa_attach_product_image(result, product, reply=None):
     if not ok:
         result["reply"] = reply or ("Ese producto no tiene foto ahora. ¿Te lo cotizo igual?")
         return False
-    result["reply"] = reply or ("Aquí tienes %s ✨ Si te late, dime “quiero 1”." % (product.get("name") or "el producto"))
+    result["reply"] = reply or ("Aquí tienes %s ✨ Si quieres agregarlo, dime “quiero 1”." % (product.get("name") or "el producto"))
     return True
 
 
@@ -1646,8 +1656,25 @@ def wa_push_notification(store, kind, title, body, href="#/panel/whatsapp", meta
     return note
 
 
+def wa_marketing_optout(q):
+    return bool(re.fullmatch(r"(baja|stop|unsubscribe|salir)", q) or re.search(
+        r"\b(no quiero|dejar de recibir|no mas|no me (?:mandes|envies))\b.*\b(promociones|publicidad|campanas)\b", q))
+
+
+def wa_revoke_campaign_consent(store, phone):
+    key = operations.phone_key(phone)
+    for customer in store.get("fieldCustomers", []):
+        if operations.phone_key(customer.get("phone", "")) == key:
+            customer["allowWhatsAppCampaigns"] = False
+
+
 def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name=""):
     q = wa_norm(text)
+    greeting = r"^(hola|buenas tardes|buenas noches|buenos dias|buen dia|buenas|hey|hi)\b"
+    remainder = re.sub(greeting, "", q, count=1).strip()
+    if remainder:
+        q = remainder
+    products = [item for item in products if item.get("active", True)]
     phone = phone or "573235835137"
     cart = wa_cart_clone(cart)
     result = {
@@ -1702,20 +1729,26 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "agrega", "agregar", "añade", "anade", "añadir", "anadir", "suma", "ponme",
         "al carrito", "en el carrito", "meteme", "llevame",
     )) or bool(re.search(r"\b\d+\s*(x|de)\s*\w+", q)) or bool(re.search(r"\b(quiero|necesito|dame|regalame)\s+\d+\b", q))
+    asks_advice = whatsapp_advice.advice_question(q) or bool(re.search(r"\bseda\b", q))
+    asks_price = bool(re.search(r"\b(precio|precios|cuesta|cuestan|cuanto vale|cuanto valen)\b", q))
     soft_add = bool(re.search(r"\b(quiero|queremos|necesito|dame|regalame)\b", q)) and not browse_intent and not wants_list
-    wants_add = (explicit_add or soft_add) and not browse_intent and not wants_list and not wants_image
+    wants_add = (explicit_add or (soft_add and not asks_advice)) and not (asks_price or browse_intent or wants_list or wants_image)
 
-    if not q or re.match(r"^(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hey|hi)\b", q):
-        result["reply"] = "¡Hola! 😊 ¿Quieres ver el catálogo o te interesa un producto en especial?"
+    if not q or (re.match(greeting, q) and not remainder):
+        result["reply"] = "¡Hola! Soy el asistente de Vinicius Molding. ¿Qué te gustaría lograr con tu peinado o qué producto quieres conocer?"
         return result
     if re.match(r"^(gracias|perfecto|listo|ok|dale)\b", q) and len(q) < 40 and not wants_quote and not cart:
         result["reply"] = "Con gusto. Cuando quieras seguimos."
         return result
 
+    if wa_marketing_optout(q):
+        result["reply"] = "Listo, dejamos de enviarte promociones por WhatsApp. Puedes seguir escribiéndonos para consultar productos o pedidos."
+        result["optOut"] = True
+        return result
     if wants_human:
         result["needsAdvisor"] = True
         result["pauseBot"] = True
-        result["reply"] = "Perfecto. Un asesor de Vinicius te escribe en un momento. Mientras, si quieres, deja tu ciudad o el producto que buscas."
+        result["reply"] = "Perfecto. Voy a dejar la consulta al equipo de Vinicius. Puedes contarnos tu ciudad y el producto o pedido que necesitas revisar."
         return result
 
     if wants_clear:
@@ -1759,6 +1792,28 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         wa_attach_catalog_pdf(result, products)
         return result
 
+    store_reply = whatsapp_advice.store_answer(q)
+    if store_reply and not explicit_add and not wants_image:
+        result["reply"] = store_reply
+        return result
+    if asks_price and not wants_list:
+        best, score = wa_find_product(q, products, last_product_id)
+        if best and (score >= 5 or best["id"] == last_product_id):
+            result["productId"] = best["id"]
+            price = wa_money(best.get("price"))
+            result["reply"] = f"{best['name']} cuesta {price} COP. Si quieres, te explico cómo se usa."
+            return result
+    if asks_advice and not explicit_add and not wants_image:
+        best, score = wa_find_product(q, products)
+        explicit_name = best and (wa_norm(best.get("name") or "") in q or re.search(
+            r"\b(moldeadora|cera de fibra|cera fibra|pomada|pasta|cubre canas|shampoo|tonico|serum|minoxidil|splash|ducha)\b", q))
+        explicit = best if explicit_name and score >= 5 else None
+        context = next((row for row in products if row["id"] == last_product_id), None) if not explicit else None
+        result["reply"], selected = whatsapp_advice.product_answer(q, products, explicit, context)
+        if selected:
+            result["productId"] = selected["id"]
+        return result
+
     # Categoría abierta: listar + fotos (no si ya nombró un producto concreto)
     if category and not specific_product and (wants_list or (browse_intent and not wants_add)):
         group = wa_products_in_category(products, category)
@@ -1797,9 +1852,9 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         if target is None:
             result["reply"] = "Claro, ¿de cuál producto te mando la foto?"
             return result
-        reply = "Aquí tienes %s ✨ Si te late, dime “quiero 1”." % (target.get("name") or "el producto")
+        reply = "Aquí tienes %s ✨ Si quieres agregarlo, dime “quiero 1”." % (target.get("name") or "el producto")
         if retry_image:
-            reply = "Te la reenvío ✨ Aquí tienes %s. Si te late, dime “quiero 1”." % (target.get("name") or "el producto")
+            reply = "Te la reenvío ✨ Aquí tienes %s. Si quieres agregarlo, dime “quiero 1”." % (target.get("name") or "el producto")
         wa_attach_product_image(result, target, reply=reply)
         return result
 
@@ -1844,8 +1899,23 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if any(k in q for k in ("donde quedan", "ubicacion", "direccion", "tienda fisica")):
         result["reply"] = "Somos Vinicius Molding en Cali. ¿Te armo pedido a domicilio o te paso el catálogo?"
         return result
-    result["reply"] = "Puedo ayudarte con catálogo, fotos, precios, kits o armar tu pedido. También puedes escribir “asesor” para hablar con una persona. ¿Qué necesitas?"
+    result["reply"] = "Con gusto te ayudo. Dime qué producto estás mirando o qué acabado buscas. Si prefieres hablar con el equipo, escribe «asesor»."
+    if os.environ.get("VM_OPENAI_API_KEY"):
+        result["modelFacts"] = whatsapp_advice.facts(products, last_product_id)
     return result
+
+
+def wa_model_reply(phone, message_id, question, facts, fallback):
+    reply = whatsapp_advice.model_reply(question, facts, fallback)
+    if reply != fallback:
+        with LOCK:
+            store = load_store()
+            chat = store.get("whatsappChats", {}).get(phone, {})
+            message = next((row for row in chat.get("messages", []) if row["id"] == message_id), None)
+            if message:
+                message["text"] = reply
+                save_store(store)
+    return reply
 
 
 def wa_bot_reply(text, products, phone, last_product_id=None, cart=None, customer_name=""):
@@ -2035,6 +2105,10 @@ class Handler(BaseHTTPRequestHandler):
         message = fmt % args
         if "GET /assets/" in message or "GET /favicon" in message:
             return
+        if self.path.startswith("/api/operations/customers?"):
+            message = message.replace(self.path, "/api/operations/customers", 1)
+        if self.path.startswith("/api/campaign-unsubscribe?"):
+            message = message.replace(self.path, "/api/campaign-unsubscribe", 1)
         sys.stdout.write("%s  %s\n" % (self.log_date_time_string(), message))
 
     def route(self, method):
@@ -2050,11 +2124,13 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_static(path)
         except PayloadTooLarge:
             self.send_json(413, {"error": "La solicitud es demasiado grande."})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
         except Exception as exc:
             sys.stdout.write("error %s\n" % exc)
             self.send_json(500, {"error": "Error interno"})
 
-    def read_json(self):
+    def read_json(self, signature_secret=None):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
@@ -2063,6 +2139,10 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if not raw:
             return {}
+        if signature_secret:
+            signature = "sha256=" + hmac.new(signature_secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+            if not secrets.compare_digest(signature, self.headers.get("X-Hub-Signature-256") or ""):
+                raise PermissionError("Firma de Meta inválida.")
         return json.loads(raw.decode("utf-8"))
 
     def is_https(self):
@@ -2080,7 +2160,7 @@ class Handler(BaseHTTPRequestHandler):
             base = str(cfg.get(key) or "").rstrip("/")
             if base:
                 allowed.add(base)
-        if origin in allowed or origin.startswith("https://danielbuitron.github.io"):
+        if origin in allowed:
             return origin
         return ""
 
@@ -2093,7 +2173,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)")
         self.send_header("Content-Security-Policy", "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'")
         if self.is_https():
             self.send_header("Strict-Transport-Security", "max-age=15552000")
@@ -2167,17 +2247,28 @@ class Handler(BaseHTTPRequestHandler):
         if session.get("exp", "") < now_iso():
             store["sessions"].pop(token, None)
             return None, None
-        user = next((item for item in store["users"] if item["id"] == session.get("userId")), None)
+        user = next((item for item in store["users"] if item["id"] == session.get("userId")
+                     and item.get("active", True) and item.get("role") in operations.ROLES), None)
         return user, token
 
-    def require_user(self, store):
-        user, token = self.current_user(store)
+    def require_user(self, store, roles=("admin",)):
+        user, _ = self.current_user(store)
         if not user:
             self.send_json(401, {"error": "Inicia sesión para entrar al panel."})
+            return None
+        if user["role"] not in roles:
+            self.send_json(403, {"error": "Tu rol no tiene acceso a esta sección."})
             return None
         return user
 
     def handle_api(self, method, path, query):
+        if path == "/api/campaign-unsubscribe" and method in ("GET", "POST"):
+            self.campaign_unsubscribe(method, query)
+            return
+        if path.startswith("/api/operations/"):
+            self.field_operations(method, path, query)
+            return
+
         if path == "/api/config" and method == "GET":
             cfg = read_config()
             company = cfg.get("company") or {}
@@ -2439,7 +2530,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 self.send_json(200, {"user": None})
                 return
-            self.send_json(200, {"user": {"name": user["name"], "username": user["username"]}})
+            self.send_json(200, {"user": operations.public_user(user)})
             return
 
         if path == "/api/dashboard" and method == "GET":
@@ -2532,6 +2623,180 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_json(404, {"error": "Ruta no encontrada."})
 
+    def field_operations(self, method, path, query):
+        parts = path.removeprefix("/api/operations/").split("/")
+        section = parts[0]
+        record_id = parts[1] if len(parts) > 1 else None
+        resource = parts[2] if len(parts) == 3 else ""
+        try:
+            body = {}
+            if method in ("POST", "PATCH"):
+                if self.headers.get("Origin") and not self.allowed_origin():
+                    self.close_connection = True
+                    raise operations.OperationError(403, "Origen no autorizado.")
+                if self.headers.get_content_type() != "application/json":
+                    self.close_connection = True
+                    raise operations.OperationError(415, "Envía datos JSON.")
+                try:
+                    body = self.read_json()
+                except (ValueError, UnicodeError):
+                    raise operations.OperationError(400, "Los datos JSON no son válidos.") from None
+                if not isinstance(body, dict):
+                    raise operations.OperationError(400, "Envía un objeto con los datos.")
+            with LOCK:
+                store = load_store()
+                roles = ("admin",) if section in ("users", "campaigns") else operations.ROLES
+                actor = self.require_user(store, roles)
+                if not actor:
+                    return
+                if len(parts) > 3 or (record_id == "") or (len(parts) == 3 and not resource):
+                    raise operations.OperationError(404, "Ruta no encontrada.")
+                status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
+                if method in ("POST", "PATCH") and not payload.get("preview"):
+                    save_store(store)
+                    if section == "campaigns":
+                        _campaign_signal.set()
+            self.send_json(status, payload)
+        except operations.OperationError as error:
+            self.send_json(error.status, {"error": str(error)})
+
+    def field_resource(self, store, actor, method, section, record_id, resource, query, body):
+        if section == "campaigns" and record_id is None:
+            ready = campaigns.readiness(wa_cfg())
+            jobs = store.setdefault("campaigns", [])
+            if method == "GET":
+                return 200, {"channels": ready, "campaigns": [campaigns.campaign_summary(job) for job in jobs[-40:][::-1]]}
+            if method == "POST":
+                return self.prepare_campaign(store, actor, body, jobs, ready)
+        if section == "map-config" and method == "GET" and record_id is None:
+            maps = read_config().get("googleMaps") or {}
+            key = os.environ.get("VM_GOOGLE_MAPS_BROWSER_KEY") or maps.get("browserKey") or ""
+            return 200, {"googleMapsBrowserKey": str(key).strip()}
+        if section == "users" and not resource:
+            if method == "GET" and record_id is None:
+                return 200, {"users": [operations.public_user(user) for user in store["users"]]}
+            if (method, bool(record_id)) in (("POST", False), ("PATCH", True)):
+                user = operations.update_user(store, actor, record_id, body, hash_pw)
+                return (201 if method == "POST" else 200), {"user": user}
+        if section == "routes":
+            routes = operations.owned(store.get("fieldRoutes", []), actor)
+            if not record_id and method == "GET":
+                sites = [site for row in operations.owned(store.get("fieldCustomers", []), actor)
+                         for site in row["sites"]] if actor["role"] == "asesor" else []
+                return 200, {"routes": [operations.route_summary(route) for route in routes], "sites": sites}
+            if not record_id and method == "POST":
+                if actor["role"] != "asesor":
+                    raise operations.OperationError(403, "Solo un asesor puede proponer una ruta.")
+                return 201, {"route": operations.create_route(store, actor, body)}
+            if record_id:
+                route = operations.find(routes, record_id, "Ruta no encontrada.")
+                if method == "GET" and not resource:
+                    return 200, {"route": operations.route_detail(route)}
+                if method == "PATCH" and not resource:
+                    return 200, {"route": operations.change_route(store, actor, route, body)}
+                if method == "POST" and resource == "points":
+                    return 200, operations.add_points(route, actor, body)
+        if section == "customers":
+            customers = operations.owned(store.get("fieldCustomers", []), actor)
+            if method == "GET" and record_id in ("template", "export") and not resource:
+                return 200, {"file": client_workbook.export_customers(customers if record_id == "export" else [])}
+            if method == "POST" and record_id == "import" and not resource:
+                return 200, client_workbook.import_customers(store, actor, body)
+            if not record_id and method == "GET":
+                search = (query.get("q") or [""])[0].strip()
+                kind = (query.get("type") or [""])[0]
+                if kind:
+                    customers = [row for row in customers if row["documentType"] == kind]
+                if search:
+                    phone = operations.phone_key(search) if not kind and re.fullmatch(r"[0-9+() \-]+", search) else ""
+                    customers = [row for row in customers if (phone and phone == row["phone"]) or
+                                 search.casefold() == row["document"].casefold() or
+                                 search.casefold() == (row.get("email") or "").casefold()]
+                advisors = ({"id": user["id"], "name": user["name"]} for user in store["users"]
+                            if user["role"] == "asesor" and user.get("active", True))
+                return 200, {"customers": customers, "advisors": list(advisors) if operations.can_review(actor) else []}
+            if not record_id and method == "POST":
+                return 201, {"customer": operations.create_customer(store, actor, body)}
+            if record_id and method == "GET" and not resource:
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                orders = [operations.order_summary(row) for row in store.get("fieldOrders", []) if row["customerId"] == record_id]
+                return 200, {"customer": customer, "orders": orders}
+            if record_id and method == "PATCH" and resource == "permissions":
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                operations.set_contact_permissions(customer, body)
+                operations.audit(store, actor, "cliente.permisos-contacto", record_id)
+                return 200, {"customer": customer}
+            if record_id and method == "POST" and resource == "orders":
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                return 201, {"order": operations.record_order(store, actor, customer, body)}
+            if record_id and method == "POST" and resource == "sites":
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                site = operations.customer_site(body)
+                if any((row["name"].casefold(), row["address"].casefold(), row["city"].casefold()) ==
+                       (site["name"].casefold(), site["address"].casefold(), site["city"].casefold()) for row in customer["sites"]):
+                    raise operations.OperationError(409, "Esa sede ya está registrada.")
+                customer["sites"].append(site)
+                operations.audit(store, actor, "cliente.agregar-sede", customer["id"])
+                return 201, {"customer": customer}
+        if section == "orders" and record_id and method == "POST" and resource == "payments":
+            customer_ids = {row["id"] for row in operations.owned(store.get("fieldCustomers", []), actor)}
+            order = operations.find([row for row in store.get("fieldOrders", []) if row["customerId"] in customer_ids],
+                                    record_id, "Pedido no encontrado.")
+            return 201, {"order": operations.apply_field_payment(store, actor, order, body)}
+        if section == "receivables" and not record_id and method == "GET":
+            customers = {row["id"]: row for row in operations.owned(store.get("fieldCustomers", []), actor)}
+            upcoming = [{**due, "customerId": order["customerId"], "siteName": order["siteName"], "orderId": order["id"]}
+                        for order in store.get("fieldOrders", []) if order["customerId"] in customers
+                        for due in operations.order_summary(order)["dues"] if due["balance"]]
+            return 200, {"dues": sorted(upcoming, key=lambda due: due["dueOn"])}
+        raise operations.OperationError(404, "Ruta no encontrada.")
+
+    def prepare_campaign(self, store, actor, body, jobs, ready):
+        request_id = body.get("requestId")
+        prior = next((job for job in jobs if job["id"] == request_id and job["createdBy"] == actor["id"]), None)
+        if prior:
+            return 200, {"campaign": campaigns.campaign_summary(prior)}
+        draft = campaigns.campaign_input(body)
+        audience = campaigns.campaign_audience(store.get("fieldCustomers", []), draft)
+        fingerprint = campaigns.fingerprint(draft, audience)
+        if body.get("preview") is not False:
+            return 200, {"preview": True, "total": len(audience), "fingerprint": fingerprint,
+                         "ready": ready[draft["channel"]]}
+        if not ready[draft["channel"]]:
+            raise operations.OperationError(409, "El proveedor del canal aún no está configurado.")
+        if not audience or fingerprint != body.get("fingerprint"):
+            raise operations.OperationError(409, "Revisa de nuevo la campaña y su lista de destinatarios.")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id) or any(job["id"] == request_id for job in jobs):
+            raise operations.OperationError(400, "La campaña necesita un identificador nuevo.")
+        job = campaigns.make_job(draft, audience, request_id, actor)
+        if draft["channel"] == "email":
+            site = os.environ.get("VM_CAMPAIGN_PUBLIC_URL") or self.base_url()
+            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::\d+)?/?", site):
+                raise operations.OperationError(409, "Configura el sitio público HTTPS para las bajas de correo.")
+            job["publicUrl"] = site.rstrip("/")
+        jobs.append(job)
+        return 201, {"campaign": campaigns.campaign_summary(job)}
+
+    def campaign_unsubscribe(self, method, query):
+        token = (query.get("token") or [""])[0]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+            self.send_json(404, {"error": "Enlace inválido."})
+            return
+        with LOCK:
+            store = load_store()
+            customer = next((row for row in store.get("fieldCustomers", []) if row.get("emailOptOutToken") == token), None)
+            if not customer:
+                self.send_json(404, {"error": "Enlace inválido."})
+                return
+            if method == "POST":
+                customer["allowEmailCampaigns"] = False
+                save_store(store)
+        content = ("<p>La suscripción al correo comercial quedó cancelada.</p>" if method == "POST" else
+                   '<form method="post"><button type="submit">Confirmar baja de correo</button></form>')
+        self.send_bytes(200, ("<!doctype html><meta charset=utf-8><title>Correo Vinicius Molding</title>"
+                              "<h1>Preferencias de correo</h1>" + content).encode("utf-8"),
+                        "text/html; charset=utf-8", {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
     def login(self):
         ip = _client_ip(self)
         if rate_limited(_LOGIN_FAILS, ip, 8, 900, record=False):
@@ -2542,7 +2807,8 @@ class Handler(BaseHTTPRequestHandler):
         password = str(body.get("password") or "")
         with LOCK:
             store = load_store()
-            user = next((item for item in store["users"] if item["username"] == username), None)
+            user = next((item for item in store["users"] if item["username"].casefold() == username.casefold()
+                         and item.get("active", True) and item.get("role") in operations.ROLES), None)
             dummy_salt = "00" * 16
             digest = hash_pw(password or " ", user["salt"] if user else dummy_salt)
             valid = bool(user) and hmac_compare(digest, user["passwordHash"])
@@ -2562,7 +2828,7 @@ class Handler(BaseHTTPRequestHandler):
                     alive[key] = session
             store["sessions"] = alive
             save_store(store)
-            user_out = {"name": user["name"], "username": user["username"]}
+            user_out = operations.public_user(user)
         with _LIMIT_LOCK:
             _LOGIN_FAILS.pop(ip, None)
         self.send_json(200, {"ok": True, "user": user_out}, {"Set-Cookie": self.session_cookie(token)})
@@ -2571,12 +2837,12 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         current = str(body.get("current") or "")
         nxt = str(body.get("next") or "")
-        if len(nxt) < 8:
-            self.send_json(400, {"error": "La clave nueva debe tener al menos 8 caracteres."})
+        if not 10 <= len(nxt) <= 128:
+            self.send_json(400, {"error": "La clave nueva debe tener entre 10 y 128 caracteres."})
             return
         with LOCK:
             store = load_store()
-            user, _token = self.current_user(store)
+            user, token = self.current_user(store)
             if not user:
                 self.send_json(401, {"error": "Inicia sesión."})
                 return
@@ -2586,6 +2852,7 @@ class Handler(BaseHTTPRequestHandler):
             salt = secrets.token_hex(16)
             user["salt"] = salt
             user["passwordHash"] = hash_pw(nxt, salt)
+            operations.revoke_sessions(store, user["id"], keep=token)
             save_store(store)
         self.send_json(200, {"ok": True})
 
@@ -2858,6 +3125,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         reply = ""
         media = []
+        model_facts = None
+        bot_id = "b_" + secrets.token_hex(6)
         with LOCK:
             store = load_store()
             cfg = read_config()
@@ -2879,8 +3148,15 @@ class Handler(BaseHTTPRequestHandler):
                 chat["jid"] = phone + "@lid"
             if phone and phone != chat.get("phone"):
                 chat["phone"] = phone
+            inbound_id = str(body.get("messageId") or ("m_" + secrets.token_hex(6)))
+            if any(message["id"] == inbound_id for message in chat["messages"]):
+                self.send_json(200, {"ok": True, "reply": "", "media": []})
+                return
+            unsubscribe = wa_marketing_optout(wa_norm(text))
+            if unsubscribe:
+                wa_revoke_campaign_consent(store, phone)
             chat["messages"].append({
-                "id": str(body.get("messageId") or ("m_" + secrets.token_hex(6))),
+                "id": inbound_id,
                 "from": "in",
                 "text": text,
                 "at": now_iso(),
@@ -2896,17 +3172,18 @@ class Handler(BaseHTTPRequestHandler):
                     {"phone": phone},
                 )
             chat_auto = chat.get("autoReply", True)
-            if api["autoReply"] and chat_auto:
+            if unsubscribe or (api["autoReply"] and chat_auto):
                 answer = wa_bot_answer(
                     text,
                     store.get("products") or [],
-                    api["phone"],
+                    phone,
                     chat.get("lastProductId"),
                     chat.get("cart") or [],
                     chat.get("name") or name,
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
+                model_facts = answer.get("modelFacts")
                 if answer.get("productId"):
                     chat["lastProductId"] = answer.get("productId")
                 if "cart" in answer:
@@ -2959,7 +3236,7 @@ class Handler(BaseHTTPRequestHandler):
                         {"phone": phone},
                     )
                 chat["messages"].append({
-                    "id": "b_" + secrets.token_hex(6),
+                    "id": bot_id,
                     "from": "out",
                     "text": reply,
                     "at": now_iso(),
@@ -2978,6 +3255,8 @@ class Handler(BaseHTTPRequestHandler):
             chat["updatedAt"] = now_iso()
             chat["messages"] = chat["messages"][-80:]
             save_store(store)
+        if model_facts:
+            reply = wa_model_reply(phone, bot_id, text, model_facts, reply)
         self.send_json(200, {"ok": True, "reply": reply, "media": media})
 
     def whatsapp_webhook_verify(self, query):
@@ -2996,8 +3275,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(403, {"error": "Verify token inválido."})
 
     def whatsapp_webhook_event(self):
-        body = self.read_json()
         cfg = read_config()
+        secret = os.environ.get("VM_META_APP_SECRET") or (cfg.get("whatsappApi") or {}).get("appSecret")
+        if not secret:
+            self.send_json(503, {"error": "Falta configurar el secreto de la aplicación de Meta."})
+            return
+        try:
+            body = self.read_json(secret)
+        except PermissionError:
+            self.send_json(403, {"error": "Firma de Meta inválida."})
+            return
         api = wa_cfg(cfg)
         replies = []
         with LOCK:
@@ -3024,19 +3311,25 @@ class Handler(BaseHTTPRequestHandler):
                         profile = ((contacts.get(sender) or {}).get("profile") or {}).get("name")
                         if profile:
                             chat["name"] = profile
+                        inbound_id = msg.get("id") or ("m_" + secrets.token_hex(6))
+                        if any(row["id"] == inbound_id for row in chat["messages"]):
+                            continue
+                        unsubscribe = wa_marketing_optout(wa_norm(text))
+                        if unsubscribe:
+                            wa_revoke_campaign_consent(store, sender)
                         chat["messages"].append({
-                            "id": msg.get("id") or ("m_" + secrets.token_hex(6)),
+                            "id": inbound_id,
                             "from": "in",
                             "text": text,
                             "at": now_iso(),
                         })
                         chat["updatedAt"] = now_iso()
                         chat["messages"] = chat["messages"][-80:]
-                        if api["autoReply"]:
+                        if unsubscribe or (api["autoReply"] and chat.get("autoReply", True)):
                             answer = wa_bot_answer(
                                 text,
                                 store.get("products") or [],
-                                api["phone"],
+                                sender,
                                 chat.get("lastProductId"),
                                 chat.get("cart") or [],
                                 chat.get("name") or "",
@@ -3049,19 +3342,30 @@ class Handler(BaseHTTPRequestHandler):
                                 chat["lastQuoteRef"] = answer.get("quoteRef")
                             note = answer.get("reply") or ""
                             media = answer.get("media") or []
+                            if answer.get("openShop"):
+                                token, shop_url = wa_open_shop(store, sender, name=chat["name"])
+                                chat["shopToken"] = token
+                                note = (note + "\n" + shop_url).strip()
+                            if answer.get("needsAdvisor"):
+                                chat["autoReply"] = False
+                                chat["needsAdvisor"] = True
+                                wa_push_notification(store, "advisor", "Pide hablar con un asesor", chat["name"],
+                                                     meta={"phone": sender})
+                            bot_id = "b_" + secrets.token_hex(6)
                             chat["messages"].append({
-                                "id": "b_" + secrets.token_hex(6),
+                                "id": bot_id,
                                 "from": "out",
                                 "text": note,
                                 "at": now_iso(),
                                 "bot": True,
-                                "hasFile": bool(media),
+                                "hasFile": False,
                             })
-                            replies.append((sender, answer.get("reply") or note))
+                            replies.append((sender, bot_id, text, note, answer.get("modelFacts")))
             save_store(store)
-        if api["autoReply"] and api["token"] and api["phoneNumberId"]:
-            for to_phone, answer in replies:
+        if api["token"] and api["phoneNumberId"]:
+            for to_phone, bot_id, question, note, facts in replies:
                 try:
+                    answer = wa_model_reply(to_phone, bot_id, question, facts, note) if facts else note
                     wa_graph_send(api["phoneNumberId"], api["token"], to_phone, answer)
                 except Exception:
                     pass
@@ -3312,7 +3616,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stock": max(0, int(body.get("stock") or 0)),
                 "minStock": max(0, int(body.get("minStock") or 6)),
                 "accent": str(body.get("accent") or "#E52C3B").strip()[:20] or "#E52C3B",
-                "image": "assets/products/cera-brillo.jpg",
+                "image": product_photos.DEFAULT_COVER,
                 "summary": str(body.get("summary") or "").strip()[:240],
                 "description": str(body.get("description") or "").strip()[:800],
                 "ingredients": [],
@@ -3327,14 +3631,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 parts = str(raw_ing or "").replace("·", ",").split(",")
             product["ingredients"] = [part[:80] for part in parts if part.strip()][:16]
-            image = str(body.get("image") or "")
-            if image.startswith("data:image"):
-                payload = image.split(",", 1)[1]
-                blob = base64.b64decode(payload)
-                dest = WEB / "assets" / "products" / ("%s.jpg" % product_id)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(blob)
-                product["image"] = "assets/products/%s.jpg" % product_id
+            try:
+                photos, uploads = product_photos.prepare_album(WEB, body)
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            if photos is not None:
+                product["photos"] = photos
+                product["image"] = photos[0]
             products.append(product)
             store["movements"].append({
                 "id": "mov_" + secrets.token_hex(4),
@@ -3346,7 +3650,8 @@ class Handler(BaseHTTPRequestHandler):
                 "at": now_iso(),
             })
             store["movements"] = store["movements"][-200:]
-            save_store(store)
+            with product_photos.write_uploads(WEB, uploads):
+                save_store(store)
             saved = dict(product)
         self.send_json(200, {"product": saved})
 
@@ -3408,14 +3713,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     parts = str(raw or "").replace("·", ",").split(",")
                 product["ingredients"] = [part[:80] for part in parts if part.strip()][:16]
-            image = str(body.get("image") or "")
-            if image.startswith("data:image"):
-                payload = image.split(",", 1)[1]
-                blob = base64.b64decode(payload)
-                dest = WEB / "assets" / "products" / f"{product_id}.jpg"
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(blob)
-                product["image"] = f"assets/products/{product_id}.jpg"
+            try:
+                photos, uploads = product_photos.prepare_album(WEB, body)
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            if photos is not None:
+                product["photos"] = photos
+                product["image"] = photos[0]
             if "active" in body:
                 product["active"] = bool(body.get("active"))
             if product["stock"] != before:
@@ -3429,7 +3734,8 @@ class Handler(BaseHTTPRequestHandler):
                     "at": now_iso(),
                 })
                 store["movements"] = store["movements"][-200:]
-            save_store(store)
+            with product_photos.write_uploads(WEB, uploads):
+                save_store(store)
             saved = dict(product)
         self.send_json(200, {"product": saved})
 
@@ -3657,7 +3963,7 @@ class Handler(BaseHTTPRequestHandler):
     def serve_static(self, path):
         relative = path.lstrip("/") or "index.html"
         target = (WEB / relative).resolve()
-        if not str(target).startswith(str(WEB.resolve())):
+        if not target.is_relative_to(WEB.resolve()):
             self.send_json(403, {"error": "Ruta bloqueada."})
             return
         if target.is_dir():
@@ -3666,7 +3972,8 @@ class Handler(BaseHTTPRequestHandler):
             target = WEB / "index.html"
         body = target.read_bytes()
         content_type = MIME.get(target.suffix.lower(), "application/octet-stream")
-        self.send_bytes(200, body, content_type, {"Cache-Control": "no-cache"})
+        cache = "public, max-age=31536000, immutable" if relative.startswith(product_photos.UPLOAD_DIR + "/") and target.suffix == ".webp" else "no-cache"
+        self.send_bytes(200, body, content_type, {"Cache-Control": cache})
 
 
 def public_order(order):
@@ -3774,6 +4081,65 @@ def build_metrics(store):
     }
 
 
+def send_next_campaign_recipient():
+    with LOCK:
+        store = load_store()
+        next_recipient = next(((job, row) for job in store.get("campaigns", []) for row in job["recipients"]
+                               if row["state"] == "pendiente"), None)
+        if not next_recipient:
+            return False
+        job, row = next_recipient
+        customer = next((item for item in store.get("fieldCustomers", []) if item["id"] == row["customerId"]), None)
+        audience = campaigns.campaign_audience([customer], job) if customer else []
+        if not audience or audience[0]["address"] != row["address"]:
+            row["state"] = "omitido"
+            save_store(store)
+            return True
+        row["state"] = "enviando"
+        unsubscribe = ""
+        if job["channel"] == "email":
+            token = customer.setdefault("emailOptOutToken", secrets.token_urlsafe(24))
+            unsubscribe = job["publicUrl"] + "/api/campaign-unsubscribe?token=" + token
+        save_store(store)
+    result = "enviado"
+    try:
+        if job["channel"] == "email":
+            campaigns.deliver_email(job, row, unsubscribe)
+        else:
+            campaigns.deliver_whatsapp(job, row, wa_cfg())
+    except (urllib.error.HTTPError, campaigns.smtplib.SMTPResponseException, ValueError):
+        result = "fallido"
+    except (urllib.error.URLError, OSError, campaigns.smtplib.SMTPException):
+        result = "incierto"
+    with LOCK:
+        store = load_store()
+        saved_job = next(item for item in store["campaigns"] if item["id"] == job["id"])
+        saved_row = next(item for item in saved_job["recipients"] if item["customerId"] == row["customerId"])
+        saved_row.update(state=result, updatedAt=now_iso())
+        save_store(store)
+    time.sleep(1)
+    return True
+
+
+def run_campaign_queue():
+    with LOCK:
+        store = load_store()
+        interrupted = [row for job in store.get("campaigns", []) for row in job["recipients"] if row["state"] == "enviando"]
+        if interrupted:
+            for row in interrupted:
+                row["state"] = "incierto"
+            save_store(store)
+    _campaign_signal.set()
+    while True:
+        _campaign_signal.wait(30)
+        _campaign_signal.clear()
+        try:
+            while send_next_campaign_recipient():
+                pass
+        except Exception:
+            sys.stdout.write("La cola de campañas interrumpió el envío; revisa su estado en el panel.\n")
+
+
 def main():
     global SERVER_PORT, _bridge_proc
     load_store()
@@ -3797,6 +4163,7 @@ def main():
         return
     SERVER_PORT = port
     ensure_wa_bridge()
+    threading.Thread(target=run_campaign_queue, name="vinicius-campaigns", daemon=True).start()
     print("")
     print("  Vinicius Molding")
     print("  Tienda    http://%s:%s" % (host, port))

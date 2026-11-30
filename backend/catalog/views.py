@@ -38,6 +38,7 @@ def products(request):
             "stock": item.get("stock"),
             "accent": item.get("accent"),
             "image": item.get("image"),
+            "photos": item.get("photos"),
             "summary": item.get("summary"),
             "description": item.get("description"),
             "ingredients": item.get("ingredients") or [],

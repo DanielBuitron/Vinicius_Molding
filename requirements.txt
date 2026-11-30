@@ -2,6 +2,7 @@ Django>=5.0,<6
 gunicorn>=22.0
 whitenoise>=6.6
 Pillow>=10.0
+openpyxl>=3.1,<4
 reportlab>=4.0
 qrcode>=7.4
 python-dotenv>=1.0

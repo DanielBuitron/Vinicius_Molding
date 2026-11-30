@@ -63,7 +63,7 @@ function shellPublic(content) {
 function packShot(item) {
   const name = productField(item, "name") || item.name;
   return `<a class="pack" href="#/producto/${esc(item.id)}" style="--accent:${esc(item.accent || "#E52C3B")}">
-    <img src="${esc(cutoutSrc(item.image))}" alt="${esc(name)}" decoding="async" draggable="false">
+    <img src="${esc(productCover(item))}" alt="${esc(name)}" decoding="async" draggable="false">
     <em>${esc(name)}</em>
   </a>`;
 }
@@ -80,7 +80,7 @@ function viewFan() {
       </div>
       <div class="lineup" data-lineup aria-label="Línea Vinicius">
         <div class="lineup-fallback">
-          ${items.map((item, i) => `<a href="#/producto/${esc(item.id)}" style="--i:${(i - mid).toFixed(2)}" aria-label="${esc(item.name)}"><img src="${esc(cutoutSrc(item.image))}" alt="${esc(item.name)}" decoding="async" draggable="false"><span>${esc(item.name)}</span></a>`).join("")}
+          ${items.map((item, i) => `<a href="#/producto/${esc(item.id)}" style="--i:${(i - mid).toFixed(2)}" aria-label="${esc(item.name)}"><img src="${esc(productCover(item))}" alt="${esc(item.name)}" decoding="async" draggable="false"><span>${esc(item.name)}</span></a>`).join("")}
         </div>
       </div>
     </section>`;
@@ -113,7 +113,7 @@ function lookFace(opts) {
         <h3>${opts.title}</h3>
         ${opts.text ? `<p>${esc(opts.text)}</p>` : ""}
       </div>
-      ${item ? `<img class="sheet-shot" src="${esc(cutoutSrc(item.image))}" alt="${esc(item.name)}" draggable="false">` : (opts.img ? `<img class="sheet-shot" src="${esc(opts.img)}" alt="" draggable="false">` : "")}
+      ${item ? `<img class="sheet-shot" src="${esc(productCover(item))}" alt="${esc(item.name)}" draggable="false">` : (opts.img ? `<img class="sheet-shot" src="${esc(opts.img)}" alt="" draggable="false">` : "")}
       ${opts.note ? `<span class="sheet-note">${esc(opts.note)}</span>` : ""}
     </a>`;
 }
@@ -278,7 +278,7 @@ function homeSlide(item, active) {
   const summary = productField(item, "summary") || item.summary;
   return `
     <article class="showcase-slide ${active ? "on" : ""}">
-      <div>${orbit(item.image, name, item.id)}</div>
+      <div>${productShot(item, name)}</div>
       <div class="showcase-copy">
         <p class="kicker">${esc(finish)} · ${esc(item.size)}</p>
         <h3><a href="#/producto/${esc(item.id)}">${esc(name)}</a></h3>
@@ -615,7 +615,7 @@ function viewShopDetail(product) {
       </header>
       <article class="shop-detail" style="--accent:${esc(product.accent || "#E52C3B")}">
         <div class="shop-detail-shot">
-          <img src="${esc(cutoutSrc(product.image))}" alt="${esc(name)}">
+          <img src="${esc(productCover(product))}" alt="${esc(name)}">
         </div>
         <div class="shop-detail-copy">
           <p class="kicker">${esc(categoryName(product.category) || product.line || "")}</p>
@@ -700,7 +700,7 @@ function viewShop() {
               const summary = productField(item, "summary") || item.summary || "";
               return `
                 <article class="shop-card" style="--accent:${esc(item.accent || "#E52C3B")}" data-act="shop-open" data-id="${esc(item.id)}" role="button" tabindex="0">
-                  <img src="${esc(cutoutSrc(item.image))}" alt="${esc(name)}" loading="lazy">
+                  <img src="${esc(productCover(item))}" alt="${esc(name)}" loading="lazy">
                   <div class="shop-card-body">
                     <strong>${esc(name)}</strong>
                     <em>${esc(item.size || "")} · ${esc(item.sku || "")}</em>
@@ -739,7 +739,7 @@ function viewCart() {
         <h1 class="block-title" style="margin-bottom:16px">${t("cart.title")}</h1>
         ${items.map((item) => `
           <article class="line-item">
-            <img src="${esc(studioPhotoChoices(item.id)[0]?.small || item.image)}" alt="" loading="lazy">
+            <img src="${esc(productCover(item))}" alt="" loading="lazy">
             <div>
               <strong>${esc(productField(item, "name") || item.name)}</strong>
               <div class="fine">${money(item.price)}</div>

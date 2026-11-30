@@ -1,0 +1,155 @@
+"""Segmented, opt-in email and WhatsApp campaigns."""
+
+import hashlib
+import json
+import os
+import re
+import smtplib
+import ssl
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from email.message import EmailMessage
+
+from operations import OperationError, stamp, text
+
+
+PERMISSION = {"whatsapp": "allowWhatsAppCampaigns", "email": "allowEmailCampaigns"}
+
+
+def locality_key(value):
+    return "".join(ch for ch in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(ch)).strip()
+
+
+def campaign_input(body):
+    channel = body.get("channel")
+    scope = body.get("scope")
+    if channel not in PERMISSION or scope not in ("general", "ciudad", "pueblo"):
+        raise OperationError(400, "Selecciona el canal y el tipo de segmentación.")
+    locality = text(body, "locality", 100) if scope != "general" else ""
+    details = {"channel": channel, "scope": scope, "locality": locality, "title": text(body, "title", 100, required=True)}
+    if channel == "email":
+        details.update(subject=text(body, "subject", 120, required=True), message=text(body, "message", 4000, required=True))
+        if any(ch in details["subject"] for ch in "\r\n"):
+            raise OperationError(400, "El asunto debe ir en una sola línea.")
+    else:
+        name = text(body, "template", 100, required=True)
+        language = text(body, "language", 12, required=True)
+        variables = text(body, "variables", 1200).splitlines()
+        if not re.fullmatch(r"[a-z0-9_]+", name) or not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", language):
+            raise OperationError(400, "Revisa el nombre y el idioma de la plantilla de Meta.")
+        if len(variables) > 10 or any(len(row.strip()) > 120 for row in variables):
+            raise OperationError(400, "Usa hasta 10 variables de 120 caracteres por línea.")
+        details.update(template=name, language=language, variables=[item.strip() for item in variables if item.strip()])
+    return details
+
+
+def address(customer, channel):
+    if not customer.get(PERMISSION[channel]):
+        return ""
+    if channel == "email":
+        return (customer.get("email") or "").strip().casefold()
+    value = re.sub(r"\D", "", customer.get("phone") or "")
+    if len(value) == 10 and value.startswith("3"):
+        value = "57" + value
+    return value if 11 <= len(value) <= 15 else ""
+
+
+def campaign_audience(customers, draft):
+    rows = []
+    seen = set()
+    for customer in customers:
+        recipient = address(customer, draft["channel"])
+        if not recipient or recipient in seen:
+            continue
+        sites = customer.get("sites", [])
+        if draft["scope"] != "general":
+            locality = locality_key(draft["locality"])
+            sites = [site for site in sites if site.get("kind", "ciudad") == draft["scope"] and
+                     (not locality or locality_key(site.get("city") or "") == locality)]
+            if not sites:
+                continue
+        rows.append({"customerId": customer["id"], "name": customer["name"], "address": recipient,
+                     "locality": sites[0].get("city", "") if sites else "", "state": "pendiente"})
+        seen.add(recipient)
+    return rows
+
+
+def fingerprint(draft, audience):
+    data = json.dumps([draft, audience], sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def campaign_summary(job):
+    state = ("Enviando" if any(row["state"] == "enviando" for row in job["recipients"]) else
+             "En cola" if any(row["state"] == "pendiente" for row in job["recipients"]) else "Finalizada")
+    return {"id": job["id"], "title": job["title"], "channel": job["channel"], "scope": job["scope"],
+            "locality": job["locality"], "createdAt": job["createdAt"], "status": state,
+            "total": len(job["recipients"]), "sent": sum(row["state"] == "enviado" for row in job["recipients"]),
+            "failed": sum(row["state"] == "fallido" for row in job["recipients"]),
+            "uncertain": sum(row["state"] == "incierto" for row in job["recipients"]),
+            "skipped": sum(row["state"] == "omitido" for row in job["recipients"])}
+
+
+def make_job(draft, audience, request_id, actor):
+    return {**draft, "id": request_id, "createdAt": stamp(), "createdBy": actor["id"], "recipients": audience}
+
+
+def smtp_settings():
+    return {name: os.environ.get("VM_SMTP_" + name.upper(), "").strip()
+            for name in ("host", "port", "security", "user", "password", "from")}
+
+
+def readiness(whatsapp):
+    smtp = smtp_settings()
+    return {"whatsapp": bool(whatsapp["token"] and whatsapp["phoneNumberId"]),
+            "email": bool(smtp["host"] and smtp["from"])}
+
+
+def personalize(value, recipient):
+    return value.replace("{nombre}", recipient["name"]).replace("{localidad}", recipient["locality"])
+
+
+def deliver_email(job, recipient, unsubscribe_url):
+    settings = smtp_settings()
+    security = settings["security"] or "starttls"
+    if security not in ("starttls", "ssl"):
+        raise ValueError("El correo requiere STARTTLS o SSL.")
+    port = int(settings["port"] or (465 if security == "ssl" else 587))
+    message = EmailMessage()
+    message["From"] = settings["from"]
+    message["To"] = recipient["address"]
+    message["Subject"] = personalize(job["subject"], recipient)
+    message["List-Unsubscribe"] = "<" + unsubscribe_url + ">"
+    message.set_content(personalize(job["message"], recipient) + "\n\nDejar de recibir correos: " + unsubscribe_url)
+    context = ssl.create_default_context()
+    if security == "ssl":
+        connection = smtplib.SMTP_SSL(settings["host"], port, timeout=15, context=context)
+    else:
+        connection = smtplib.SMTP(settings["host"], port, timeout=15)
+    with connection as client:
+        if security == "starttls":
+            client.starttls(context=context)
+        if settings["user"]:
+            client.login(settings["user"], settings["password"])
+        client.send_message(message)
+
+
+def deliver_whatsapp(job, recipient, settings):
+    template = {"name": job["template"], "language": {"code": job["language"]}}
+    if job["variables"]:
+        template["components"] = [{"type": "body", "parameters": [
+            {"type": "text", "text": personalize(value, recipient)} for value in job["variables"]
+        ]}]
+    payload = {"messaging_product": "whatsapp", "to": recipient["address"], "type": "template", "template": template}
+    version = os.environ.get("VM_META_GRAPH_VERSION", "v23.0")
+    if not re.fullmatch(r"v\d+\.\d+", version):
+        raise ValueError("Versión de Meta inválida.")
+    endpoint = f"https://graph.facebook.com/{version}/{urllib.parse.quote(settings['phoneNumberId'], safe='')}/messages"
+    request = urllib.request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST",
+                                     headers={"Authorization": "Bearer " + settings["token"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = json.load(response)
+    if not data.get("messages"):
+        raise ValueError("Meta no confirmó la recepción del mensaje.")

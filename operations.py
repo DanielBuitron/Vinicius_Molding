@@ -1,0 +1,375 @@
+"""Users and field operations for the Vinicius web panel."""
+
+import math
+import re
+import secrets
+from datetime import date, datetime, timedelta, timezone
+
+
+ROLES = ("admin", "asesor")
+ZONES = ("Sur", "Norte", "Centro", "Oriente", "Occidente")
+DOCUMENTS = ("CC", "CE", "PPT", "PASAPORTE")
+
+
+class OperationError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def seconds_between(start, end):
+    return max(0, int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()))
+
+
+def text(body, key, limit, *, required=False):
+    value = body.get(key, "")
+    if not isinstance(value, str) or len(value.strip()) > limit or (required and not value.strip()):
+        raise OperationError(400, f"Revisa el campo {key}.")
+    return value.strip()
+
+
+def integer(body, key, low, high):
+    value = body.get(key)
+    if type(value) is not int or not low <= value <= high:
+        raise OperationError(400, f"{key} debe estar entre {low} y {high}.")
+    return value
+
+
+def public_user(user):
+    return {"id": user["id"], "name": user["name"], "username": user["username"],
+            "role": user["role"], "active": user.get("active", True)}
+
+
+def find(rows, record_id, message):
+    row = next((item for item in rows if item["id"] == record_id), None)
+    if row is None:
+        raise OperationError(404, message)
+    return row
+
+
+def revoke_sessions(store, user_id, keep=None):
+    store["sessions"] = {token: entry for token, entry in store["sessions"].items()
+                         if token == keep or entry["userId"] != user_id}
+
+
+def audit(store, actor, action, record_id):
+    rows = store.setdefault("operationsAudit", [])
+    rows.append({"userId": actor["id"], "action": action, "recordId": record_id, "at": stamp()})
+    del rows[:-10000]
+
+
+def update_user(store, actor, user_id, body, hash_pw):
+    users = store["users"]
+    user = find(users, user_id, "Usuario no encontrado.") if user_id else None
+    current = user or {}
+    name = text(body, "name", 80, required=True) if "name" in body or not user else current["name"]
+    username = text(body, "username", 40, required=True).lower() if not user else current["username"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,39}", username, re.IGNORECASE | re.ASCII):
+        raise OperationError(400, "Usa de 3 a 40 letras, números, puntos o guiones para el usuario.")
+    if not user and any(other["username"].casefold() == username for other in users):
+        raise OperationError(409, "Ese usuario ya existe.")
+    role = body.get("role", current.get("role"))
+    active = body.get("active", current.get("active", True))
+    if role not in ROLES or type(active) is not bool:
+        raise OperationError(400, "Indica un rol y un estado válidos.")
+    if user == actor and (role != user["role"] or not active):
+        raise OperationError(409, "Otro administrador debe cambiar tu rol o acceso.")
+    password = body.get("password", "")
+    if not isinstance(password, str) or ((password or not user) and not 10 <= len(password) <= 128):
+        raise OperationError(400, "La clave debe tener entre 10 y 128 caracteres.")
+    if user and (role != user["role"] or active != user.get("active", True) or password):
+        revoke_sessions(store, user_id)
+    saved = user if user is not None else {"id": secrets.token_hex(12), "username": username}
+    saved.update({"name": name, "role": role, "active": active})
+    if password:
+        salt = secrets.token_hex(16)
+        saved.update({"salt": salt, "passwordHash": hash_pw(password, salt)})
+    if user is None:
+        users.append(saved)
+    audit(store, actor, "usuario.actualizar" if user else "usuario.crear", saved["id"])
+    return public_user(saved)
+
+
+def can_review(actor):
+    return actor["role"] == "admin"
+
+
+def owned(rows, actor):
+    return [row for row in rows if can_review(actor) or row["advisorId"] == actor["id"]]
+
+
+def proposal(body):
+    kind = body.get("kind")
+    zone = body.get("zone") if kind == "ciudad" else ""
+    if kind not in ("ciudad", "pueblo") or (kind == "ciudad" and zone not in ZONES):
+        raise OperationError(400, "Selecciona Ciudad o Pueblo y, para una ciudad, su zona.")
+    return {"kind": kind, "locality": text(body, "locality", 100, required=True), "zone": zone,
+            "estimateMinutes": integer(body, "estimateMinutes", 1, 1440)}
+
+
+def route_summary(route):
+    return {**{key: val for key, val in route.items() if key not in ("stops", "points", "history")},
+            "deliveredCount": sum(bool(stop.get("deliveredAt")) for stop in route["stops"]),
+            "actualSeconds": seconds_between(route["startedAt"], route["finishedAt"]) if route.get("finishedAt") else None}
+
+
+def route_detail(route):
+    points = route["points"]
+    metres = sum(point_distance(start, end) for start, end in zip(points, points[1:]))
+    return {**route_summary(route), "stops": route["stops"], "points": points, "history": route["history"],
+            "distanceMeters": round(metres)}
+
+
+def point_distance(start, end):
+    lat1, lat2 = math.radians(start["lat"]), math.radians(end["lat"])
+    dlat = lat2 - lat1
+    dlng = math.radians(end["lng"] - start["lng"])
+    haversine = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
+    return 12_742_000 * math.asin(math.sqrt(min(1, haversine)))
+
+
+def record_action(store, actor, route, action, at, note=""):
+    route["history"].append({"action": action, "at": at, "by": actor["name"], "note": note})
+    route["updatedAt"] = at
+    audit(store, actor, "ruta." + action, route["id"])
+
+
+def create_route(store, actor, body):
+    site = None
+    if body.get("siteId"):
+        sites = [site for row in owned(store.get("fieldCustomers", []), actor) for site in row["sites"]]
+        site = find(sites, body["siteId"], "Sede no encontrada.")
+        body = {**body, "kind": site.get("kind", "ciudad"), "locality": site["city"]}
+    route = {**proposal(body), "id": secrets.token_hex(12), "advisorId": actor["id"], "advisorName": actor["name"],
+             "status": "propuesta", "createdAt": stamp(), "stops": [], "points": [], "history": []}
+    record_action(store, actor, route, "proponer", route["createdAt"])
+    if site:
+        route["stops"].append({key: site[key] for key in ("id", "name", "address")})
+        record_action(store, actor, route, "agregar-parada", route["createdAt"], site["name"])
+    store.setdefault("fieldRoutes", []).insert(0, route)
+    return route_detail(route)
+
+
+def change_route(store, actor, route, body):
+    action = body.get("action")
+    state = route["status"]
+    at = stamp()
+    note = ""
+    if action in ("aprobar", "observar"):
+        if not can_review(actor):
+            raise OperationError(403, "Solo un administrador puede revisar rutas.")
+        if state != "propuesta":
+            raise OperationError(409, "Esta ruta ya fue revisada.")
+        note = text(body, "note", 500, required=action == "observar")
+        route["status"] = "aprobada" if action == "aprobar" else "observada"
+    else:
+        if actor["role"] != "asesor" or actor["id"] != route["advisorId"]:
+            raise OperationError(403, "Esta acción corresponde al asesor de la ruta.")
+        if action == "reenviar" and state == "observada":
+            route.update(proposal(body), status="propuesta")
+        elif action == "agregar-parada" and state in ("propuesta", "observada", "aprobada", "en_curso"):
+            sites = [site for client in owned(store.get("fieldCustomers", []), actor) for site in client["sites"]]
+            site = find(sites, body.get("siteId"), "Sede no encontrada.")
+            if any(stop["id"] == site["id"] for stop in route["stops"]):
+                raise OperationError(409, "Esa sede ya está en la ruta.")
+            route["stops"].append({"id": site["id"], "name": site["name"], "address": site["address"]})
+            note = site["name"]
+        elif action == "iniciar" and state == "aprobada":
+            route.update(status="en_curso", startedAt=at)
+        elif action == "finalizar" and state == "en_curso":
+            if any(stop.get("arrivedAt") and not stop.get("departedAt") for stop in route["stops"]):
+                raise OperationError(409, "Registra la salida de la visita abierta antes de finalizar.")
+            route.update(status="finalizada", finishedAt=at)
+        elif action in ("llegada", "entrega", "salida") and state == "en_curso":
+            stop = find(route["stops"], body.get("siteId"), "Parada no encontrada.")
+            if action == "llegada":
+                if stop.get("arrivedAt"):
+                    raise OperationError(409, "La llegada de esta sede ya quedó registrada.")
+                if any(row.get("arrivedAt") and not row.get("departedAt") for row in route["stops"]):
+                    raise OperationError(409, "Registra la salida de la visita abierta antes de iniciar otra.")
+                stop["arrivedAt"] = at
+            elif not stop.get("arrivedAt") or stop.get("departedAt") or (action == "entrega" and stop.get("deliveredAt")):
+                raise OperationError(409, "La acción no corresponde al estado de esta visita.")
+            elif action == "entrega":
+                stop["deliveredAt"] = at
+            elif action == "salida":
+                stop["departedAt"] = at
+                stop["durationSeconds"] = seconds_between(stop["arrivedAt"], at)
+            note = stop["name"]
+        else:
+            raise OperationError(409, "La acción no corresponde al estado de la ruta.")
+    record_action(store, actor, route, action, at, note)
+    return route_detail(route)
+
+
+def add_points(route, actor, body):
+    if actor["role"] != "asesor" or actor["id"] != route["advisorId"]:
+        raise OperationError(403, "Solo el asesor de la ruta puede registrar su ubicación.")
+    items = body.get("points")
+    if not isinstance(items, list) or not 1 <= len(items) <= 60:
+        raise OperationError(400, "Envía entre 1 y 60 puntos de ubicación.")
+    seen = {point["id"] for point in route["points"]}
+    added = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise OperationError(400, "Punto de ubicación inválido.")
+        key = item.get("id")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,55}", key):
+            raise OperationError(400, "Identificador del punto inválido.")
+        if key in seen:
+            continue
+        if route["status"] != "en_curso":
+            raise OperationError(409, "La ruta debe estar en curso para registrar nuevas posiciones.")
+        point = {"id": key}
+        for coord, limit in (("lat", 90), ("lng", 180)):
+            value = item.get(coord)
+            if type(value) not in (float, int) or not -limit <= value <= limit or not math.isfinite(value):
+                raise OperationError(400, "Coordenadas GPS inválidas.")
+            point[coord] = round(value, 6)
+        try:
+            at = datetime.fromisoformat(str(item.get("at", "")).replace("Z", "+00:00"))
+        except ValueError:
+            raise OperationError(400, "Hora GPS inválida.") from None
+        if not at.tzinfo or not datetime.fromisoformat(route["startedAt"]) <= at <= datetime.now(timezone.utc) + timedelta(minutes=2):
+            raise OperationError(400, "La hora GPS debe corresponder a la ruta activa.")
+        point["at"] = at.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+        if "accuracy" in item:
+            accuracy = item["accuracy"]
+            if type(accuracy) not in (float, int) or not 0 <= accuracy <= 100:
+                raise OperationError(400, "La precisión GPS debe estar entre 0 y 100 metros.")
+            point["accuracy"] = round(accuracy, 1)
+        added.append(point)
+        seen.add(key)
+    if len(route["points"]) + len(added) > 6000:
+        raise OperationError(409, "La ruta alcanzó el límite de puntos GPS.")
+    route["points"].extend(added)
+    route["points"].sort(key=lambda point: point["at"])
+    return {"count": len(route["points"]), "last": route["points"][-1] if route["points"] else None}
+
+
+def phone_key(value):
+    digits = re.sub(r"[^0-9]", "", value)
+    return digits[2:] if len(digits) == 12 and digits.startswith("57") else digits
+
+
+def customer_site(body):
+    kind = body.get("localityKind") or "ciudad"
+    if kind not in ("ciudad", "pueblo"):
+        raise OperationError(400, "Selecciona Ciudad o Pueblo.")
+    return {"id": secrets.token_hex(12), "name": text(body, "business", 100, required=True),
+            "address": text(body, "address", 170, required=True), "city": text(body, "city", 100, required=True),
+            "kind": kind, "contact": text(body, "contact", 90)}
+
+
+def create_customer(store, actor, body):
+    doc_type = body.get("documentType")
+    document = text(body, "document", 36, required=True)
+    phone = phone_key(text(body, "phone", 30, required=True))
+    email = text(body, "email", 130)
+    if doc_type not in DOCUMENTS or not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,35}", document.upper()):
+        raise OperationError(400, "Revisa el tipo y el número de documento.")
+    if not 7 <= len(phone) <= 15 or (email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)):
+        raise OperationError(400, "Revisa el teléfono o el correo.")
+    rows = store.setdefault("fieldCustomers", [])
+    if any((row["documentType"] == doc_type and row["document"].upper() == document.upper()) or row["phone"] == phone for row in rows):
+        raise OperationError(409, "Ya existe una ficha con ese documento o teléfono.")
+    owner = actor
+    if can_review(actor) and body.get("advisorId"):
+        owner = find([user for user in store["users"] if user["role"] == "asesor" and user.get("active", True)],
+                     body["advisorId"], "Asesor activo no encontrado.")
+    customer = {"id": secrets.token_hex(12), "name": text(body, "name", 100, required=True), "documentType": doc_type,
+                "document": document, "phone": phone, "email": email, "advisorId": owner["id"],
+                "advisorName": owner["name"], "createdAt": stamp(), "sites": [customer_site(body)]}
+    set_contact_permissions(customer, body)
+    rows.insert(0, customer)
+    audit(store, actor, "cliente.crear", customer["id"])
+    return customer
+
+
+def set_contact_permissions(customer, body):
+    for key in ("allowWhatsAppCampaigns", "allowEmailCampaigns"):
+        if key not in body:
+            continue
+        if type(body[key]) is not bool:
+            raise OperationError(400, "Revisa los permisos de contacto.")
+        if key == "allowEmailCampaigns" and body[key] and not customer.get("email"):
+            raise OperationError(400, "El correo del cliente es necesario para autorizar este canal.")
+        customer[key] = body[key]
+
+
+def iso_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise OperationError(400, "Indica una fecha válida.")
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise OperationError(400, "Indica una fecha válida.") from None
+
+
+def order_summary(order):
+    paid = sum(payment["amount"] for payment in order["payments"])
+    remaining_payment = paid
+    dues = []
+    for index, commitment in enumerate(order["commitments"]):
+        applied = min(commitment["amount"], remaining_payment)
+        dues.append({**commitment, "balance": commitment["amount"] - applied, "index": index})
+        remaining_payment -= applied
+    return {**order, "paid": paid, "balance": order["total"] - paid, "dues": dues}
+
+
+def record_order(store, actor, customer, body):
+    site = find(customer["sites"], body.get("siteId"), "Sede no encontrada.")
+    mode = body.get("mode")
+    if mode not in ("venta", "consignacion"):
+        raise OperationError(400, "Indica venta o consignación.")
+    items = body.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= 30 or not all(isinstance(item, dict) for item in items):
+        raise OperationError(400, "Registra de 1 a 30 productos.")
+    lines = []
+    for item in items:
+        product = find(store["products"], item.get("productId"), "Producto no encontrado.")
+        lines.append({"productId": product["id"], "name": product["name"],
+                      "quantity": integer(item, "quantity", 1, 10000), "unitPrice": integer(item, "unitPrice", 1, 999999999)})
+    delivered_on = iso_date(body.get("deliveredOn"))
+    total = sum(line["quantity"] * line["unitPrice"] for line in lines)
+    commitments = body.get("commitments", [])
+    if not isinstance(commitments, list) or len(commitments) > 12 or not all(isinstance(item, dict) for item in commitments):
+        raise OperationError(400, "Registra hasta 12 compromisos de pago.")
+    dues = sorted(({"dueOn": iso_date(row.get("dueOn")), "amount": integer(row, "amount", 1, total)}
+                   for row in commitments), key=lambda row: row["dueOn"])
+    if sum(row["amount"] for row in dues) > total or any(row["dueOn"] < delivered_on for row in dues):
+        raise OperationError(400, "Revisa las fechas y los importes de los compromisos de pago.")
+    review = iso_date(body.get("reviewOn")) if mode == "consignacion" and body.get("reviewOn") else ""
+    if review and review < delivered_on:
+        raise OperationError(400, "La visita de revisión debe quedar después de la entrega o ese mismo día.")
+    order = {"id": secrets.token_hex(12), "customerId": customer["id"], "siteId": site["id"], "siteName": site["name"],
+             "mode": mode, "items": lines, "total": total, "commitments": dues, "payments": [],
+             "deliveredOn": delivered_on, "reviewOn": review, "createdAt": stamp()}
+    store.setdefault("fieldOrders", []).insert(0, order)
+    audit(store, actor, "pedido.registrar", order["id"])
+    return order_summary(order)
+
+
+def apply_field_payment(store, actor, order, body):
+    request_id = text(body, "requestId", 55)
+    prior = next((payment for payment in order["payments"] if request_id and payment.get("requestId") == request_id), None)
+    if prior:
+        if any(prior[key] != body.get(key) for key in ("amount", "paidOn", "method")):
+            raise OperationError(409, "Ese identificador ya se usó para otro abono.")
+        return order_summary(order)
+    balance = order_summary(order)["balance"]
+    if balance <= 0:
+        raise OperationError(409, "El pedido ya quedó pagado.")
+    amount = integer(body, "amount", 1, balance)
+    paid_on = iso_date(body.get("paidOn"))
+    method = text(body, "method", 45, required=True)
+    if paid_on < order["deliveredOn"]:
+        raise OperationError(400, "El pago debe corresponder a la fecha de entrega o a una posterior.")
+    order["payments"].append({"id": secrets.token_hex(12), "amount": amount, "paidOn": paid_on, "method": method,
+                              "by": actor["name"], "at": stamp(), "requestId": request_id})
+    audit(store, actor, "pedido.abonar", order["id"])
+    return order_summary(order)

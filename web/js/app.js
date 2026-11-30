@@ -1,5 +1,33 @@
 let renderSeq = 0;
 let bootCatalog, bootConfig, bootSession, bootComments;
+const panelAssets = new Map();
+const fieldPanelHome = () => VM.user?.role === "admin" ? "#/panel/resumen" : "#/panel/rutas";
+
+function loadPanelAssets() {
+  const files = [
+    "css/panel.css?v=7", "js/route-map.js?v=2", "js/campaigns.js?v=1",
+    "js/operations.js?v=7", "js/admin.js?v=281",
+  ];
+  return Promise.all(files.map((file) => {
+    if (!panelAssets.has(file)) {
+      const loaded = new Promise((resolve, reject) => {
+        const style = file.startsWith("css/");
+        const element = document.createElement(style ? "link" : "script");
+        element.onload = resolve;
+        element.onerror = () => {
+          panelAssets.delete(file);
+          element.remove();
+          reject(new Error("No se pudo cargar el panel."));
+        };
+        if (style) { element.rel = "stylesheet"; element.href = file; }
+        else { element.async = false; element.src = file; }
+        document.head.append(element);
+      });
+      panelAssets.set(file, loaded);
+    }
+    return panelAssets.get(file);
+  }));
+}
 let advisorDone = false;
 let checkoutOrder = null;
 let storeVolumeModule;
@@ -180,31 +208,28 @@ async function pollNotificationsOnce() {
   if (!VM.user || !VM.token) return;
   try {
     const data = await api("/api/admin/notifications");
-    const prevUnread = Number(VM.notifUnread || 0);
     VM.notifData = data;
     VM.notifUnread = Number(data.unread || 0);
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
-    const badge = document.querySelector(".side a[href='#/panel/notificaciones'] .side-badge");
-    if (badge) badge.textContent = String(VM.notifUnread || "");
-    else if (VM.notifUnread && document.querySelector(".side a[href='#/panel/notificaciones']")) {
-      const link = document.querySelector(".side a[href='#/panel/notificaciones']");
-      if (link && !link.querySelector(".side-badge")) {
-        const span = document.createElement("span");
-        span.className = "side-badge";
-        span.textContent = String(VM.notifUnread);
-        link.appendChild(span);
+    for (const link of document.querySelectorAll(".side a[href='#/panel/notificaciones']")) {
+      let badge = link.querySelector(".side-badge");
+      if (!VM.notifUnread) badge?.remove();
+      else {
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "side-badge";
+          link.appendChild(badge);
+        }
+        badge.textContent = String(VM.notifUnread);
       }
-    }
-    if ((VM.parts && VM.parts[0] === "panel" && VM.parts[1] === "notificaciones") && VM.notifUnread !== prevUnread) {
-      /* la vista se refresca solo si el usuario está ahí y cambió */
     }
   } catch (err) { /* panel offline */ }
 }
 
 function startNotificationsPoll() {
   stopNotificationsPoll();
-  if (!VM.user || !VM.token) return;
+  if (!fieldIsAdmin() || !VM.token) return;
   pollNotificationsOnce();
   VM.notifPollTimer = setInterval(pollNotificationsOnce, 4000);
 }
@@ -390,6 +415,7 @@ async function render() {
   const seq = ++renderSeq;
   const route = parseRoute();
   const page = route.parts[0];
+  if (typeof leaveFieldRoute === "function") leaveFieldRoute(route.parts);
   const required = {
     catalogo: bootCatalog,
     linea: bootCatalog,
@@ -407,10 +433,19 @@ async function render() {
   VM.parts = route.parts;
   VM.qs = route.qs;
   titles();
+  if ((page === "panel" && VM.user) || page === "vincular") {
+    try {
+      await loadPanelAssets();
+    } catch (err) {
+      if (seq === renderSeq) paint('<section class="page"><p role="alert">No se pudo cargar el panel. Recarga la página para volver a intentar.</p></section>', "site");
+      return;
+    }
+    if (seq !== renderSeq) return;
+  }
 
   if (page === "login") {
     if (VM.user) {
-      location.hash = "#/panel/resumen";
+      location.hash = fieldPanelHome();
       return;
     }
     paint(viewLogin(), "site");
@@ -462,13 +497,21 @@ async function render() {
       location.hash = "#/login";
       return;
     }
-    paint(`<div class="boot"><img src="assets/isotipo-red.png" alt=""><p>Cargando panel</p></div>`, "site");
+    if (!VM.parts[1]) {
+      location.hash = fieldPanelHome();
+      return;
+    }
+    stopNotificationsPoll();
+    paint(adminShell("Cargando panel", `<p class="panel-card" role="status">Cargando la sección…</p>`), "admin-body");
     try {
       const html = await adminView();
       if (seq !== renderSeq) return;
       paint(html, "admin-body");
-      startNotificationsPoll();
+      mountFieldTrack();
+      if (!FIELD_TABS.includes(VM.parts[1])) startNotificationsPoll();
     } catch (err) {
+      if (seq !== renderSeq) return;
+      leaveFieldRoute([]);
       if (err.status === 401) {
         VM.user = null;
         VM.token = "";
@@ -477,7 +520,7 @@ async function render() {
         location.hash = "#/login";
         return;
       }
-      paint(`<section class="page"><p>${esc(err.message)}</p></section>`, "site");
+      paint(adminShell("No se pudo abrir la sección", `<p class="panel-card">${esc(err.message)} <a href="${fieldPanelHome()}">Volver al panel</a></p>`), "admin-body");
     }
     return;
   }
@@ -537,6 +580,8 @@ async function render() {
 
 async function adminView() {
   const tab = VM.parts[1] || "resumen";
+  if (FIELD_TABS.includes(tab) && (!["usuarios", "campanas"].includes(tab) || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
+  if (!fieldIsAdmin()) return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
   if (tab === "notificaciones") {
     try {
       VM.notifData = await api("/api/admin/notifications");
@@ -697,7 +742,7 @@ function mergeCatalog(list) {
   return (list || []).map((item) => {
     const extra = saved[item.id];
     if (!extra) return item;
-    const next = Object.assign({}, item, extra, { id: item.id });
+    const next = Object.assign({}, item, extra, { id: item.id, image: item.image, photos: item.photos });
     if (typeof next.ingredients === "string") {
       next.ingredients = next.ingredients.split(/[·,]/).map((part) => part.trim()).filter(Boolean);
     }
@@ -705,32 +750,73 @@ function mergeCatalog(list) {
   });
 }
 
-function prepareSheetPhoto(file) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const width = 1500;
-      const height = 1920;
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      const scale = Math.max(width / img.width, height / img.height);
-      const w = img.width * scale;
-      const h = img.height * scale;
-      ctx.filter = "contrast(1.08) brightness(1.08) saturate(1.08)";
-      ctx.drawImage(img, (width - w) / 2, (height - h) / 2, w, h);
-      resolve(canvas.toDataURL("image/jpeg", 0.9));
-    };
-    img.onerror = () => reject(new Error("No se pudo leer la foto."));
-    img.src = URL.createObjectURL(file);
-  });
+const inventoryPhotoDrafts = new WeakMap();
+
+async function prepareProductPhoto(file) {
+  if (file.size > 20 * 1024 * 1024) throw new Error("Una de las fotos supera 20 MB.");
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  try {
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    for (const side of [1440, 1080, 820, 600]) {
+      const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const src = canvas.toDataURL("image/webp", 0.84);
+      if (src.length <= 112000) return { src };
+    }
+    throw new Error("No se pudo reducir una de las fotos. Prueba con una de menor tamaño.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function getInventoryPhotos(form) {
+  return inventoryPhotoDrafts.get(form) || JSON.parse(form.querySelector("[data-inv-photos]").dataset.invPhotos);
+}
+
+function updateInventoryPhotos(form, photos) {
+  inventoryPhotoDrafts.set(form, photos);
+  const cover = form.querySelector("[data-inv-cover]");
+  cover.src = photos[0].small || photos[0].src;
+  cover.hidden = false;
+  form.querySelector("[data-inv-photo-count]").textContent =
+    photos.length + " / " + MAX_PRODUCT_PHOTOS + " fotos · JPG, PNG o WebP";
+  form.querySelector("[data-inv-photo-list]").innerHTML = inventoryPhotoTiles(photos);
+}
+
+async function addInventoryPhotos(input) {
+  const form = input.form;
+  const files = Array.from(input.files);
+  input.value = "";
+  if (!files.length) return;
+  const photos = getInventoryPhotos(form);
+  if (files.length + photos.length > MAX_PRODUCT_PHOTOS) {
+    toast("Puedes guardar hasta " + MAX_PRODUCT_PHOTOS + " fotos por producto.");
+    return;
+  }
+  const submit = form.querySelector('button[type="submit"]');
+  input.disabled = submit.disabled = true;
+  try {
+    const additions = [];
+    for (const file of files) additions.push(await prepareProductPhoto(file));
+    updateInventoryPhotos(form, [...photos, ...additions]);
+  } catch (err) {
+    toast(err.message || "No se pudo leer una de las fotos.");
+  } finally {
+    input.disabled = submit.disabled = false;
+  }
 }
 
 async function saveProduct(form, data) {
   const id = form.dataset.id;
   const creating = form.dataset.form === "product-create";
-  const file = form.querySelector('input[name="photo"]');
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
   const patch = {
     name: data.name,
     price: Number(data.price || 0),
@@ -745,35 +831,29 @@ async function saveProduct(form, data) {
     description: data.description,
     ingredients: String(data.ingredients || "").split(/[·,]/).map((part) => part.trim()).filter(Boolean),
   };
-  if (file && file.files && file.files[0]) patch.image = await prepareSheetPhoto(file.files[0]);
+  const photos = inventoryPhotoDrafts.get(form);
+  if (photos) patch.photos = photos.map((photo) => photo.src.split("?")[0]);
+  submit.disabled = true;
   try {
-    if (creating) {
-      const result = await api("/api/admin/products", { method: "POST", body: patch });
-      if (result.product) {
-        VM.products = mergeCatalog([...(VM.products || []).filter((item) => item.id !== result.product.id), result.product]);
-      }
-      toast("Producto creado");
-    } else {
-      const all = catalogOverrides();
-      all[id] = Object.assign({}, all[id] || {}, patch);
-      try {
-        localStorage.setItem("vm_catalog", JSON.stringify(all));
-      } catch (err) {
-        toast("La foto pesa demasiado para guardarla en este navegador.");
-        return;
-      }
-      VM.products = mergeCatalog(VM.products);
-      await api("/api/admin/products/" + id, { method: "PUT", body: patch });
-      toast("Producto guardado");
+    const endpoint = "/api/admin/products" + (creating ? "" : "/" + encodeURIComponent(id));
+    const { product } = await api(endpoint, { method: creating ? "POST" : "PUT", body: patch });
+    const saved = catalogOverrides();
+    if (saved[product.id]) {
+      delete saved[product.id];
+      try { localStorage.setItem("vm_catalog", JSON.stringify(saved)); } catch (err) { /* guardado en el servidor */ }
     }
+    const existing = VM.products.findIndex((item) => item.id === product.id);
+    const next = [...VM.products];
+    if (existing < 0) next.push(product);
+    else next[existing] = product;
+    VM.products = next.filter((item) => item.active !== false);
+    toast(creating ? "Producto creado" : "Producto guardado");
   } catch (err) {
     toast(err.message || "No se pudo guardar el producto");
     return;
+  } finally {
+    submit.disabled = false;
   }
-  try {
-    const fresh = await api("/api/products");
-    VM.products = mergeCatalog(fresh.products);
-  } catch (err) { /* usamos lo local */ }
   VM.invId = "";
   VM.invCreating = false;
   VM.invDraft = null;
@@ -1062,6 +1142,18 @@ function bind() {
       }
       return;
     }
+    if (act === "inv-photo-cover" || act === "inv-photo-remove") {
+      const form = node.closest("form");
+      if (!form || form.elements.photos.disabled || form.querySelector('button[type="submit"]').disabled) return;
+      const photos = [...getInventoryPhotos(form)];
+      const index = Number(node.dataset.index);
+      if (photos.length < 2 || !photos[index]) return;
+      const [photo] = photos.splice(index, 1);
+      if (act === "inv-photo-cover") photos.unshift(photo);
+      updateInventoryPhotos(form, photos);
+      form.elements.photos.focus();
+      return;
+    }
     if (act === "inv-open") {
       VM.invId = node.dataset.id;
       VM.invCreating = false;
@@ -1226,6 +1318,8 @@ function bind() {
       return;
     }
     if (act === "logout") {
+      leaveFieldRoute([]);
+      stopNotificationsPoll();
       try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (err) { /* sale igual */ }
       VM.token = "";
       VM.user = null;
@@ -1301,10 +1395,9 @@ function bind() {
       render();
       return;
     }
-    const photo = event.target;
-    if (photo && photo.name === "photo" && photo.files && photo.files[0]) {
-      const preview = photo.closest(".inv-card") && photo.closest(".inv-card").querySelector("img");
-      if (preview) preview.src = URL.createObjectURL(photo.files[0]);
+    if (event.target.matches('.inv-card input[name="photos"]')) {
+      await addInventoryPhotos(event.target);
+      return;
     }
     const node = event.target.closest("[data-act='lead-status']");
     if (!node) return;
@@ -1323,6 +1416,26 @@ function bind() {
     const data = formData(form);
     const kind = form.dataset.form;
     try {
+      if (kind.startsWith("field-")) {
+        if (form.dataset.pending) return;
+        form.dataset.pending = "true";
+        form.querySelector(".panel-form-error")?.remove();
+        const buttons = [...form.querySelectorAll("button[type=submit]:enabled")];
+        buttons.forEach((button) => { button.disabled = true; });
+        try { await submitFieldForm(form, data, event.submitter); }
+        catch (err) {
+          const error = document.createElement("p");
+          error.className = "panel-form-error";
+          error.setAttribute("role", "alert");
+          error.textContent = err.message;
+          form.append(error);
+        }
+        finally {
+          delete form.dataset.pending;
+          buttons.forEach((button) => { button.disabled = false; });
+        }
+        return;
+      }
       if (kind === "product" || kind === "product-create") {
         await saveProduct(form, data);
         return;
@@ -1344,7 +1457,7 @@ function bind() {
           VM.user = result.user;
           localStorage.removeItem("vm_token");
           localStorage.removeItem("vm_user");
-          location.hash = "#/panel/resumen";
+          location.hash = fieldPanelHome();
         } catch (err) {
           message.textContent = err.message;
           message.hidden = false;

@@ -86,6 +86,28 @@ function studioPhotoChoices(id) {
   return photos.concat(STUDIO_GALLERY_VIEWS[id].map(([file, label]) => slide(`assets/estudio/detalles/${file}.webp`, label, "?v=2")));
 }
 
+function productPhotos(product) {
+  const studio = studioPhotoChoices(product.id);
+  const saved = Array.isArray(product.photos) ? product.photos : [];
+  if (saved.length) {
+    return saved.map((src, index) => {
+      const builtIn = studio.find((photo) => photo.src.split("?")[0] === src);
+      if (builtIn) return builtIn;
+      const small = src.startsWith("assets/product-uploads/") ? src.replace(/\.webp$/, "-480.webp") : src;
+      return { src, small, cutout: false, label: t(index ? "gallery.detail" : "gallery.front") };
+    });
+  }
+  if (studio.length) return studio;
+  if (product.image && !product.image.startsWith("data:")) {
+    return [{ src: product.image, small: product.image, cutout: false, label: t("gallery.front") }];
+  }
+  return [];
+}
+
+function productCover(product) {
+  return productPhotos(product)[0]?.small || "assets/estudio/detalles/cera-moldeadora-envase-480.webp";
+}
+
 function selectStudioPhoto(gallery, index) {
   studioCatalogPlayback.get(gallery)?.reset();
   const photos = JSON.parse(gallery.dataset.photos);

@@ -1,0 +1,198 @@
+import json
+import base64
+import io
+import os
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+
+
+class QuietHandler(server.Handler):
+    def log_message(self, *args):
+        pass
+
+
+class FieldOperationsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        for mock in (patch.object(server, "DATA", Path(directory.name) / "store.json"),
+                     patch.object(server, "read_config", return_value={}), patch.object(server, "_LOGIN_FAILS", {}),
+                     patch.dict(os.environ, {"VM_ADMIN_PASSWORD": "prueba-admin-local"})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.addCleanup(self.http.server_close)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.addCleanup(self.http.shutdown)
+        self.admin, self.admin_user = self.login("admin", "prueba-admin-local")
+        self.advisor, self.advisor_user = self.create_user("asesor1", "asesor")
+        self.other, _ = self.create_user("asesor2", "asesor")
+
+    def request(self, method, path, cookie=None, data=None, expected=200, origin=None):
+        headers = {"Cookie": cookie} if cookie else {}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if origin:
+            headers["Origin"] = origin
+        con = HTTPConnection(*self.http.server_address, timeout=5)
+        try:
+            con.request(method, path, body=json.dumps(data) if data is not None else None, headers=headers)
+            response = con.getresponse()
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, expected, payload)
+            return payload, response.getheader("Set-Cookie")
+        finally:
+            con.close()
+
+    def login(self, username, password):
+        payload, cookie = self.request("POST", "/api/auth/login", data={"username": username, "password": password})
+        self.assertIn("HttpOnly", cookie)
+        self.assertNotIn("passwordHash", payload["user"])
+        return cookie.split(";", 1)[0], payload["user"]
+
+    def create_user(self, name, role):
+        self.request("POST", "/api/operations/users", self.admin,
+                     {"name": name, "username": name, "role": role, "password": "prueba-operaciones"}, 201)
+        return self.login(name.upper(), "prueba-operaciones")
+
+    def create_customer(self):
+        customer = {"name": "Cliente Prueba", "documentType": "PASAPORTE", "document": "A00120", "phone": "+57 3001002000",
+                    "business": "Barbería Central", "address": "Calle 1", "city": "Cali"}
+        payload, _ = self.request("POST", "/api/operations/customers", self.advisor, customer, 201)
+        self.request("POST", "/api/operations/customers", self.advisor, customer, 409)
+        return payload["customer"]
+
+    def test_permissions_and_revocation_apply_to_existing_api(self):
+        self.request("GET", "/api/operations/routes", expected=401)
+        self.request("GET", "/api/admin/settings", self.advisor, expected=403)
+        self.request("GET", "/api/orders", self.other, expected=403)
+        self.request("GET", "/api/operations/users", self.other, expected=403)
+        self.request("PATCH", "/api/operations/users/" + self.admin_user["id"], self.admin, {"active": False}, 409)
+        path = "/api/operations/users/" + self.advisor_user["id"]
+        self.request("PATCH", path, self.admin, {"role": "responsable"}, origin="https://otro.example", expected=403)
+        self.request("PATCH", path, self.admin, {"role": "responsable"}, 400)
+        self.request("PATCH", path, self.admin, {"role": "admin"})
+        self.request("GET", "/api/operations/routes", self.advisor, expected=401)
+        current, user = self.login("asesor1", "prueba-operaciones")
+        self.assertEqual(user["role"], "admin")
+        self.request("PATCH", path, self.admin, {"active": False})
+        self.request("GET", "/api/operations/routes", current, expected=401)
+        self.request("POST", "/api/auth/login", data={"username": "asesor1", "password": "prueba-operaciones"}, expected=401)
+
+    def test_google_maps_configuration_requires_a_panel_session(self):
+        endpoint = "/api/operations/map-config"
+        with patch.dict(os.environ, {"VM_GOOGLE_MAPS_BROWSER_KEY": "simulated-browser-key"}):
+            self.request("GET", endpoint, expected=401)
+            payload, _ = self.request("GET", endpoint, self.advisor)
+            self.assertEqual(payload, {"googleMapsBrowserKey": "simulated-browser-key"})
+
+    def test_city_route_review_stops_and_position_retry(self):
+        path = "/api/operations/routes"
+        proposal = {"kind": "ciudad", "locality": "Cali", "estimateMinutes": 150}
+        self.request("POST", path, self.advisor, proposal, 400)
+        proposal["zone"] = "Norte"
+        self.request("POST", path, self.admin, proposal, 403)
+        data, _ = self.request("POST", path, self.advisor, proposal, 201)
+        endpoint = path + "/" + data["route"]["id"]
+        self.request("GET", endpoint, self.other, expected=404)
+        self.request("PATCH", endpoint, self.advisor, {"action": "aprobar"}, 403)
+        self.request("PATCH", endpoint, self.admin, {"action": "observar", "note": "Confirma la zona"})
+        self.request("PATCH", endpoint, self.advisor, {**proposal, "action": "reenviar"})
+        self.request("PATCH", endpoint, self.admin, {"action": "aprobar"})
+        site = self.create_customer()["sites"][0]["id"]
+        self.request("PATCH", endpoint, self.advisor, {"action": "agregar-parada", "siteId": site})
+        self.request("PATCH", endpoint, self.advisor, {"action": "agregar-parada", "siteId": site}, 409)
+        self.request("PATCH", endpoint, self.advisor, {"action": "iniciar"})
+        pos = {"id": "punto-01", "lat": 3.44, "lng": -76.53, "at": datetime.now(timezone.utc).isoformat()}
+        self.request("POST", endpoint + "/points", self.admin, {"points": [pos]}, 403)
+        self.request("POST", endpoint + "/points", self.advisor, {"points": [{**pos, "lat": 100}]}, 400)
+        for _ in range(2):
+            gps, _ = self.request("POST", endpoint + "/points", self.advisor, {"points": [pos]})
+            self.assertEqual(gps["count"], 1)
+        for action in ("llegada", "entrega"):
+            self.request("PATCH", endpoint, self.advisor, {"action": action, "siteId": site})
+            self.request("PATCH", endpoint, self.advisor, {"action": action, "siteId": site}, 409)
+        self.request("PATCH", endpoint, self.advisor, {"action": "finalizar"}, 409)
+        self.request("PATCH", endpoint, self.advisor, {"action": "salida", "siteId": site})
+        data, _ = self.request("PATCH", endpoint, self.advisor, {"action": "finalizar"})
+        self.assertEqual(data["route"]["status"], "finalizada")
+        self.assertEqual(data["route"]["deliveredCount"], 1)
+        self.assertGreaterEqual(data["route"]["actualSeconds"], 0)
+        self.request("POST", endpoint + "/points", self.advisor, {"points": [{**pos, "id": "punto-02"}]}, 409)
+        self.request("GET", endpoint, self.admin)
+        village, _ = self.request("POST", path, self.advisor, {"kind": "pueblo", "locality": "Dagua", "estimateMinutes": 50}, 201)
+        self.assertEqual(village["route"]["zone"], "")
+
+    def test_customer_lookup_site_and_payment_balances(self):
+        customer = self.create_customer()
+        path = "/api/operations/customers"
+        for query in ("type=PASAPORTE&q=a00120", "q=3001002000"):
+            data, _ = self.request("GET", path + "?" + query, self.advisor)
+            self.assertEqual([row["document"] for row in data["customers"]], ["A00120"])
+        endpoint = path + "/" + customer["id"]
+        self.request("GET", endpoint, self.other, expected=404)
+        self.request("POST", endpoint + "/sites", self.advisor, {"business": "Sucursal Centro", "address": "Calle 2", "city": "Cali"}, 201)
+        order = {"siteId": customer["sites"][0]["id"], "mode": "venta", "deliveredOn": "2026-11-23",
+                 "items": [{"productId": "cera-brillo", "quantity": 2, "unitPrice": 36000}],
+                 "commitments": [{"dueOn": "2026-11-30", "amount": 72000}]}
+        data, _ = self.request("POST", endpoint + "/orders", self.advisor, order, 201)
+        self.assertEqual(data["order"]["total"], 72000)
+        payment_path = "/api/operations/orders/" + data["order"]["id"] + "/payments"
+        payment = {"amount": 20000, "paidOn": "2026-11-25", "method": "Transferencia", "requestId": "prueba-abono"}
+        self.request("POST", payment_path, self.other, payment, 404)
+        for _ in range(2):
+            data, _ = self.request("POST", payment_path, self.advisor, payment, 201)
+            self.assertEqual(data["order"]["balance"], 52000)
+        dues, _ = self.request("GET", "/api/operations/receivables", self.admin)
+        self.assertEqual(dues["dues"][0]["balance"], 52000)
+        self.request("POST", payment_path, self.admin, {**payment, "amount": 52000, "requestId": "pago-final"}, 201)
+        dues, _ = self.request("GET", "/api/operations/receivables", self.admin)
+        self.assertEqual(dues["dues"], [])
+
+    def test_walking_route_without_stops_records_distance_and_duration(self):
+        data, _ = self.request("POST", "/api/operations/routes", self.advisor,
+                               {"kind": "pueblo", "locality": "Prueba", "estimateMinutes": 20}, 201)
+        path = "/api/operations/routes/" + data["route"]["id"]
+        self.request("PATCH", path, self.admin, {"action": "aprobar"})
+        self.request("PATCH", path, self.advisor, {"action": "iniciar"})
+        positions = [{"id": "gps-" + str(i), "lat": 3.44 + i / 10000, "lng": -76.53,
+                      "accuracy": 12, "at": datetime.now(timezone.utc).isoformat()} for i in range(3)]
+        for _ in range(3):
+            payload, _ = self.request("POST", path + "/points", self.advisor, {"points": positions})
+            self.assertEqual(payload["count"], 3)
+        data, _ = self.request("PATCH", path, self.advisor, {"action": "finalizar"})
+        self.assertGreater(data["route"]["distanceMeters"], 20)
+        self.assertGreaterEqual(data["route"]["actualSeconds"], 0)
+
+    def test_excel_preview_import_export_and_email_search(self):
+        from openpyxl import Workbook, load_workbook
+        book = Workbook()
+        book.active.append(["Nombres", "Tipo de documento", "Documento", "Celular", "Correo electrónico", "Dirección",
+                            "Municipio", "Ciudad o pueblo", "Autoriza correo"])
+        book.active.append(["Prueba Demo", "CC", "00042010", "3000005555", "demo@example.invalid", "Calle Demo", "Dagua", "Pueblo", "Sí"])
+        book.active.append(["Fila incompleta", "CC", "", "", None, None, "Cali", "Ciudad", "No"])
+        stream = io.BytesIO()
+        book.save(stream)
+        file = base64.b64encode(stream.getvalue()).decode()
+        path = "/api/operations/customers"
+        result, _ = self.request("POST", path + "/import", self.advisor, {"file": file, "preview": True})
+        self.assertEqual((result["accepted"], result["errors"][0]["row"]), (1, 3))
+        before, _ = self.request("GET", path, self.advisor)
+        self.assertEqual(before["customers"], [])
+        self.request("POST", path + "/import", self.advisor, {"file": file, "preview": False})
+        result, _ = self.request("GET", path + "?q=DEMO%40example.invalid", self.advisor)
+        customer = result["customers"][0]
+        self.assertEqual(customer["document"], "00042010")
+        self.assertEqual(customer["sites"][0]["kind"], "pueblo")
+        self.assertTrue(customer["allowEmailCampaigns"])
+        result, _ = self.request("GET", path + "/export", self.advisor)
+        book = load_workbook(io.BytesIO(base64.b64decode(result["file"])))
+        self.assertEqual(book.active["C2"].value, "00042010")
+        book.close()
