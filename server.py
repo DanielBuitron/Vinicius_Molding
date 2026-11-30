@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import campaign_media
 import campaigns
 import client_workbook
 import product_photos
@@ -2652,7 +2653,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) > 3 or (record_id == "") or (len(parts) == 3 and not resource):
                     raise operations.OperationError(404, "Ruta no encontrada.")
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
-                if method in ("POST", "PATCH") and not payload.get("preview"):
+                if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
                     save_store(store)
                     if section == "campaigns":
                         _campaign_signal.set()
@@ -2661,6 +2662,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(error.status, {"error": str(error)})
 
     def field_resource(self, store, actor, method, section, record_id, resource, query, body):
+        if section == "campaigns" and record_id == "media" and not resource and method == "POST":
+            return 200, campaign_media.upload_part(DATA.parent / "campaign-media", actor, body)
         if section == "campaigns" and record_id is None:
             ready = campaigns.readiness(wa_cfg())
             jobs = store.setdefault("campaigns", [])
@@ -2756,12 +2759,14 @@ class Handler(BaseHTTPRequestHandler):
         prior = next((job for job in jobs if job["id"] == request_id and job["createdBy"] == actor["id"]), None)
         if prior:
             return 200, {"campaign": campaigns.campaign_summary(prior)}
-        draft = campaigns.campaign_input(body)
+        attachments = campaign_media.resolve_media(DATA.parent / "campaign-media", actor, body.get("mediaIds", []))
+        draft = campaigns.campaign_input(body, attachments)
         audience = campaigns.campaign_audience(store.get("fieldCustomers", []), draft)
         fingerprint = campaigns.fingerprint(draft, audience)
         if body.get("preview") is not False:
             return 200, {"preview": True, "total": len(audience), "fingerprint": fingerprint,
-                         "ready": ready[draft["channel"]]}
+                         "ready": ready[draft["channel"]], "attachments": len(attachments),
+                         "messagesPerRecipient": campaigns.messages_per_recipient(draft)}
         if not ready[draft["channel"]]:
             raise operations.OperationError(409, "El proveedor del canal aún no está configurado.")
         if not audience or fingerprint != body.get("fingerprint"):
@@ -4082,17 +4087,20 @@ def build_metrics(store):
 
 
 def send_next_campaign_recipient():
+    media_folder = DATA.parent / "campaign-media"
     with LOCK:
         store = load_store()
         next_recipient = next(((job, row) for job in store.get("campaigns", []) for row in job["recipients"]
                                if row["state"] == "pendiente"), None)
         if not next_recipient:
+            campaign_media.reap_drafts(media_folder, store.get("campaigns", []))
             return False
         job, row = next_recipient
+        messages_sent = row.get("messagesSent", 0)
         customer = next((item for item in store.get("fieldCustomers", []) if item["id"] == row["customerId"]), None)
         audience = campaigns.campaign_audience([customer], job) if customer else []
         if not audience or audience[0]["address"] != row["address"]:
-            row["state"] = "omitido"
+            row["state"] = "parcial" if messages_sent else "omitido"
             save_store(store)
             return True
         row["state"] = "enviando"
@@ -4102,22 +4110,37 @@ def send_next_campaign_recipient():
             unsubscribe = job["publicUrl"] + "/api/campaign-unsubscribe?token=" + token
         save_store(store)
     result = "enviado"
+    uploaded = None
     try:
         if job["channel"] == "email":
-            campaigns.deliver_email(job, row, unsubscribe)
+            campaigns.deliver_email(job, row, unsubscribe, media_folder)
+        elif job.get("attachments"):
+            item = job["attachments"][messages_sent]
+            settings = wa_cfg()
+            media_id = job.get("mediaOnMeta", {}).get(item["id"])
+            if not media_id:
+                media_id = campaigns.upload_whatsapp_media(settings, media_folder, item)
+                uploaded = item["id"], media_id
+            campaigns.deliver_whatsapp(job, row, settings, (item["mime"].split("/")[0], media_id))
         else:
             campaigns.deliver_whatsapp(job, row, wa_cfg())
     except (urllib.error.HTTPError, campaigns.smtplib.SMTPResponseException, ValueError):
-        result = "fallido"
+        result = "parcial" if messages_sent else "fallido"
     except (urllib.error.URLError, OSError, campaigns.smtplib.SMTPException):
         result = "incierto"
     with LOCK:
         store = load_store()
         saved_job = next(item for item in store["campaigns"] if item["id"] == job["id"])
         saved_row = next(item for item in saved_job["recipients"] if item["customerId"] == row["customerId"])
+        if uploaded:
+            saved_job.setdefault("mediaOnMeta", {})[uploaded[0]] = uploaded[1]
+        if result == "enviado":
+            saved_row["messagesSent"] = messages_sent + 1
+            if saved_row["messagesSent"] < campaigns.messages_per_recipient(job):
+                result = "pendiente"
         saved_row.update(state=result, updatedAt=now_iso())
         save_store(store)
-    time.sleep(1)
+    time.sleep(6 if result == "pendiente" else 1)
     return True
 
 

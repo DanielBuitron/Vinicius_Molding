@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import server
 
@@ -196,3 +197,26 @@ class FieldOperationsTests(unittest.TestCase):
         book = load_workbook(io.BytesIO(base64.b64decode(result["file"])))
         self.assertEqual(book.active["C2"].value, "00042010")
         book.close()
+
+    def test_campaign_media_upload_and_preview_use_admin_session(self):
+        from PIL import Image
+        sample = io.BytesIO()
+        Image.new("RGB", (20, 20), "red").save(sample, "PNG")
+        data = sample.getvalue()
+        endpoint = "/api/operations/campaigns"
+        key = str(uuid4())
+        packet = {"uploadId": key, "name": "cera.png", "offset": 0, "total": len(data),
+                  "chunk": base64.b64encode(data).decode()}
+        self.request("POST", endpoint + "/media", self.advisor, packet, 403)
+        result, _ = self.request("POST", endpoint + "/media", self.admin, packet)
+        self.assertTrue(result["complete"])
+        body = {"name": "Cliente Demo", "documentType": "CC", "document": "198765",
+                "phone": "3000001000", "city": "Cali", "address": "Calle Demo",
+                "business": "Barbería Demo", "allowWhatsAppCampaigns": True}
+        self.request("POST", "/api/operations/customers", self.advisor, body, 201)
+        draft = {"channel": "whatsapp", "scope": "ciudad", "locality": "Cali",
+                 "title": "Novedades", "imageTemplate": "novedad_foto", "language": "es_CO", "mediaIds": [key]}
+        result, _ = self.request("POST", endpoint, self.admin, draft)
+        self.assertEqual((result["total"], result["attachments"], result["messagesPerRecipient"]), (1, 1, 1))
+        self.assertFalse(result["ready"])
+        self.request("POST", endpoint, self.admin, {**draft, "imageTemplate": ""}, 400)

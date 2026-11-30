@@ -117,6 +117,10 @@
 .admin .field-contact-preferences label { display: flex; align-items: center; gap: 6px; }
 .admin .field-contact-preferences input { min-height: 0; width: auto; height: auto; accent-color: var(--red); }
 .admin [data-form="field-campaign"] [hidden], .admin [data-form="field-import"] [hidden] { display: none; }
+.campaign-media { grid-column: 1 / -1; display: grid; gap: 8px; }
+.campaign-media .panel-meta { margin: 0; }
+.campaign-media [data-campaign-media-list]:empty, .campaign-media [data-campaign-media-progress]:empty { display: none; }
+.campaign-media .panel-row { padding-block: 6px; overflow-wrap: anywhere; }
 .admin input[type=date] { color-scheme: dark; }
 .admin fieldset { margin: 0; min-width: 0; padding: 0; border: 0; }
 .admin fieldset > legend { margin-bottom: 10px; font: 600 17px/1.3 var(--display); }

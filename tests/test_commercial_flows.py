@@ -1,13 +1,16 @@
 import base64
 import io
+import json
 import os
 import tempfile
 import unittest
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
 
+import campaign_media
 import campaigns
 import product_photos
 import server
@@ -98,6 +101,77 @@ class CampaignTests(unittest.TestCase):
             results = campaigns.campaign_summary(server.load_store()["campaigns"][0])
             self.assertEqual((results["sent"], results["skipped"]), (1, 1))
 
+    def test_chunks_accept_retries_and_keep_attachments_private(self):
+        from operations import OperationError
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            key = str(uuid4())
+            owner = {"id": "dueño"}
+            jpeg = base64.b64decode(demo_photo("red").split(",")[1])
+            body = {"uploadId": key, "name": "cera.jpg", "total": len(jpeg), "offset": 0}
+            position = len(jpeg) // 2
+            first = {**body, "chunk": base64.b64encode(jpeg[:position]).decode()}
+            for _ in range(2):
+                self.assertEqual(campaign_media.upload_part(folder, owner, first), {"offset": position, "complete": False})
+            with self.assertRaises(OperationError):
+                campaign_media.resolve_media(folder, owner, [key])
+            second = {**body, "offset": position, "chunk": base64.b64encode(jpeg[position:]).decode()}
+            self.assertTrue(campaign_media.upload_part(folder, owner, second)["complete"])
+            self.assertEqual(campaign_media.resolve_media(folder, owner, [key])[0]["mime"], "image/jpeg")
+            with self.assertRaises(OperationError):
+                campaign_media.resolve_media(folder, {"id": "otro-admin"}, [key])
+            with self.assertRaises(OperationError):
+                campaign_media.upload_part(folder, owner, {**body, "uploadId": str(uuid4()), "total": 4, "chunk": "eHh4eA=="})
+
+    def test_whatsapp_uses_correct_template_header_and_counts_partial_delivery(self):
+        picture = {"id": str(uuid4()), "name": "cera.jpg", "mime": "image/jpeg", "size": 10}
+        video = {"id": str(uuid4()), "name": "demo.mp4", "mime": "video/mp4", "size": 25}
+        draft = campaigns.campaign_input({"channel": "whatsapp", "scope": "general", "title": "Multimedia",
+                                          "imageTemplate": "catalogo_foto", "videoTemplate": "catalogo_video", "language": "es_CO",
+                                          "variables": "{nombre}"}, [picture, video])
+        recipients = [self.customer("a", "3000001000", "Cali", "ciudad"),
+                      self.customer("b", "3000002000", "Cali", "ciudad")]
+        audience = campaigns.campaign_audience(recipients, draft)
+        with patch.object(campaigns, "meta_request", return_value={"messages": [{"id": "demo"}]}) as sender:
+            campaigns.deliver_whatsapp(draft, audience[0], {}, ("video", "video-demo"))
+            payload = json.loads(sender.call_args.args[2])
+        self.assertEqual(payload["template"]["name"], "catalogo_video")
+        self.assertEqual(payload["template"]["components"][0]["parameters"][0]["video"]["id"], "video-demo")
+        self.assertEqual(payload["template"]["components"][1]["parameters"][0]["text"], "Cliente a")
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "DATA", Path(directory) / "store.json"), \
+                patch.object(server, "read_config", return_value={}), patch.object(server.time, "sleep"), \
+                patch.object(campaigns, "upload_whatsapp_media", side_effect=["foto", "video"]) as upload, \
+                patch.object(campaigns, "deliver_whatsapp", side_effect=[None, ValueError(), None, None]) as transport:
+            store = server.fresh_store()
+            store.update(fieldCustomers=recipients, campaigns=[campaigns.make_job(draft, audience, "demo", {"id": "admin"})])
+            server.save_store(store)
+            for _ in range(4):
+                self.assertTrue(server.send_next_campaign_recipient())
+            self.assertFalse(server.send_next_campaign_recipient())
+            summary = campaigns.campaign_summary(server.load_store()["campaigns"][0])
+            self.assertEqual((summary["sent"], summary["partial"], summary["messagesPerRecipient"]), (1, 1, 2))
+            self.assertEqual(upload.call_count, 2)
+            self.assertEqual([call.args[-1] for call in transport.call_args_list],
+                             [("image", "foto"), ("video", "video"), ("image", "foto"), ("video", "video")])
+
+    def test_email_delivers_two_images_and_a_video_in_one_message(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "VM_SMTP_HOST": "smtp.example.invalid", "VM_SMTP_FROM": "envios@example.invalid", "VM_SMTP_SECURITY": "starttls",
+                "VM_SMTP_PORT": "587", "VM_SMTP_USER": "", "VM_SMTP_PASSWORD": ""}), \
+                patch.object(campaigns.smtplib, "SMTP") as smtp:
+            folder = Path(directory)
+            media = [{"id": str(uuid4()), "name": name, "mime": mime} for name,mime in
+                     [("frente.jpg", "image/jpeg"), ("detalle.png", "image/png"), ("uso.mp4", "video/mp4")]]
+            for item in media:
+                campaign_media.media_file(folder, item["id"]).write_bytes(b"Demo")
+            draft = campaigns.campaign_input({"channel": "email", "scope": "general", "title": "Multimedia",
+                                              "subject": "Hola {nombre}", "message": "Cera nueva"}, media)
+            recipient = {"address": "cliente@example.invalid", "name": "Cliente Demo", "locality": "Cali"}
+            campaigns.deliver_email(draft, recipient, "https://example.invalid/baja", folder)
+            sender = smtp.return_value.__enter__.return_value
+            sender.send_message.assert_called_once()
+            message = sender.send_message.call_args.args[0]
+            self.assertEqual([item.get_filename() for item in message.iter_attachments()], ["frente.jpg", "detalle.png", "uso.mp4"])
 
 class WhatsAppTests(unittest.TestCase):
     def test_prefers_use_cases_and_qualifications(self):

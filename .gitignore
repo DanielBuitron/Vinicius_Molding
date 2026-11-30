@@ -9,6 +9,7 @@ wa-bridge/auth/
 data/catalogo-vinicius.pdf
 data/cotizacion-*.pdf
 data/whatsapp-photos/
+data/campaign-media/
 web/assets/product-uploads/
 .env
 backend/db.sqlite3

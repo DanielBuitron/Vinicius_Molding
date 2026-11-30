@@ -5,7 +5,7 @@ const fieldPanelHome = () => VM.user?.role === "admin" ? "#/panel/resumen" : "#/
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=7", "js/route-map.js?v=2", "js/campaigns.js?v=1",
+    "css/panel.css?v=8", "js/route-map.js?v=2", "js/campaigns.js?v=2",
     "js/operations.js?v=7", "js/admin.js?v=281",
   ];
   return Promise.all(files.map((file) => {

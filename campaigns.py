@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import smtplib
 import ssl
 import unicodedata
@@ -13,6 +14,7 @@ import urllib.request
 from email.message import EmailMessage
 
 from operations import OperationError, stamp, text
+from campaign_media import media_file
 
 
 PERMISSION = {"whatsapp": "allowWhatsAppCampaigns", "email": "allowEmailCampaigns"}
@@ -22,7 +24,7 @@ def locality_key(value):
     return "".join(ch for ch in unicodedata.normalize("NFKD", value.casefold()) if not unicodedata.combining(ch)).strip()
 
 
-def campaign_input(body):
+def campaign_input(body, attachments=()):
     channel = body.get("channel")
     scope = body.get("scope")
     if channel not in PERMISSION or scope not in ("general", "ciudad", "pueblo"):
@@ -34,15 +36,34 @@ def campaign_input(body):
         if any(ch in details["subject"] for ch in "\r\n"):
             raise OperationError(400, "El asunto debe ir en una sola línea.")
     else:
-        name = text(body, "template", 100, required=True)
         language = text(body, "language", 12, required=True)
         variables = text(body, "variables", 1200).splitlines()
-        if not re.fullmatch(r"[a-z0-9_]+", name) or not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", language):
+        if not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", language):
             raise OperationError(400, "Revisa el nombre y el idioma de la plantilla de Meta.")
         if len(variables) > 10 or any(len(row.strip()) > 120 for row in variables):
             raise OperationError(400, "Usa hasta 10 variables de 120 caracteres por línea.")
-        details.update(template=name, language=language, variables=[item.strip() for item in variables if item.strip()])
+        details.update(language=language, variables=[item.strip() for item in variables if item.strip()])
+        if attachments:
+            templates = {kind: template_name(body, key) for kind, key in (("image", "imageTemplate"), ("video", "videoTemplate"))
+                         if any(item["mime"].startswith(kind + "/") for item in attachments)}
+            details["templates"] = templates
+        else:
+            details["template"] = template_name(body, "template")
+    if attachments:
+        details["attachments"] = attachments
     return details
+
+
+def template_name(body, key):
+    name = text(body, key, 100)
+    if not re.fullmatch(r"[a-z0-9_]+", name):
+        labels = {"template": "", "imageTemplate": " con encabezado de imagen", "videoTemplate": " con encabezado de video"}
+        raise OperationError(400, "Indica el nombre de la plantilla aprobada" + labels[key] + ".")
+    return name
+
+
+def messages_per_recipient(job):
+    return max(1, len(job.get("attachments", []))) if job["channel"] == "whatsapp" else 1
 
 
 def address(customer, channel):
@@ -89,7 +110,9 @@ def campaign_summary(job):
             "total": len(job["recipients"]), "sent": sum(row["state"] == "enviado" for row in job["recipients"]),
             "failed": sum(row["state"] == "fallido" for row in job["recipients"]),
             "uncertain": sum(row["state"] == "incierto" for row in job["recipients"]),
-            "skipped": sum(row["state"] == "omitido" for row in job["recipients"])}
+            "skipped": sum(row["state"] == "omitido" for row in job["recipients"]),
+            "partial": sum(row["state"] == "parcial" for row in job["recipients"]),
+            "attachments": len(job.get("attachments", [])), "messagesPerRecipient": messages_per_recipient(job)}
 
 
 def make_job(draft, audience, request_id, actor):
@@ -111,7 +134,7 @@ def personalize(value, recipient):
     return value.replace("{nombre}", recipient["name"]).replace("{localidad}", recipient["locality"])
 
 
-def deliver_email(job, recipient, unsubscribe_url):
+def deliver_email(job, recipient, unsubscribe_url, folder=None):
     settings = smtp_settings()
     security = settings["security"] or "starttls"
     if security not in ("starttls", "ssl"):
@@ -123,6 +146,10 @@ def deliver_email(job, recipient, unsubscribe_url):
     message["Subject"] = personalize(job["subject"], recipient)
     message["List-Unsubscribe"] = "<" + unsubscribe_url + ">"
     message.set_content(personalize(job["message"], recipient) + "\n\nDejar de recibir correos: " + unsubscribe_url)
+    for item in job.get("attachments", []):
+        kind, subtype = item["mime"].split("/")
+        message.add_attachment(media_file(folder, item["id"]).read_bytes(), maintype=kind,
+                               subtype=subtype, filename=item["name"])
     context = ssl.create_default_context()
     if security == "ssl":
         connection = smtplib.SMTP_SSL(settings["host"], port, timeout=15, context=context)
@@ -136,20 +163,47 @@ def deliver_email(job, recipient, unsubscribe_url):
         client.send_message(message)
 
 
-def deliver_whatsapp(job, recipient, settings):
-    template = {"name": job["template"], "language": {"code": job["language"]}}
+def deliver_whatsapp(job, recipient, settings, media=None):
+    kind, media_id = media if media else (None, None)
+    name = job["templates"][kind] if kind else job["template"]
+    template = {"name": name, "language": {"code": job["language"]}}
+    components = []
+    if media:
+        components.append({"type": "header", "parameters": [{"type": kind, kind: {"id": media_id}}]})
     if job["variables"]:
-        template["components"] = [{"type": "body", "parameters": [
+        components.append({"type": "body", "parameters": [
             {"type": "text", "text": personalize(value, recipient)} for value in job["variables"]
-        ]}]
+        ]})
+    if components:
+        template["components"] = components
     payload = {"messaging_product": "whatsapp", "to": recipient["address"], "type": "template", "template": template}
+    data = meta_request(settings, "messages", json.dumps(payload).encode("utf-8"), "application/json")
+    if not data.get("messages"):
+        raise ValueError("Meta no confirmó la recepción del mensaje.")
+
+
+def upload_whatsapp_media(settings, folder, item):
+    boundary = "Vinicius" + secrets.token_hex(12)
+    prefix = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="messaging_product"\r\n\r\nwhatsapp\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\n{item["mime"]}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="campana.{item["mime"].split("/")[1]}"\r\n'
+        f'Content-Type: {item["mime"]}\r\n\r\n'
+    ).encode("ascii")
+    data = prefix + media_file(folder, item["id"]).read_bytes() + f"\r\n--{boundary}--\r\n".encode("ascii")
+    result = meta_request(settings, "media", data, "multipart/form-data; boundary=" + boundary)
+    media_id = result.get("id")
+    if not isinstance(media_id, str) or not media_id:
+        raise ValueError("Meta no confirmó la carga del archivo.")
+    return media_id
+
+
+def meta_request(settings, resource, data, content_type):
     version = os.environ.get("VM_META_GRAPH_VERSION", "v23.0")
     if not re.fullmatch(r"v\d+\.\d+", version):
         raise ValueError("Versión de Meta inválida.")
-    endpoint = f"https://graph.facebook.com/{version}/{urllib.parse.quote(settings['phoneNumberId'], safe='')}/messages"
-    request = urllib.request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST",
-                                     headers={"Authorization": "Bearer " + settings["token"], "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        data = json.load(response)
-    if not data.get("messages"):
-        raise ValueError("Meta no confirmó la recepción del mensaje.")
+    endpoint = f"https://graph.facebook.com/{version}/{urllib.parse.quote(settings['phoneNumberId'], safe='')}/{resource}"
+    request = urllib.request.Request(endpoint, data=data, method="POST",
+                                     headers={"Authorization": "Bearer " + settings["token"], "Content-Type": content_type})
+    with urllib.request.urlopen(request, timeout=45 if resource == "media" else 20) as response:
+        return json.load(response)
