@@ -202,9 +202,8 @@ function catalogContents(product) {
 }
 
 function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
-  const cutout = cutoutsOnly ? studioCutoutCover(product.id) : "";
-  if (cutoutsOnly && !cutout) return "";
-  const photos = cutoutsOnly ? [studioSlide(cutout, "front")] : productPhotos(product);
+  const photos = cutoutsOnly ? studioPhotoChoices(product.id).filter((photo) => photo.cutout) : productPhotos(product);
+  if (cutoutsOnly && !photos.length) return "";
   if (!photos.length) {
     const fallback = productCover(product);
     photos.push({ src: fallback, small: fallback, label: t("gallery.front") });

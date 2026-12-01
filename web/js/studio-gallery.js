@@ -53,7 +53,7 @@ const STUDIO_PRODUCT_COVERS = {
   "shaving-gel": "revista/shaving-gel-for-men-estudio.webp",
 };
 
-const STUDIO_CLOSED_TINS = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids", "pasta-minoxidil"]);
+const STUDIO_TRIANGULAR_PACKAGES = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids"]);
 const STUDIO_BOTTLE_PHOTOS = new Set(["shampoo-proteccion", "shampoo-carbon", "ducha-intima", "serum-barba", "tonico", "tonico-minoxidil", "tonico-23", "splash", "shaving-gel"]);
 
 function studioCutoutCover(id) {
@@ -67,7 +67,7 @@ function studioPhotograph(id, angle) {
 }
 
 function studioCover(id) {
-  if (STUDIO_CLOSED_TINS.has(id)) return studioPhotograph(id, "envase-cerrado");
+  if (id === "pasta-minoxidil") return studioPhotograph(id, "envase-cerrado");
   if (STUDIO_BOTTLE_PHOTOS.has(id) || id === "patillera-amarilla") return studioPhotograph(id, "frente");
   return studioCutoutCover(id);
 }
@@ -76,21 +76,28 @@ function studioSlide(src, label, cutout = true, version = "") {
   return { src: src + version, small: src.replace(/\.webp$/, "-480.webp") + version, label: t("gallery." + label), cutout };
 }
 
+function studioPhotographSlide(id, angle, label) {
+  return studioSlide(studioPhotograph(id, angle), label, true, "?v=2");
+}
+
 function studioPhotoChoices(id) {
   const cover = studioCover(id);
   if (!cover) return [];
-  if (STUDIO_BOTTLE_PHOTOS.has(id) || id === "pasta-minoxidil") {
-    return [studioSlide(cover, STUDIO_CLOSED_TINS.has(id) ? "closed" : "front", false),
-      studioSlide(studioPhotograph(id, "tres-cuartos"), "angle", false)];
+  if (STUDIO_BOTTLE_PHOTOS.has(id)) {
+    return [studioPhotographSlide(id, "frente", "front"), studioPhotographSlide(id, "tres-cuartos", "angle")];
   }
-  if (STUDIO_CLOSED_TINS.has(id)) {
-    const photos = [studioSlide(cover, "closed", false), studioSlide(studioCutoutCover(id), "front")];
+  if (id === "pasta-minoxidil") {
+    return [studioPhotographSlide(id, "envase-cerrado", "closed"), studioPhotographSlide(id, "tres-cuartos", "angle")];
+  }
+  if (STUDIO_TRIANGULAR_PACKAGES.has(id)) {
+    const photos = [studioSlide(cover, "front"), studioPhotographSlide(id, "envase-cerrado", "closed"),
+      studioPhotographSlide(id, "caja-triangular", "pack")];
     if (id === "cera-brillo" || id === "cera-fibra") {
       photos.push(studioSlide(`assets/estudio/nuevas/${id}-estudio.webp`, "angle", false));
     }
     return photos;
   }
-  const photos = [studioSlide(cover, "front", id !== "patillera-amarilla")];
+  const photos = [id === "patillera-amarilla" ? studioPhotographSlide(id, "frente", "front") : studioSlide(cover, "front")];
   if (id === "patillera-amarilla") photos.push(studioSlide(studioCutoutCover(id), "pack"));
   return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label]) =>
     studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2")));

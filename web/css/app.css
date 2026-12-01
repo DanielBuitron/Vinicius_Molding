@@ -1007,6 +1007,7 @@ body.home .brand img { height: 36px; }
   overflow: hidden;
 }
 .catalog-photo.cutout { --catalog-photo-scale: 1.1; }
+.catalog-photo.cutout:has(img[src*="/fotografias/"]) { --catalog-photo-scale: 1; }
 .photo-gallery { width: min(680px, 100%); min-width: 0; margin-inline: auto; }
 .photo-carousel-card { width: 100%; height: 100%; }
 .pick > .photo-carousel-card { height: auto; aspect-ratio: 1; }

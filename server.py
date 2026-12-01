@@ -64,7 +64,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 56,
         "accent": "#E52C3B",
-        "image": "assets/estudio/fotografias/cera-brillo-envase-cerrado.webp",
+        "image": "assets/estudio/detalles/cera-moldeadora-envase.webp",
         "summary": "Define y moldea con brillo medio. Keratina, romero y aloe vera.",
         "description": "Cera moldeadora de brillo medio. Keratina, romero, aloe vera y cera de abeja para un peinado que se mantiene.",
         "ingredients": [
@@ -90,7 +90,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 48,
         "accent": "#6D4AFF",
-        "image": "assets/estudio/fotografias/cera-fibra-envase-cerrado.webp",
+        "image": "assets/estudio/revista/cera-y-fibra.webp",
         "summary": "Acabado húmedo con textura, como salido de la barbería.",
         "description": "Cera y fibra en una sola fórmula para un acabado húmedo con textura. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -116,7 +116,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 34,
         "accent": "#00C8C2",
-        "image": "assets/estudio/fotografias/pasta-envase-cerrado.webp",
+        "image": "assets/estudio/revista/pasta-moldeadora.webp",
         "summary": "Brillo elegante y fijación para un aspecto profesional.",
         "description": "Pasta moldeadora brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -142,7 +142,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 40,
         "accent": "#FFD300",
-        "image": "assets/estudio/fotografias/pomada-envase-cerrado.webp",
+        "image": "assets/estudio/revista/pomada-moldeadora.webp",
         "summary": "Control para el cabello rebelde, con acabado mate.",
         "description": "Pomada moldeadora mate. Keratina, romero, aloe vera y cera de abeja para un peinado natural.",
         "ingredients": [
@@ -168,7 +168,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 28,
         "accent": "#C5CAD1",
-        "image": "assets/estudio/fotografias/gel-cubre-canas-envase-cerrado.webp",
+        "image": "assets/estudio/revista/gel-cubre-canas.webp",
         "summary": "Cubre las canas con un acabado húmedo brillante.",
         "description": "Gel cubre canas. Acabado húmedo brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -194,7 +194,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 8,
         "accent": "#E52C3B",
-        "image": "assets/estudio/fotografias/cera-kids-envase-cerrado.webp",
+        "image": "assets/estudio/revista/cera-y-fibra-kids.webp",
         "summary": "Fórmula suave para el cabello de los más jóvenes.",
         "description": "Cera de fibra Kids. Fijación pensada para cabello infantil, con keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
