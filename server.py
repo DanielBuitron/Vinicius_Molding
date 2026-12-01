@@ -64,7 +64,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 56,
         "accent": "#E52C3B",
-        "image": "assets/estudio/detalles/cera-moldeadora-envase.webp",
+        "image": "assets/estudio/fotografias/cera-brillo-envase-cerrado.webp",
         "summary": "Define y moldea con brillo medio. Keratina, romero y aloe vera.",
         "description": "Cera moldeadora de brillo medio. Keratina, romero, aloe vera y cera de abeja para un peinado que se mantiene.",
         "ingredients": [
@@ -90,7 +90,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 48,
         "accent": "#6D4AFF",
-        "image": "assets/estudio/revista/cera-y-fibra.webp",
+        "image": "assets/estudio/fotografias/cera-fibra-envase-cerrado.webp",
         "summary": "Acabado húmedo con textura, como salido de la barbería.",
         "description": "Cera y fibra en una sola fórmula para un acabado húmedo con textura. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -116,7 +116,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 34,
         "accent": "#00C8C2",
-        "image": "assets/estudio/revista/pasta-moldeadora.webp",
+        "image": "assets/estudio/fotografias/pasta-envase-cerrado.webp",
         "summary": "Brillo elegante y fijación para un aspecto profesional.",
         "description": "Pasta moldeadora brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -142,7 +142,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 40,
         "accent": "#FFD300",
-        "image": "assets/estudio/revista/pomada-moldeadora.webp",
+        "image": "assets/estudio/fotografias/pomada-envase-cerrado.webp",
         "summary": "Control para el cabello rebelde, con acabado mate.",
         "description": "Pomada moldeadora mate. Keratina, romero, aloe vera y cera de abeja para un peinado natural.",
         "ingredients": [
@@ -168,7 +168,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 28,
         "accent": "#C5CAD1",
-        "image": "assets/estudio/revista/gel-cubre-canas.webp",
+        "image": "assets/estudio/fotografias/gel-cubre-canas-envase-cerrado.webp",
         "summary": "Cubre las canas con un acabado húmedo brillante.",
         "description": "Gel cubre canas. Acabado húmedo brillante. Keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -194,7 +194,7 @@ SEED_PRODUCTS = [
         "price": 36000,
         "stock": 8,
         "accent": "#E52C3B",
-        "image": "assets/estudio/revista/cera-y-fibra-kids.webp",
+        "image": "assets/estudio/fotografias/cera-kids-envase-cerrado.webp",
         "summary": "Fórmula suave para el cabello de los más jóvenes.",
         "description": "Cera de fibra Kids. Fijación pensada para cabello infantil, con keratina, romero, aloe vera y cera de abeja.",
         "ingredients": [
@@ -220,7 +220,7 @@ SEED_PRODUCTS = [
         "price": 49000,
         "stock": 62,
         "accent": "#E52C3B",
-        "image": "assets/estudio/revista/shampoo-proteccion-capilar.webp",
+        "image": "assets/estudio/fotografias/shampoo-proteccion-frente.webp",
         "summary": "Fortalece el cabello y ayuda a reducir la caída por quiebre. Sin sal.",
         "description": "Shampoo de protección capilar con romero, keratina, cebolla, aloe vera, zanahoria y ácido hialurónico. Fórmula sin sal.",
         "ingredients": [
@@ -248,7 +248,7 @@ SEED_PRODUCTS = [
         "price": 49000,
         "stock": 44,
         "accent": "#FFD300",
-        "image": "assets/estudio/revista/shampoo-carbon-activo.webp",
+        "image": "assets/estudio/fotografias/shampoo-carbon-frente.webp",
         "summary": "Ayuda a eliminar la caspa y controla el exceso de grasa. Sin sal.",
         "description": "Shampoo de carbón activo. Adiós caspa y picazón. Romero, keratina, cebolla, aloe vera y ácido hialurónico. Sin sal.",
         "ingredients": [
@@ -276,7 +276,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 38,
         "accent": "#A4D800",
-        "image": "assets/estudio/revista/ducha-intima-for-men.webp",
+        "image": "assets/estudio/fotografias/ducha-intima-frente.webp",
         "summary": "Higiene masculina. Sin fragancia, colorantes ni parabenos.",
         "description": "Ducha íntima for men. Fórmula sin fragancia, sin colorantes y sin parabenos.",
         "ingredients": [
@@ -301,7 +301,7 @@ SEED_PRODUCTS = [
         "price": 67000,
         "stock": 31,
         "accent": "#FFD300",
-        "image": "assets/estudio/revista/tonico-organico.webp",
+        "image": "assets/estudio/fotografias/tonico-frente.webp",
         "summary": "Nutre, fortalece y estimula el crecimiento.",
         "description": "Tónico orgánico para cabello, barba y cejas. Romero, biotina, queratina, ácido hialurónico y aloe vera.",
         "ingredients": [
@@ -328,7 +328,7 @@ SEED_PRODUCTS = [
         "price": 47000,
         "stock": 24,
         "accent": "#00C8C2",
-        "image": "assets/estudio/revista/tonico-minoxidil-12-5.webp",
+        "image": "assets/estudio/fotografias/tonico-minoxidil-frente.webp",
         "summary": "Nutre, fortalece y estimula el crecimiento con minoxidil 12.5%.",
         "description": "Tónico Minoxidil 12.5% para cabello, barba y cejas. Estimula el crecimiento y fortalece el folículo.",
         "ingredients": [
@@ -353,7 +353,7 @@ SEED_PRODUCTS = [
         "price": 30000,
         "stock": 27,
         "accent": "#A4D800",
-        "image": "assets/estudio/revista/serum-barba-y-bigote.webp",
+        "image": "assets/estudio/fotografias/serum-barba-frente.webp",
         "summary": "Nutre, suaviza y fortalece la barba.",
         "description": "Serum para barba y bigote. Aceite de argán, jojoba y aloe vera para peinarla y darle brillo.",
         "ingredients": [
@@ -378,7 +378,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 36,
         "accent": "#4BA3DC",
-        "image": "assets/estudio/revista/body-splash-for-men-estudio.webp",
+        "image": "assets/estudio/fotografias/splash-frente.webp",
         "summary": "Splash corporal. Eucalipto y mentol.",
         "description": "Body splash for men. Se aplica en la zona del cuerpo que se requiera. Agua, alcohol, eucalipto y mentol.",
         "ingredients": [
@@ -403,7 +403,7 @@ SEED_PRODUCTS = [
         "price": 29000,
         "stock": 33,
         "accent": "#FF6A00",
-        "image": "assets/estudio/revista/shaving-gel-for-men-estudio.webp",
+        "image": "assets/estudio/fotografias/shaving-gel-frente.webp",
         "summary": "Gel de afeitar for men. Con aloe vera.",
         "description": "Shaving gel for men. Contiene aloe vera. 250 ml.",
         "ingredients": [
@@ -639,6 +639,7 @@ SEED_PRODUCTS = [
 ]
 
 PRESERVE = {"price", "stock", "minStock", "views", "active"}
+LEGACY_STUDIO_COVERS = {"tonico-23": "assets/estudio/fotografias/tonico-23-frente.webp"}
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -792,6 +793,11 @@ def load_store():
             if key not in current:
                 current[key] = seed[key]
                 dirty = True
+    for product_id, cover in LEGACY_STUDIO_COVERS.items():
+        current = by_id.get(product_id)
+        if current and not current.get("photos") and current.get("image") != cover:
+            current["image"] = cover
+            dirty = True
     if not store["users"]:
         initial_users = fresh_store()["users"]
         if initial_users:

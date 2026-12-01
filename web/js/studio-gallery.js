@@ -1,7 +1,7 @@
 const STUDIO_GALLERY_VIEWS = {
   dermaroller: [["dermaroller-reverso", "rear"], ["dermaroller-caja", "pack"], ["dermaroller-perfil", "side"]],
   "lapiz-para-barba": [["lapiz-contenido", "contents"], ["lapiz-caja", "pack"]],
-  "patillera-amarilla": [["patillera-amarilla-lateral", "side"], ["patillera-amarilla-frente", "detail"], ["patillera-accesorios", "contents"]],
+  "patillera-amarilla": [["patillera-amarilla-lateral", "side"], ["patillera-accesorios", "contents"]],
   "patillera-azul": [["patillera-azul-lateral", "side"], ["patillera-azul-reverso", "rear"], ["patillera-accesorios", "contents"]],
   "patillera-plateada": [["patillera-plateada-lateral", "side"], ["patillera-plateada-reverso", "rear"], ["patillera-accesorios", "contents"]],
   "soplador-200w": [["soplador-accesorios", "contents"], ["soplador-estuche", "pack"], ["soplador-perfil", "rear"]],
@@ -53,37 +53,47 @@ const STUDIO_PRODUCT_COVERS = {
   "shaving-gel": "revista/shaving-gel-for-men-estudio.webp",
 };
 
-const STUDIO_RENDERED_TINS = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids"]);
+const STUDIO_CLOSED_TINS = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids", "pasta-minoxidil"]);
+const STUDIO_BOTTLE_PHOTOS = new Set(["shampoo-proteccion", "shampoo-carbon", "ducha-intima", "serum-barba", "tonico", "tonico-minoxidil", "tonico-23", "splash", "shaving-gel"]);
 
-function studioCover(id) {
+function studioCutoutCover(id) {
   if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) return `assets/estudio/${STUDIO_PRODUCT_COVERS[id]}`;
   if (Object.hasOwn(STUDIO_GALLERY_VIEWS, id)) return `assets/estudio/principales/${id}.webp`;
   return "";
 }
 
+function studioPhotograph(id, angle) {
+  return `assets/estudio/fotografias/${id}-${angle}.webp`;
+}
+
+function studioCover(id) {
+  if (STUDIO_CLOSED_TINS.has(id)) return studioPhotograph(id, "envase-cerrado");
+  if (STUDIO_BOTTLE_PHOTOS.has(id) || id === "patillera-amarilla") return studioPhotograph(id, "frente");
+  return studioCutoutCover(id);
+}
+
+function studioSlide(src, label, cutout = true, version = "") {
+  return { src: src + version, small: src.replace(/\.webp$/, "-480.webp") + version, label: t("gallery." + label), cutout };
+}
+
 function studioPhotoChoices(id) {
   const cover = studioCover(id);
   if (!cover) return [];
-  const slide = (src, label, version = "", cutout = true) => ({
-    src: src + version,
-    small: src.replace(/\.webp$/, "-480.webp") + version,
-    label: t("gallery." + label),
-    cutout,
-  });
-  const photos = [slide(cover, "front")];
-  if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) {
-    const add = (name, label, cutout) => photos.push(slide(`assets/estudio/nuevas/${id}-${name}.webp`, label, "", cutout));
-    if (STUDIO_RENDERED_TINS.has(id)) {
-      add("envase-cerrado", "closed");
-      add("caja", "pack");
-    } else {
-      add("lateral", "side");
-      add("perspectiva", "angle");
+  if (STUDIO_BOTTLE_PHOTOS.has(id) || id === "pasta-minoxidil") {
+    return [studioSlide(cover, STUDIO_CLOSED_TINS.has(id) ? "closed" : "front", false),
+      studioSlide(studioPhotograph(id, "tres-cuartos"), "angle", false)];
+  }
+  if (STUDIO_CLOSED_TINS.has(id)) {
+    const photos = [studioSlide(cover, "closed", false), studioSlide(studioCutoutCover(id), "front")];
+    if (id === "cera-brillo" || id === "cera-fibra") {
+      photos.push(studioSlide(`assets/estudio/nuevas/${id}-estudio.webp`, "angle", false));
     }
-    if (id === "cera-brillo" || id === "cera-fibra") add("estudio", "angle", false);
     return photos;
   }
-  return photos.concat(STUDIO_GALLERY_VIEWS[id].map(([file, label]) => slide(`assets/estudio/detalles/${file}.webp`, label, "?v=2")));
+  const photos = [studioSlide(cover, "front", id !== "patillera-amarilla")];
+  if (id === "patillera-amarilla") photos.push(studioSlide(studioCutoutCover(id), "pack"));
+  return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label]) =>
+    studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2")));
 }
 
 function productPhotos(product) {
