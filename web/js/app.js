@@ -2,7 +2,7 @@ let renderSeq = 0;
 let bootCatalog, bootConfig, bootSession, bootComments;
 const storeAssets = new Map();
 const storeScriptUrl = document.currentScript.src;
-const fieldPanelHome = () => VM.user?.role === "admin" ? "#/panel/resumen" : "#/panel/rutas";
+const fieldPanelHome = () => VM.user?.role === "admin" && !fieldAppLaunch && !fieldAppInstalled() ? "#/panel/resumen" : "#/panel/rutas";
 
 function loadStoreAsset(file) {
   if (!storeAssets.has(file)) {
@@ -27,8 +27,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=9", "js/route-map.js?v=2", "js/campaigns.js?v=2",
-    "js/receivables.js?v=1", "js/operations.js?v=9", "js/admin.js?v=281",
+    "css/panel.css?v=9", "js/route-map.js?v=2", "js/campaigns.js?v=3",
+    "js/receivables.js?v=1", "js/operations.js?v=9", "js/admin.js?v=282",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -138,6 +138,7 @@ function stopWhatsappPoll() {
 }
 
 function whatsappRoute() {
+  if (fieldAppMobile()) return "";
   const page = (VM.parts && VM.parts[0]) || "";
   if (page === "vincular") return "public";
   if (page === "panel" && (VM.parts[1] || "") === "whatsapp") return "admin";
@@ -459,6 +460,10 @@ async function render() {
   }
 
   if (page === "vincular") {
+    if (fieldAppMobile()) {
+      location.hash = VM.user ? "#/panel/rutas" : "#/login";
+      return;
+    }
     try {
       VM.waPublic = await api("/api/whatsapp/session");
     } catch (err) {
@@ -514,6 +519,8 @@ async function render() {
       if (seq !== renderSeq) return;
       paint(html, "admin-body");
       mountFieldTrack();
+      const campaign = document.querySelector('[data-form="field-campaign"]');
+      if (campaign) syncCampaignFields(campaign);
       startNotificationsPoll();
     } catch (err) {
       if (seq !== renderSeq) return;
@@ -588,6 +595,9 @@ async function adminView() {
   const tab = VM.parts[1] || "resumen";
   if (FIELD_TABS.includes(tab) && (!["usuarios", "campanas"].includes(tab) || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
   if (!fieldIsAdmin()) return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
+  if (fieldAppMobile() && ["whatsapp", "asesor", "contacto"].includes(tab)) {
+    return adminShell("WhatsApp", '<p class="panel-card">Para configurar y administrar WhatsApp, abre el panel desde un computador. <a href="#/panel/rutas">Volver a Rutas</a></p>');
+  }
   if (tab === "notificaciones") {
     try {
       VM.notifData = await api("/api/admin/notifications");
@@ -1625,7 +1635,7 @@ function boot() {
     localStorage.removeItem("vm_user");
   });
 
-  if (!location.hash) history.replaceState(null, "", "#/inicio");
+  if (!location.hash) history.replaceState(null, "", fieldAppLaunch || fieldAppInstalled() ? "#/login" : "#/inicio");
   render();
 }
 

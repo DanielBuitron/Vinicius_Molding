@@ -4,6 +4,7 @@ const CAMPAIGN_TOTAL_LIMIT = 18000000;
 const CAMPAIGN_CHUNK = 640000;
 
 function fieldCampaigns(data) {
+  const desktop = !fieldAppMobile();
   const channelName = (channel) => channel === "whatsapp" ? "WhatsApp" : "Correo";
   const list = data.campaigns.map((job) => `<div class="panel-row">
     <div class="panel-row-main"><strong>${esc(job.title)}</strong><small>${channelName(job.channel)} · ${esc(job.locality || job.scope)} · ${fieldDate(job.createdAt)}</small></div>
@@ -12,10 +13,11 @@ function fieldCampaigns(data) {
   </div>`).join("");
   return adminShell("Campañas", `<div class="panel-stack">
     <section class="panel-card"><h2>Nueva campaña</h2>
-      <p class="panel-meta">WhatsApp ${data.channels.whatsapp ? "conectado" : "pendiente de Cloud API"} · Correo ${data.channels.email ? "conectado" : "pendiente de SMTP"}</p>
+      <p class="panel-meta">${desktop ? `WhatsApp ${data.channels.whatsapp ? "conectado" : "pendiente de Cloud API"} · ` : ""}Correo ${data.channels.email ? "conectado" : "pendiente de SMTP"}</p>
+      ${desktop ? "" : '<p class="panel-meta">Las campañas de WhatsApp se gestionan desde un computador.</p>'}
       <form class="form field-form" data-form="field-campaign">
         <label>Nombre de la campaña<input name="title" maxlength="100" required></label>
-        <label>Canal<select name="channel"><option value="whatsapp">WhatsApp</option><option value="email">Correo electrónico</option></select></label>
+        <label>Canal<select name="channel">${desktop ? '<option value="whatsapp">WhatsApp</option>' : ""}<option value="email">Correo electrónico</option></select></label>
         <label>Destinatarios<select name="scope"><option value="general">Todas las localidades</option><option value="ciudad">Ciudades</option><option value="pueblo">Pueblos</option></select></label>
         <label data-campaign-locality hidden>Buscar localidad<input name="locality" maxlength="100" placeholder="Por ejemplo Cali" disabled></label>
         <label data-campaign-channel="whatsapp" data-campaign-template="text">Plantilla de Meta aprobada<input name="template" maxlength="100" placeholder="nombre_de_la_plantilla" required></label>

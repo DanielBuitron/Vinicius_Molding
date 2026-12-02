@@ -6,7 +6,7 @@ function adminShell(title, body, opts = {}) {
   const admin = fieldIsAdmin();
   const management = admin ? group("Administración", item("usuarios", "Usuarios y roles") + item("campanas", "Campañas")) : "";
   const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
-    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}
+    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${fieldAppMobile() ? "" : item("whatsapp", "WhatsApp")}
     ${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}`) : "";
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
     <small>${esc(FIELD_ROLES[VM.user?.role] || "Equipo")}</small></div>${item("perfil", "Mi perfil")}<a href="#/inicio">Ver la tienda</a>
@@ -31,6 +31,7 @@ function adminShell(title, body, opts = {}) {
           <div class="panel-heading">
             ${opts.back ? `<a class="panel-crumb" href="${esc(opts.back.href)}">← ${esc(opts.back.label)}</a>` : `<p class="panel-eyebrow">${area}</p>`}
             <h1>${esc(title)}</h1>
+            ${current === "rutas" && fieldAppMobile() ? fieldInstallControl() : ""}
             ${opts.description ? `<p class="panel-description">${esc(opts.description)}</p>` : ""}
           </div>
           ${opts.actions ? `<div class="panel-heading-actions">${opts.actions}</div>` : ""}
@@ -426,13 +427,13 @@ function viewNotifications(payload) {
     </tr>`).join("");
   return adminShell("Notificaciones", `
     <div class="notif-toolbar">
-      <label class="wa-check">
+      ${fieldAppMobile() ? "" : `<label class="wa-check">
         <input type="checkbox" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
         Seguir respondiendo automáticamente
-      </label>
+      </label>`}
       <div class="notif-actions">
         <button type="button" class="btn ghost" data-act="notif-read-all">Marcar leídas</button>
-        <a class="btn" href="#/panel/whatsapp">Ir a WhatsApp</a>
+        ${fieldAppMobile() ? "" : '<a class="btn" href="#/panel/whatsapp">Ir a WhatsApp</a>'}
       </div>
     </div>
     <div class="stats" style="margin-bottom:18px">

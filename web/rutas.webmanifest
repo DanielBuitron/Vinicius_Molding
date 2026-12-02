@@ -1,0 +1,16 @@
+{
+  "id": "./?app=rutas",
+  "name": "Vinicius Rutas",
+  "short_name": "Vinicius Rutas",
+  "description": "Inicio de sesión, aprobación de rutas y registro GPS del equipo Vinicius.",
+  "lang": "es-CO",
+  "start_url": "./?app=rutas#/login",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0b0b0d",
+  "icons": [
+    { "src": "assets/rutas-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/rutas-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

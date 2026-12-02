@@ -645,6 +645,7 @@ MIME = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -2337,7 +2338,20 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def mobile_panel_request(self):
+        return self.headers.get("Sec-CH-UA-Mobile") == "?1" or device_from_ua(self.headers.get("User-Agent")) == "Móvil"
+
     def handle_api(self, method, path, query):
+        whatsapp_control = (
+            path in ("/api/whatsapp/qr", "/api/whatsapp/session", "/api/admin/whatsapp")
+            or path.startswith("/api/admin/whatsapp/")
+        )
+        if whatsapp_control and self.mobile_panel_request():
+            with LOCK:
+                if not self.require_user(load_store()):
+                    return
+            self.send_json(403, {"error": "Abre el panel de WhatsApp desde un computador."})
+            return
         if path == "/api/collection-calendar.ics" and method == "GET":
             self.serve_collection_calendar(query)
             return
@@ -2661,12 +2675,14 @@ class Handler(BaseHTTPRequestHandler):
                 "currency": wompi.get("currency") or "COP",
                 "wompiReady": wompi_ready(cfg),
                 "webhookUrl": self.base_url() + "/api/wompi/events",
-                "whatsappReady": wa_ready(cfg),
-                "whatsappWebhook": self.base_url() + "/api/whatsapp/webhook",
-                "whatsappPhoneNumberId": api["phoneNumberId"],
-                "whatsappVerifyToken": api["verifyToken"],
-                "whatsappAutoReply": api["autoReply"],
-                "whatsappHasToken": bool(api["token"]),
+                **({} if self.mobile_panel_request() else {
+                    "whatsappReady": wa_ready(cfg),
+                    "whatsappWebhook": self.base_url() + "/api/whatsapp/webhook",
+                    "whatsappPhoneNumberId": api["phoneNumberId"],
+                    "whatsappVerifyToken": api["verifyToken"],
+                    "whatsappAutoReply": api["autoReply"],
+                    "whatsappHasToken": bool(api["token"]),
+                }),
             })
             return
 
@@ -2883,6 +2899,8 @@ class Handler(BaseHTTPRequestHandler):
                         "text/calendar; charset=utf-8", {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     def prepare_campaign(self, store, actor, body, jobs, ready):
+        if body.get("channel") == "whatsapp" and self.mobile_panel_request():
+            raise operations.OperationError(403, "Las campañas de WhatsApp se gestionan desde un computador.")
         request_id = body.get("requestId")
         prior = next((job for job in jobs if job["id"] == request_id and job["createdBy"] == actor["id"]), None)
         if prior:
@@ -2994,6 +3012,9 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             store = load_store()
             if not self.require_user(store):
+                return
+            if "whatsapp" in body and self.mobile_panel_request():
+                self.send_json(403, {"error": "Configura WhatsApp desde un computador."})
                 return
             cfg = read_config()
             company = cfg.setdefault("company", {})
@@ -3605,6 +3626,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             cfg = read_config()
             if "autoReply" in body:
+                if self.mobile_panel_request():
+                    self.send_json(403, {"error": "Configura WhatsApp desde un computador."})
+                    return
                 wa = cfg.setdefault("whatsappApi", {})
                 wa["autoReply"] = str(body.get("autoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
                 write_config(cfg)
