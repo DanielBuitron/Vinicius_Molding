@@ -2,8 +2,8 @@ const CAMPAIGN_COPY = {
   kicker: ["Cuidado capilar masculino", "Men’s hair care", "男士头发护理"],
   slogan: ["Somos la solución,|no el problema.", "We are the solution,|not the problem.", "我们是解决方案，|而非问题。"],
   intro: ["Moldeado y cuidado capilar Vinicius Molding.", "Styling and hair care by Vinicius Molding.", "Vinicius Molding 造型与头发护理。"],
-  stages: ["Pasos de apertura", "Opening stages", "开启步骤"],
-  scroll: ["Desliza para abrir la caja", "Scroll to open the box", "向下滑动打开包装盒"],
+  stages: ["Vistas de la cera", "Wax views", "发蜡视图"],
+  scroll: ["Desliza para ver la cera", "Scroll to see the wax", "向下滑动查看发蜡"],
   discover: ["Descubre tu estilo", "Discover your style", "发现你的风格"],
   question: ["¿Qué quieres conseguir con tu peinado?", "What look are you going for?", "你想要什么样的造型？"],
   natural: ["Acabado natural", "Natural finish", "自然效果"],
@@ -34,22 +34,27 @@ const CAMPAIGN_ACCENTS = {
   "cera-brillo": "#e52c3b", "cera-fibra": "#585e65", pasta: "#00c8c2", pomada: "#a4d800",
   "cera-kids": "#ffd300", "shampoo-proteccion": "#e52c3b",
 };
-const CAMPAIGN_WAXES = { "cera-brillo": "cera", "cera-fibra": "cera-fibra", "cera-kids": "cera-kids" };
+const CAMPAIGN_WAXES = ["cera-brillo", "cera-fibra", "cera-kids"];
 const CAMPAIGN_STORY = [
-  { at: 0, preview: "caja", label: ["Caja", "Box", "包装盒"],
+  { at: 0, preview: "caja", galleryLabel: "triangleBox", label: ["Caja", "Box", "包装盒"],
     title: ["Quiénes somos", "About us", "关于我们"],
     text: ["Vinicius Molding es una marca de cuidado capilar y personal con atención desde Cali.", "Vinicius Molding is a hair and personal care brand serving customers from Cali.", "Vinicius Molding 是一个来自卡利的头发与个人护理品牌。"] },
-  { at: 0.36, preview: "caja-abierta", label: ["Abrir", "Open", "打开"],
+  { at: 0.36, preview: "envase-cerrado", galleryLabel: "closed", label: ["Envase", "Jar", "罐装"],
     title: ["Qué encuentras", "What we make", "我们的产品"],
     text: ["Ceras, pastas y pomadas para dar forma y definir el peinado. También tenemos línea Kids, productos para el cuerpo y accesorios de barbería.", "Waxes, pastes and pomades to shape and define hair, plus Kids, body care and barber accessories.", "提供塑形发蜡、发泥与发膏，以及儿童系列、身体护理和理发配件。"] },
-  { at: 0.67, preview: "envase", label: ["Destapar", "Unscrew", "旋开"],
+  { at: 0.67, preview: "conjunto", galleryLabel: "openWithBox", label: ["Abierto", "Open", "打开"],
     title: ["Limpieza y tratamiento", "Cleansing and treatment", "清洁与护理"],
     text: ["Champús para la limpieza y el cuidado capilar. Sérum para barba y bigote, y tónicos con indicaciones según cada fórmula.", "Shampoos for cleansing and hair care, serum for beards and moustaches, and tonics with directions for each formula.", "洗发水用于清洁和护理头发，精华用于胡须护理，护理液的用法因配方而异。"], href: "#/catalogo/tratamiento" },
-  { at: 1, preview: "interior", label: ["Interior", "Inside", "内部"],
+  { at: 1, preview: "detalle-real", galleryLabel: "contents", label: ["Textura", "Texture", "质地"],
     title: ["La tienda Vinicius", "The Vinicius shop", "Vinicius 商店"],
     text: ["En la tienda puedes comparar acabados, consultar cada ficha y comprar desde el carrito.", "Browse finishes, check product details and shop from your cart.", "你可以在商店比较不同效果、查看详情并通过购物车购买。"] },
 ];
-const storyAsset = (id, scene) => `assets/inicio/${CAMPAIGN_WAXES[id]}-${scene.preview}.webp`;
+const CAMPAIGN_IMAGE_SIZES = "(max-width: 820px) calc(100vw - 28px), (max-width: 1440px) 54vw, 800px";
+
+function campaignStoryPhoto(id, scene) {
+  const photo = studioPhotographSlide(id, scene.preview, scene.galleryLabel);
+  return { ...photo, srcset: `${photo.small} 480w, ${photo.src} 1100w` };
+}
 let campaignGoal = "natural";
 let campaignWax;
 let lastCampaignWax;
@@ -59,7 +64,7 @@ let campaignIntroduced = false;
 function selectCampaignWax() {
   if (campaignWax) return campaignWax;
   try { lastCampaignWax = localStorage.getItem("vm_last_wax") || lastCampaignWax; } catch (_) { /* storage can be disabled */ }
-  const options = Object.keys(CAMPAIGN_WAXES).filter((id) => id !== lastCampaignWax);
+  const options = CAMPAIGN_WAXES.filter((id) => id !== lastCampaignWax);
   campaignWax = options[Math.floor(Math.random() * options.length)];
   lastCampaignWax = campaignWax;
   try { localStorage.setItem("vm_last_wax", campaignWax); } catch (_) { /* keep the choice in memory */ }
@@ -71,7 +76,10 @@ if (new URLSearchParams(location.search).get("pedido") !== "1" &&
   const poster = document.createElement("link");
   poster.rel = "preload";
   poster.as = "image";
-  poster.href = storyAsset(selectCampaignWax(), CAMPAIGN_STORY[0]);
+  const cover = campaignStoryPhoto(selectCampaignWax(), CAMPAIGN_STORY[0]);
+  poster.href = cover.small;
+  poster.imageSrcset = cover.srcset;
+  poster.imageSizes = CAMPAIGN_IMAGE_SIZES;
   poster.fetchPriority = "high";
   document.head.appendChild(poster);
 }
@@ -128,7 +136,6 @@ function viewCampaign() {
   const waxId = selectCampaignWax();
   const hero = catalogProductById(waxId);
   const heroName = hero ? campaignName(hero) : campaignText("intro");
-  const firstFrame = storyAsset(waxId, CAMPAIGN_STORY[0]);
   const [start, finish] = campaignText("slogan").split("|");
   return `<div class="campaign" data-campaign>
     <section class="campaign-hero campaign-story" data-campaign-hero>
@@ -142,10 +149,16 @@ function viewCampaign() {
             <p class="campaign-story-mobile-hint" aria-hidden="true">↓ ${campaignText("scroll")}</p>
             <a class="campaign-link" href="#/catalogo">${t("nav.askCatalog")} <span aria-hidden="true">→</span></a>
           </div>
-          <figure class="campaign-figure campaign-story-figure" data-product="${waxId}" data-product-name="${esc(heroName)}">
+          <figure class="campaign-figure campaign-story-figure" data-product="${waxId}">
             <a class="campaign-visual" href="#/producto/${waxId}">
-              <img class="campaign-poster" src="${firstFrame}" alt="${esc(heroName + " · " + campaignLocalized(CAMPAIGN_STORY[0].label))}"
-                width="960" height="960" fetchpriority="high" decoding="async">
+              ${CAMPAIGN_STORY.map((scene, index) => {
+                const photo = campaignStoryPhoto(waxId, scene);
+                const sources = index
+                  ? `data-story-src="${photo.small}" data-story-srcset="${photo.srcset}" aria-hidden="true" fetchpriority="low"`
+                  : `src="${photo.small}" srcset="${photo.srcset}" data-story-current fetchpriority="high"`;
+                return `<img class="campaign-poster" data-story-photo ${sources} sizes="${CAMPAIGN_IMAGE_SIZES}"
+                  alt="${esc(heroName + " · " + photo.label)}" width="1100" height="1100" decoding="async">`;
+              }).join("")}
             </a>
           </figure>
           <div class="campaign-story-editorial">
@@ -198,10 +211,8 @@ function mountCampaign() {
   }
   const hero = root.querySelector("[data-campaign-hero]");
   const figure = hero.querySelector(".campaign-story-figure");
-  const waxId = figure.dataset.product;
-  const openingHost = figure.querySelector(".campaign-visual");
   const pin = hero.querySelector(".campaign-story-pin");
-  const poster = hero.querySelector(".campaign-poster");
+  const photos = [...figure.querySelectorAll("[data-story-photo]")];
   const chapters = [...hero.querySelectorAll("[data-campaign-chapter]")];
   const storySteps = [...hero.querySelectorAll("[data-story-step]")];
   const storyNext = hero.querySelector("[data-story-next-label]");
@@ -211,49 +222,20 @@ function mountCampaign() {
   const goals = [...style.querySelectorAll("[data-campaign-goal]")];
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let scheduled = 0;
-  let lookX = 0;
-  let lookY = 0;
   let storyChapter = 0;
-  let opening;
-  let openingRequested = false;
-  let openingVisible = false;
 
-  async function loadOpening() {
-    if (openingRequested || motion.matches || navigator.connection?.saveData || signal.aborted) return;
-    openingRequested = true;
-    try {
-      await loadStoreVolume();
-      if (signal.aborted || motion.matches) return;
-      await loadVolumeEngine();
-      const model = await buildVolume(storyAsset(waxId, CAMPAIGN_STORY[0]), waxId);
-      if (signal.aborted || motion.matches || !model?.frameParts) return;
-      opening = createCampaignVolume();
-      opening.mount(openingHost, model, "cerrado", true, CAMPAIGN_ACCENTS[waxId]);
-      const mounted = opening;
-      openingHost.querySelector("canvas").addEventListener("webglcontextlost", () => {
-        if (opening === mounted) releaseOpening();
-      }, { once: true, signal });
-      figure.setAttribute("data-campaign-live", "");
-      schedule();
-    } catch (_) {
-      releaseOpening();
-    } finally {
-      if (!opening && motion.matches) openingRequested = false;
-    }
+  function loadStoryPhoto(index) {
+    const photo = photos[index];
+    if (!photo?.dataset.storySrc) return;
+    photo.srcset = photo.dataset.storySrcset;
+    photo.src = photo.dataset.storySrc;
+    delete photo.dataset.storySrc;
+    delete photo.dataset.storySrcset;
   }
 
-  function releaseOpening() {
-    opening?.dispose();
-    opening = undefined;
-    figure.removeAttribute("data-campaign-live");
-  }
-
-  const openingObserver = new IntersectionObserver(([entry]) => {
-    openingVisible = entry.isIntersecting;
-    if (openingVisible) loadOpening();
-    schedule();
-  });
-  openingObserver.observe(figure);
+  photos[0].decode().then(() => {
+    if (!signal.aborted && !navigator.connection?.saveData) loadStoryPhoto(1);
+  }).catch(() => {});
 
   function storyPosition() {
     const range = hero.getBoundingClientRect();
@@ -275,9 +257,15 @@ function mountCampaign() {
     storyNext.textContent = index === 0 ? campaignText("scroll") :
       (index === CAMPAIGN_STORY.length - 1 ? campaignText("discover") : campaignLocalized(CAMPAIGN_STORY[index + 1].label));
     mobileHint.textContent = "↓ " + storyNext.textContent;
-    const scene = CAMPAIGN_STORY[index];
-    poster.src = storyAsset(waxId, scene);
-    poster.alt = figure.dataset.productName + " · " + campaignLocalized(scene.label);
+    loadStoryPhoto(index);
+    photos[index].decode().then(() => {
+      if (signal.aborted || storyChapter !== index) return;
+      photos.forEach((photo, current) => {
+        photo.toggleAttribute("data-story-current", current === index);
+        photo.setAttribute("aria-hidden", String(current !== index));
+      });
+      if (!navigator.connection?.saveData) loadStoryPhoto(index + 1);
+    }).catch(() => {});
   }
 
   function update() {
@@ -285,8 +273,7 @@ function mountCampaign() {
     const { progress } = storyPosition();
     setStoryChapter(progress >= 0.91 ? 3 : progress >= 0.58 ? 2 : progress >= 0.27 ? 1 : 0);
     hero.style.setProperty("--story-progress", String(progress));
-    hero.style.setProperty("--light-x", `${50 + lookX * 4 - progress * 5}%`);
-    if (openingVisible) opening?.compose(progress, lookX, lookY);
+    hero.style.setProperty("--light-x", `${50 - progress * 5}%`);
   }
 
   function schedule() {
@@ -346,25 +333,9 @@ function mountCampaign() {
   root.addEventListener("click", click, { signal });
   header.addEventListener("click", click, { signal });
   style.addEventListener("pointerdown", playback.reset, { passive: true, signal });
-  hero.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse" || motion.matches) return;
-    const bounds = hero.getBoundingClientRect();
-    lookX = 2 * (event.clientX - bounds.left) / bounds.width - 1;
-    const frame = pin.getBoundingClientRect();
-    lookY = 2 * (event.clientY - frame.top) / frame.height - 1;
-    schedule();
-  }, { signal });
-  hero.addEventListener("pointerleave", () => { lookX = lookY = 0; schedule(); }, { signal });
   window.addEventListener("scroll", schedule, { passive: true, signal });
   window.addEventListener("resize", schedule, { signal });
   document.addEventListener("visibilitychange", schedule, { signal });
-  motion.addEventListener("change", () => {
-    if (motion.matches) {
-      if (opening) openingRequested = false;
-      releaseOpening();
-    } else if (openingVisible) loadOpening();
-    schedule();
-  }, { signal });
   schedule();
   campaignController = {
     refresh() {
@@ -373,8 +344,6 @@ function mountCampaign() {
     dispose() {
       controller.abort();
       playback.dispose();
-      openingObserver.disconnect();
-      releaseOpening();
       if (scheduled) cancelAnimationFrame(scheduled);
     },
   };

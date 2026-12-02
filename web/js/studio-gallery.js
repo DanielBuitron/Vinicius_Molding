@@ -61,6 +61,9 @@ function studioSlide(src, label, cutout = true, version = "") {
 const STUDIO_SIDE_BY_SIDE_SHAMPOOS = new Set(["shampoo-carbon", "shampoo-proteccion"]);
 
 function studioPhotographSlide(id, angle, label) {
+  if (id === "cera-kids" && ["conjunto", "detalle-real", "envase-cerrado"].includes(angle)) {
+    return studioSlide(studioPhotograph(id, angle), label, true, "?v=4");
+  }
   const revised = angle === "conjunto" || angle === "detalle-real" || (STUDIO_SIDE_BY_SIDE_SHAMPOOS.has(id) && angle === "en-caja");
   return studioSlide(studioPhotograph(id, angle), label, true, revised ? "?v=3" : "?v=2");
 }
