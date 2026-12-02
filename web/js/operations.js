@@ -366,7 +366,9 @@ function restoreFieldGps(id) {
   const cacheKey = "vm-route-points:" + VM.user?.id + ":" + id;
   let queue = [];
   try { queue = JSON.parse(sessionStorage.getItem(cacheKey) || "[]"); } catch (_) { /* fresh route */ }
-  return { id, watch: null, cacheKey, queue, lastAt: 0 };
+  const last = queue.at(-1);
+  return { id, watch: null, cacheKey, queue, lastAt: last ? Date.parse(last.at) : 0,
+    last: last ? { latitude: last.lat, longitude: last.lng } : null };
 }
 
 function setFieldGpsStatus(state, message) {
@@ -394,14 +396,16 @@ async function flushFieldGps(state) {
   }).catch((error) => {
     if (error.status >= 400 && error.status < 500) {
       pauseFieldGps(state);
-      state.queue.splice(0, points.length);
-      cacheFieldGps(state);
       setFieldGpsStatus(state, error.message);
     } else setFieldGpsStatus(state, `${state.queue.length} posiciones pendientes de sincronizar.`);
     throw error;
   }).finally(() => { state.sync = null; });
   return state.sync;
 }
+
+window.addEventListener("online", () => {
+  if (fieldGps) flushFieldGps(fieldGps).catch(() => {});
+});
 
 function toggleFieldGps(id, startedAt) {
   if (!navigator.geolocation || !window.isSecureContext) throw new Error("Abre el panel por HTTPS para compartir ubicación.");
@@ -604,10 +608,17 @@ async function submitFieldForm(form, data, submitter) {
       data.estimateMinutes = Number(data.estimateMinutes);
       if (id) data.action = "reenviar";
     } else data.action ||= submitter?.value;
-    if (data.action === "finalizar" && fieldGps?.id === id) {
-      pauseFieldGps(fieldGps);
-      setFieldGpsStatus(fieldGps, "Sincronizando el recorrido antes de cerrar.");
-      while (fieldGps?.queue.length) await flushFieldGps(fieldGps);
+    if (data.action === "finalizar") {
+      const gps = fieldGps?.id === id ? fieldGps : restoreFieldGps(id);
+      pauseFieldGps(gps);
+      if (gps.queue.length) {
+        setFieldGpsStatus(gps, "Sincronizando el recorrido antes de cerrar.");
+        try {
+          while (gps.queue.length) await flushFieldGps(gps);
+        } catch (error) {
+          throw new Error(`Quedan ${gps.queue.length} posiciones por guardar. ${error.status ? error.message : "Recupera la conexión y vuelve a finalizar la ruta."}`);
+        }
+      }
     }
   } else if (kind === "field-calendar-link") {
     endpoint = FIELD_API + "/receivables/calendar";

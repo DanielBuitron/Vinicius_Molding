@@ -174,6 +174,62 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual([item.get_filename() for item in message.iter_attachments()], ["frente.jpg", "detalle.png", "uso.mp4"])
 
 class WhatsAppTests(unittest.TestCase):
+    def test_catalog_image_intents_use_real_product_views(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"):
+            products = server.SEED_PRODUCTS
+            expected = server.WEB / "assets/estudio/fotografias/shampoo-proteccion-en-caja.webp"
+            cases = (
+                ("Mándame fotos del shampoo blanco", None, "shampoo-proteccion", 3),
+                ("Foto de la caja del shampoo protección capilar", None, "shampoo-proteccion", 1),
+                ("¿Y la caja?", "shampoo-proteccion", "shampoo-proteccion", 1),
+                ("¿Otra foto?", "shampoo-proteccion", "shampoo-proteccion", 1),
+                ("¿Me sirve la cera moldeadora con cabello fino? Envíame una foto", None, "cera-brillo", 1),
+            )
+            for question, context, product_id, count in cases:
+                with self.subTest(question=question):
+                    answer = server.wa_bot_answer(question, products, "0000000000", context)
+                    self.assertEqual(answer["productId"], product_id)
+                    self.assertEqual(len(answer["media"]), count)
+                    for attachment in answer["media"]:
+                        self.assertEqual(attachment["mimetype"], "image/jpeg")
+                        self.assertTrue(Path(attachment["path"]).is_file())
+                    if "foto de la caja" in question.lower():
+                        self.assertEqual(answer["media"][0]["path"], str(product_photos.whatsapp_image(expected, Path(folder))))
+            answer = server.wa_bot_answer("Foto de la seda", products, "0000000000", "cera-brillo")
+            self.assertFalse(answer["media"])
+            answer = server.wa_bot_answer("Foto del reverso de la cera moldeadora", products, "0000000000")
+            self.assertIn("no encuentro", answer["reply"])
+            self.assertFalse(answer["media"])
+
+    def test_price_clarifies_ambiguous_products_and_missing_price(self):
+        products = [*server.SEED_PRODUCTS, {"id": "tonico-23", "name": "Tónico minoxidil 23%", "price": 0}]
+        answer = server.wa_bot_answer("Cuánto cuesta el tónico minoxidil", products, "0000000000")
+        self.assertIn("12.5%", answer["reply"])
+        self.assertIn("23%", answer["reply"])
+        self.assertNotIn("$0", answer["reply"])
+        self.assertFalse(answer["media"])
+        answer = server.wa_bot_answer("Precio del minoxidil 23%", products, "0000000000")
+        self.assertIn("Precio por confirmar", answer["reply"])
+        answer = server.wa_bot_answer("¿Envían a Palmira?", products, "0000000000")
+        self.assertIn("envíos desde Cali", answer["reply"])
+        self.assertFalse(answer["media"])
+
+    def test_cloud_auto_reply_uploads_and_sends_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "foto.jpg"
+            path.write_bytes(b"synthetic-jpeg")
+            settings = {"phoneNumberId": "demo", "token": "demo"}
+            media = [{"type": "image", "path": str(path), "mimetype": "image/jpeg", "caption": "Shampoo"}]
+            with patch.object(campaigns, "meta_request", side_effect=[
+                {"messages": [{"id": "text"}]}, {"id": "uploaded"}, {"messages": [{"id": "photo"}]},
+            ]) as send:
+                self.assertEqual(server.wa_graph_reply(settings, "57 300 000 0000", "Te comparto la foto.", media), 1)
+            text, upload, image = [call.args for call in send.call_args_list]
+            self.assertEqual(json.loads(text[2])["type"], "text")
+            self.assertEqual(upload[1], "media")
+            self.assertIn(b"synthetic-jpeg", upload[2])
+            self.assertEqual(json.loads(image[2])["image"], {"id": "uploaded", "caption": "Shampoo"})
+
     def test_prefers_use_cases_and_qualifications(self):
         cases = [
             ("Hola, ¿para qué sirve la cera moldeadora?", None, "brillo medio"),

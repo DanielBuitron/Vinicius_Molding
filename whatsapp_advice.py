@@ -37,7 +37,7 @@ def recommendation(question):
 
 
 def store_answer(question):
-    if re.search(r"\b(envio[s]?|entreg[a-z]*|domicilio[s]?|despacho)\b", question):
+    if re.search(r"\b(envio[s]?|envian|envias|entreg[a-z]*|domicilio[s]?|despacho)\b", question):
         return "Coordinamos los envíos desde Cali. Dime tu ciudad o municipio y te ayudamos a confirmar la cobertura, el costo y el tiempo de entrega."
     if re.search(r"\b(pago[s]?|pagar|tarjeta[s]?|transferencia|contraentrega)\b", question):
         return "Puedes revisar el catálogo, armar el carrito y enviarnos el pedido por WhatsApp. El equipo te confirma los medios de pago disponibles para ese pedido."

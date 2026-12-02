@@ -1022,16 +1022,21 @@ def wa_money(value):
     return "$" + f"{n:,}".replace(",", ".")
 
 
+def wa_catalog_price(product):
+    price = wa_money(product.get("price"))
+    return f"{price} COP" if price != "$0" else "Precio por confirmar"
+
+
 def wa_product_file(product):
-    raw = str((product or {}).get("image") or "").replace("\\", "/").lstrip("/")
+    raw = str((product or {}).get("image") or "").split("?", 1)[0].replace("\\", "/").lstrip("/")
     candidates = []
-    if raw:
+    if product_photos.PHOTO_PATH.fullmatch(raw):
         candidates.append(WEB / raw)
         stem = (WEB / raw).with_suffix("")
         for ext in (".jpg", ".jpeg", ".png", ".webp"):
             candidates.append(Path(str(stem) + ext))
     pid = str((product or {}).get("id") or "").strip()
-    if pid:
+    if re.fullmatch(r"[a-z0-9_-]+", pid):
         for ext in (".jpg", ".jpeg", ".png", ".webp"):
             candidates.append(WEB / "assets" / "products" / (pid + ext))
     seen = set()
@@ -1059,19 +1064,9 @@ WA_CATEGORY_HINTS = {
 }
 
 
-WA_CATEGORY_TITLES = {
-    "molding": "Estas son las ceras y fijadores",
-    "kits": "Estos son los kits y combos",
-    "limpieza": "Estos son los de limpieza",
-    "tratamiento": "Estos son los tratamientos",
-    "kids": "Esta es la línea kids",
-    "cuerpo": "Estos son los de cuerpo",
-}
-
-
 def wa_match_category(q):
     for cat, hints in WA_CATEGORY_HINTS.items():
-        if any(h in q for h in hints):
+        if any(f" {hint} " in f" {q} " for hint in hints):
             return cat
     return ""
 
@@ -1086,7 +1081,7 @@ def wa_list_products(products, title="Estos son"):
         lines.append("• %s · %s · %s" % (
             item.get("name") or "",
             item.get("size") or "",
-            wa_money(item.get("price")),
+            wa_catalog_price(item),
         ))
     lines.append("¿De cuál te mando foto o te agrego una?")
     return "\n".join(lines)
@@ -1159,6 +1154,50 @@ def wa_find_product(q, products, last_id=None):
         if hit:
             return hit, 2
     return None, 0
+
+
+WA_CATALOG_ALIASES = {
+    "cera-fibra": ("cera fibra", "cera de fibra", "cera morada"),
+    "cera-brillo": ("cera brillo", "brillo medio", "moldeadora", "cera roja"),
+    "cera-kids": ("kids", "cera para ninos", "cera infantil"),
+    "pasta": ("pasta moldeadora", "pasta fijadora"),
+    "pomada": ("pomada", "pomada mate"),
+    "gel-cubre-canas": ("cubre canas", "cubrecanas"),
+    "shampoo-proteccion": ("shampoo proteccion", "champu proteccion", "shampoo blanco", "shampoo anticaida", "proteccion capilar"),
+    "shampoo-carbon": ("shampoo carbon", "shampoo negro", "shampoo anticaspa", "champu anticaspa", "carbon activo", "anticaspa"),
+    "tonico": ("tonico organico",),
+    "tonico-minoxidil": ("minoxidil 12 5", "minoxidil 12"),
+    "tonico-23": ("minoxidil 23",),
+    "serum-barba": ("serum", "serum barba", "serum para barba"),
+    "splash": ("splash", "body splash"),
+    "shaving-gel": ("shaving gel", "gel de afeitar"),
+}
+
+
+def wa_catalog_matches(q, products):
+    matches = []
+    for product in products:
+        identifier = "" if product["id"] in ("tonico", "tonico-minoxidil") else wa_norm(product["id"])
+        aliases = (*WA_CATALOG_ALIASES.get(product["id"], ()), wa_norm(product.get("name")),
+                   wa_norm(product.get("sku")), identifier)
+        for alias in set(aliases) - {""}:
+            for hit in re.finditer(r"\b" + re.escape(alias) + r"\b", q):
+                matches.append((hit.start(), hit.end(), product["id"]))
+    kept = {pid for start, end, pid in matches if not any(
+        other_start <= start and end <= other_end and other_end - other_start > end - start
+        for other_start, other_end, _ in matches
+    )}
+    if not kept and re.search(r"\bminoxidil\b", q):
+        return [product for product in products if "minoxidil" in wa_norm(product.get("name"))]
+    return [product for product in products if product["id"] in kept]
+
+
+def wa_catalog_group(q, products, category):
+    for pattern, title in ((r"\b(champus?|shampoos?)\b", "shampoo"), (r"\btonicos?\b", "tonico"),
+                           (r"\bceras?\b", "cera")):
+        if re.search(pattern, q):
+            return [product for product in products if wa_norm(product.get("name")).startswith(title + " ")]
+    return wa_products_in_category(products, category)
 
 
 def wa_product_caption(product):
@@ -1548,7 +1587,7 @@ def wa_quote_pdf(cart, customer_name="", customer_phone="", ref=""):
 
 def wa_site_url():
     cfg = read_config()
-    return (cfg.get("publicSiteUrl") or "https://danielbuitron.github.io/Vinicius_Molding").rstrip("/")
+    return (cfg.get("publicSiteUrl") or "https://viniciusmolding.com").rstrip("/")
 
 
 def wa_shop_url(token):
@@ -1594,33 +1633,73 @@ def wa_bridge_deliver(phone, jid, text="", media=None):
     return bridge_request("/send", method="POST", body=payload, timeout=90)
 
 
-def wa_append_product_image(result, product):
-    image = wa_product_file(product)
+WA_PHOTO_VIEWS = (
+    (r"\b(cajas?|empaque)\b", ("en-caja", "caja")),
+    (r"\b(cerrad[oa]s?|tapa)\b", ("envase-cerrado",)),
+    (r"\b(reverso|atras|trasera|posterior)\b", ("reverso",)),
+    (r"\b(abiert[oa]s?|contenido|textura)\b", ("detalle-real", "conjunto")),
+    (r"\b(lado|perfil|angulo|perspectiva)\b", ("tres-cuartos",)),
+)
+
+
+def wa_append_product_image(result, product, image=None):
+    image = image or wa_product_file(product)
     if image is None:
         return False
     if image.suffix.lower() == ".webp":
-        image = product_photos.whatsapp_image(image, DATA.parent)
+        try:
+            image = product_photos.whatsapp_image(image, DATA.parent)
+        except (OSError, ValueError):
+            return False
+    if any(item["path"] == str(image) for item in result["media"]):
+        return False
     result.setdefault("media", []).append({
         "type": "image",
         "path": str(image),
-        "caption": "%s · %s · %s" % (
-            product.get("name") or "",
-            product.get("size") or "",
-            wa_money(product.get("price")),
-        ),
+        "caption": " · ".join(filter(None, (product.get("name"), product.get("size"), wa_catalog_price(product)))),
         "mimetype": "image/jpeg" if image.suffix.lower() in (".jpg", ".jpeg") else "image/png",
     })
     return True
 
 
-def wa_attach_product_image(result, product, reply=None):
+def wa_attach_product_image(result, product, reply=None, question=""):
     result["productId"] = product.get("id")
-    ok = wa_append_product_image(result, product)
-    if not ok:
-        result["reply"] = reply or ("Ese producto no tiene foto ahora. ¿Te lo cotizo igual?")
-        return False
-    result["reply"] = reply or ("Aquí tienes %s ✨ Si quieres agregarlo, dime “quiero 1”." % (product.get("name") or "el producto"))
-    return True
+    requested = next((angles for pattern, angles in WA_PHOTO_VIEWS if re.search(pattern, question)), ())
+    alternative = bool(re.search(r"\b(otra|otras|otro angulo)\b", question)) and not requested
+    multiple = bool(re.search(r"\b(fotos|imagenes|otras|angulos)\b", question))
+    album = product.get("photos") or []
+    if not isinstance(album, list):
+        album = []
+    angles = requested or ("en-caja", "caja", "envase-cerrado", "reverso", "detalle-real", "conjunto", "tres-cuartos")
+    if not requested and product["id"] in ("shampoo-proteccion", "shampoo-carbon"):
+        angles = ("en-caja", "reverso")
+    prefix = f"assets/estudio/fotografias/{product['id']}-"
+    paths = [prefix + angle + ".webp" for angle in angles]
+    if requested:
+        photos = [path for path in album if isinstance(path, str) and path.split("?", 1)[0] in paths] or paths
+    else:
+        photos = [product.get("image"), *album]
+        if multiple or alternative:
+            photos += paths
+    cover = (product.get("image") or "").split("?", 1)[0]
+    for path in dict.fromkeys(path for path in photos if isinstance(path, str)):
+        clean = path.split("?", 1)[0]
+        if alternative and clean == cover:
+            continue
+        image = WEB / clean
+        if product_photos.PHOTO_PATH.fullmatch(clean) and image.is_file():
+            wa_append_product_image(result, product, image)
+            if len(result["media"]) >= (4 if multiple and not requested else 1):
+                break
+    if not result["media"] and not (requested or alternative):
+        wa_append_product_image(result, product)
+    name = product.get("name") or "el producto"
+    if not result["media"]:
+        message = f"Por ahora no encuentro esa foto de {name}. Si quieres, te ayudo con la presentación o el modo de uso."
+    else:
+        message = f"Te comparto {'las fotos' if len(result['media']) > 1 else 'la foto'} de {name}."
+    result["reply"] = ((reply + "\n") if reply else "") + message
+    return bool(result["media"])
 
 
 def wa_attach_category_gallery(result, products, limit=8):
@@ -1696,10 +1775,6 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "pauseBot": False,
     }
     category = wa_match_category(q)
-    specific_product = bool(re.search(
-        r"\b(fibra|brillo|moldeadora|pomada|pasta|kids|shampoo|champu|tonico|serum|cubre|canas|minoxidil|kit|carbon|barba|splash|afeitar|ducha|organico|restaurador|crecimiento)\b",
-        q,
-    ))
     browse_intent = bool(re.search(
         r"\b(ver|mira|mirar|muestra|ensena|indica|mostrar|mostrarles|pasa|manda|envia|fotos?|imagen|imagenes|picture)\b",
         q,
@@ -1709,10 +1784,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         or "todo el catalogo" in q
         or (("ver todo" in q or "muestra todo" in q) and "cotiz" not in q)
     ) and "cotiz" not in q
-    wants_image = any(k in q for k in (
-        "foto", "fotos", "imagen", "imagenes", "image", "picture", "muestra", "ensena",
-        "manda", "envia", "pasa foto", "pasa la foto", "mandame foto", "enviame foto",
-    )) or (browse_intent and category)
+    wants_image = bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", q))
     retry_image = any(k in q for k in (
         "no veo", "no me llega", "no llego", "no llega", "sin foto",
         "no aparece", "no salio", "otra vez la foto", "reenvia", "reenviar",
@@ -1721,7 +1793,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "tipos", "tipo", "cuales", "que tienen", "que manejan", "manejan", "ofrecen",
         "hay", "opciones", "variedades", "lineas", "indica", "diga", "dime que",
         "que venden", "que productos", "lista",
-    )) or (browse_intent and category and not specific_product)
+    ))
     wants_quote = any(k in q for k in (
         "cotizacion", "cotizar", "cotiza", "presupuesto", "confirmar pedido",
         "confirma pedido", "cerrar pedido", "enviar cotizacion", "pdf cotizacion", "manda pdf", "envia pdf", "el pdf",
@@ -1802,35 +1874,53 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         return result
 
     store_reply = whatsapp_advice.store_answer(q)
-    if store_reply and not explicit_add and not wants_image:
+    if store_reply and not explicit_add and not re.search(r"\b(fotos?|imagen(?:es)?)\b", q):
         result["reply"] = store_reply
         return result
-    if asks_price and not wants_list:
-        best, score = wa_find_product(q, products, last_product_id)
-        if best and (score >= 5 or best["id"] == last_product_id):
-            result["productId"] = best["id"]
-            price = wa_money(best.get("price"))
-            result["reply"] = f"{best['name']} cuesta {price} COP. Si quieres, te explico cómo se usa."
+    matches = wa_catalog_matches(q, products)
+    last = next((product for product in products if product["id"] == last_product_id), None)
+    group = wa_catalog_group(q, products, category)
+    target = matches[0] if len(matches) == 1 else None
+    photo_request = wants_image or retry_image or (browse_intent and (target or group))
+    followup = not matches and not group and bool(re.fullmatch(
+        r"(?:(?:y|me|puedes|por favor|la|el|una|unas|las|otra|otras|manda|envia|pasa|muestra|ensena|"
+        r"foto|fotos|imagen|imagenes|de|del|su|sus|ver|caja|reverso|contenido|cerrado|cerrada|otra vez|"
+        r"angulo|angulos|cuanto|cuesta|vale|precio|tiene|y de ese)\b\s*)+", q))
+    if not target and (followup or (retry_image and not matches and not group)):
+        target = last
+    if target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS):
+        photo_request = True
+
+    if asks_advice and not explicit_add and not asks_price:
+        if len(matches) > 1:
+            result["reply"] = wa_list_products(matches, "Hay varias presentaciones")
             return result
-    if asks_advice and not explicit_add and not wants_image:
-        best, score = wa_find_product(q, products)
-        explicit_name = best and (wa_norm(best.get("name") or "") in q or re.search(
-            r"\b(moldeadora|cera de fibra|cera fibra|pomada|pasta|cubre canas|shampoo|tonico|serum|minoxidil|splash|ducha)\b", q))
-        explicit = best if explicit_name and score >= 5 else None
-        context = next((row for row in products if row["id"] == last_product_id), None) if not explicit else None
-        result["reply"], selected = whatsapp_advice.product_answer(q, products, explicit, context)
+        result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None)
         if selected:
             result["productId"] = selected["id"]
+            if photo_request:
+                wa_attach_product_image(result, selected, reply=result["reply"], question=q)
         return result
 
-    # Categoría abierta: listar + fotos (no si ya nombró un producto concreto)
-    if category and not specific_product and (wants_list or (browse_intent and not wants_add)):
-        group = wa_products_in_category(products, category)
-        if group:
-            title = WA_CATEGORY_TITLES.get(category, "Estos son")
-            result["reply"] = wa_list_products(group, title) + "\nTe mando las fotos ahora."
-            wa_attach_category_gallery(result, group)
+    if asks_price or photo_request or wants_list:
+        if target and not (wants_list and not matches and group):
+            result["productId"] = target["id"]
+            price = f"{target['name']} · {wa_catalog_price(target)}." if asks_price else None
+            if photo_request:
+                wa_attach_product_image(result, target, reply=price, question=q)
+            else:
+                result["reply"] = price or wa_list_products([target])
             return result
+        options = matches or group
+        if options:
+            result["reply"] = wa_list_products(options, "Estas son las opciones del catálogo")
+            if photo_request and not re.search(r"\b(una|la) foto (?:del?|de la)\b", q):
+                wa_attach_category_gallery(result, options)
+        elif asks_price and wants_list:
+            result["reply"] = wa_list_products(products[:18], "Precios del catálogo")
+        else:
+            result["reply"] = "Claro. ¿De cuál producto necesitas " + ("el precio?" if asks_price else "la foto?")
+        return result
 
     if wants_add:
         items = wa_extract_cart_items(q, products, last_product_id)
@@ -1843,62 +1933,14 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             result["reply"] = "Listo, agregué %s.\n%s\nCuando quieras el PDF escribe “cotización”." % (added, wa_cart_text(cart))
             return result
 
-    best, score = wa_find_product(q, products, last_product_id)
-    if wants_image or retry_image:
-        target = best if score >= 3 or (specific_product and score >= 2) else None
-        if target is None and last_product_id and not category:
-            target = next((item for item in (products or []) if item.get("id") == last_product_id), None)
-        if target is None and category and not specific_product:
-            group = wa_products_in_category(products, category)
-            if group:
-                result["reply"] = wa_list_products(group, WA_CATEGORY_TITLES.get(category, "Estos son")) + "\nTe mando las fotos."
-                wa_attach_category_gallery(result, group)
-                return result
-        if target is None and category and specific_product:
-            group = wa_products_in_category(products, category)
-            if len(group) == 1:
-                target = group[0]
-        if target is None:
-            result["reply"] = "Claro, ¿de cuál producto te mando la foto?"
-            return result
-        reply = "Aquí tienes %s ✨ Si quieres agregarlo, dime “quiero 1”." % (target.get("name") or "el producto")
-        if retry_image:
-            reply = "Te la reenvío ✨ Aquí tienes %s. Si quieres agregarlo, dime “quiero 1”." % (target.get("name") or "el producto")
-        wa_attach_product_image(result, target, reply=reply)
+    if target:
+        wa_attach_product_image(result, target, reply=target["name"] + " · " + wa_catalog_price(target))
         return result
 
-    if best and score >= 5 and not wants_list:
-        result["productId"] = best.get("id")
-        result["reply"] = "%s · %s · %s\nTe mando la foto." % (
-            best.get("name") or "",
-            best.get("size") or "",
-            wa_money(best.get("price")),
-        )
-        wa_attach_product_image(result, best, reply=result["reply"])
+    if matches or group:
+        result["reply"] = wa_list_products(matches or group)
         return result
 
-    if category:
-        group = wa_products_in_category(products, category)
-        if group:
-            result["reply"] = wa_list_products(group, WA_CATEGORY_TITLES.get(category, "Estos son")) + "\nTe mando las fotos."
-            wa_attach_category_gallery(result, group)
-            return result
-
-    if best and score >= 3:
-        result["productId"] = best.get("id")
-        result["reply"] = "%s · %s · %s\nTe mando la foto. Si quieres, dime “quiero 1”." % (
-            best.get("name") or "",
-            best.get("size") or "",
-            wa_money(best.get("price")),
-        )
-        wa_attach_product_image(result, best, reply=result["reply"])
-        return result
-
-    if any(k in q for k in ("precio", "cuesta", "cuanto", "valores", "vale")):
-        result["reply"] = "Precios:\n" + "\n".join(
-            ["• %s %s" % (item.get("name"), wa_money(item.get("price"))) for item in (products or [])[:18]]
-        )
-        return result
     if any(k in q for k in ("envio", "entrega", "domicilio", "cali")) and "enviar" not in q:
         result["reply"] = "Coordinamos entrega desde Cali. ¿Para qué ciudad sería?"
         return result
@@ -1932,19 +1974,42 @@ def wa_bot_reply(text, products, phone, last_product_id=None, cart=None, custome
 
 
 def wa_graph_send(phone_number_id, token, to_phone, body):
-    url = "https://graph.facebook.com/v21.0/%s/messages" % urllib.parse.quote(phone_number_id)
-    payload = json.dumps({
+    return wa_graph_message({"phoneNumberId": phone_number_id, "token": token}, to_phone, "text", {
+        "preview_url": False, "body": body,
+    })
+
+
+def wa_graph_message(settings, to_phone, kind, content):
+    payload = {
         "messaging_product": "whatsapp",
         "to": "".join(ch for ch in str(to_phone) if ch.isdigit()),
-        "type": "text",
-        "text": {"preview_url": False, "body": body},
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, method="POST", headers={
-        "Authorization": "Bearer " + token,
-        "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(req, timeout=20) as response:
-        return json.loads(response.read().decode("utf-8"))
+        "type": kind,
+        kind: content,
+    }
+    response = campaigns.meta_request(settings, "messages", json.dumps(payload).encode("utf-8"), "application/json")
+    if not response.get("messages"):
+        raise ValueError("Meta no confirmó la recepción del mensaje.")
+    return response
+
+
+def wa_graph_reply(settings, to_phone, text, media):
+    wa_graph_message(settings, to_phone, "text", {"preview_url": False, "body": text})
+    sent = 0
+    for item in media:
+        try:
+            path = Path(item["path"])
+            kind = item["type"]
+            media_id = campaigns.upload_meta_file(settings, path, item["mimetype"])
+            content = {"id": media_id, "caption": str(item.get("caption") or "")[:1024]}
+            if kind == "document":
+                content["filename"] = item.get("filename") or path.name
+            wa_graph_message(settings, to_phone, kind, content)
+            sent += 1
+        except (OSError, ValueError):
+            print("WhatsApp Cloud: no se pudo entregar un adjunto.", flush=True)
+    if sent < len(media):
+        wa_graph_message(settings, to_phone, "text", {"body": "Algunos adjuntos no pudieron enviarse. Puedes pedírmelos otra vez."})
+    return sent
 
 
 def wompi_base(public_key):
@@ -3426,17 +3491,17 @@ class Handler(BaseHTTPRequestHandler):
                                 "text": note,
                                 "at": now_iso(),
                                 "bot": True,
-                                "hasFile": False,
+                                "hasFile": bool(media),
                             })
-                            replies.append((sender, bot_id, text, note, answer.get("modelFacts")))
+                            replies.append((sender, bot_id, text, note, answer.get("modelFacts"), media))
             save_store(store)
         if api["token"] and api["phoneNumberId"]:
-            for to_phone, bot_id, question, note, facts in replies:
+            for to_phone, bot_id, question, note, facts, media in replies:
                 try:
                     answer = wa_model_reply(to_phone, bot_id, question, facts, note) if facts else note
-                    wa_graph_send(api["phoneNumberId"], api["token"], to_phone, answer)
-                except Exception:
-                    pass
+                    wa_graph_reply(api, to_phone, answer, media)
+                except (OSError, ValueError):
+                    print("WhatsApp Cloud: no se pudo entregar la respuesta.", flush=True)
         self.send_json(200, {"ok": True})
 
     def whatsapp_admin_get(self):

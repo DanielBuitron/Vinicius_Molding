@@ -188,14 +188,19 @@ def deliver_whatsapp(job, recipient, settings, media=None):
 
 
 def upload_whatsapp_media(settings, folder, item):
+    return upload_meta_file(settings, media_file(folder, item["id"]), item["mime"])
+
+
+def upload_meta_file(settings, path, mime):
     boundary = "Vinicius" + secrets.token_hex(12)
+    extension = mime.split("/", 1)[1]
     prefix = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="messaging_product"\r\n\r\nwhatsapp\r\n'
-        f'--{boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\n{item["mime"]}\r\n'
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="campana.{item["mime"].split("/")[1]}"\r\n'
-        f'Content-Type: {item["mime"]}\r\n\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="type"\r\n\r\n{mime}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="vinicius.{extension}"\r\n'
+        f'Content-Type: {mime}\r\n\r\n'
     ).encode("ascii")
-    data = prefix + media_file(folder, item["id"]).read_bytes() + f"\r\n--{boundary}--\r\n".encode("ascii")
+    data = prefix + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode("ascii")
     result = meta_request(settings, "media", data, "multipart/form-data; boundary=" + boundary)
     media_id = result.get("id")
     if not isinstance(media_id, str) or not media_id:

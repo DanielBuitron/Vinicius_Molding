@@ -78,8 +78,10 @@ function studioSlide(src, label, cutout = true, version = "") {
   return { src: src + version, small: src.replace(/\.webp$/, "-480.webp") + version, label: t("gallery." + label), cutout };
 }
 
+const STUDIO_SIDE_BY_SIDE_SHAMPOOS = new Set(["shampoo-carbon", "shampoo-proteccion"]);
+
 function studioPhotographSlide(id, angle, label) {
-  const revised = angle === "conjunto" || angle === "detalle-real" || (id === "shampoo-carbon" && angle === "en-caja");
+  const revised = angle === "conjunto" || angle === "detalle-real" || (STUDIO_SIDE_BY_SIDE_SHAMPOOS.has(id) && angle === "en-caja");
   return studioSlide(studioPhotograph(id, angle), label, true, revised ? "?v=3" : "?v=2");
 }
 
@@ -92,7 +94,7 @@ function studioPhotoChoices(id) {
   if (!cover) return [];
   if (STUDIO_BOTTLE_PHOTOS.has(id)) {
     const photos = [studioCatalogShot(id, "frente", "front")];
-    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", id === "shampoo-carbon" ? "boxWithBottle" : "inBox", "box"));
+    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", STUDIO_SIDE_BY_SIDE_SHAMPOOS.has(id) ? "boxWithBottle" : "inBox", "box"));
     photos.push(studioCatalogShot(id, "reverso", id === "serum-barba" ? "boxRear" : "rear", "rear"));
     return photos;
   }
