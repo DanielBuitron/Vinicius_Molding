@@ -79,7 +79,7 @@ function studioSlide(src, label, cutout = true, version = "") {
 }
 
 function studioPhotographSlide(id, angle, label) {
-  return studioSlide(studioPhotograph(id, angle), label, true, "?v=2");
+  return studioSlide(studioPhotograph(id, angle), label, true, angle === "conjunto" ? "?v=3" : "?v=2");
 }
 
 function studioCatalogShot(id, angle, label, quick = label) {
