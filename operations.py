@@ -104,12 +104,22 @@ def owned(rows, actor):
     return [row for row in rows if can_review(actor) or row["advisorId"] == actor["id"]]
 
 
+def field_location(body, kind_key, city_key):
+    kind = body.get(kind_key) or "ciudad"
+    if kind not in ("ciudad", "pueblo", "ciudad-zona"):
+        raise OperationError(400, "Selecciona Ciudad o Municipio.")
+    zone = text(body, "zone", 20) if kind != "pueblo" else ""
+    if kind == "ciudad-zona" or zone:
+        zone = next((value for value in ZONES if value.casefold() == zone.casefold()), "")
+        if not zone:
+            raise OperationError(400, "Selecciona Norte, Sur, Oriente u Occidente.")
+    return {"kind": "pueblo" if kind == "pueblo" else "ciudad",
+            city_key: text(body, city_key, 100, required=True),
+            "department": text(body, "department", 100), "zone": zone}
+
+
 def proposal(body):
-    kind = body.get("kind")
-    zone = body.get("zone") if kind == "ciudad" else ""
-    if kind not in ("ciudad", "pueblo") or (kind == "ciudad" and zone not in ZONES):
-        raise OperationError(400, "Selecciona Ciudad o Pueblo y, para una ciudad, su zona.")
-    return {"kind": kind, "locality": text(body, "locality", 100, required=True), "zone": zone,
+    return {**field_location(body, "kind", "locality"),
             "estimateMinutes": integer(body, "estimateMinutes", 1, 1440)}
 
 
@@ -140,17 +150,29 @@ def record_action(store, actor, route, action, at, note=""):
     audit(store, actor, "ruta." + action, route["id"])
 
 
+def customer_sites(store):
+    return [site for customer in store.get("fieldCustomers", []) for site in customer["sites"]]
+
+
+def route_stop(site):
+    return {key: site[key] for key in ("id", "name", "address", "city", "department", "zone") if key in site}
+
+
 def create_route(store, actor, body):
     site = None
     if body.get("siteId"):
-        sites = [site for row in owned(store.get("fieldCustomers", []), actor) for site in row["sites"]]
-        site = find(sites, body["siteId"], "Sede no encontrada.")
-        body = {**body, "kind": site.get("kind", "ciudad"), "locality": site["city"]}
+        site = find(customer_sites(store), body["siteId"], "Sede no encontrada.")
+        kind = site.get("kind", "ciudad")
+        if kind == "ciudad" and body.get("kind") == "ciudad-zona":
+            kind = "ciudad-zona"
+        body = {**body, "kind": kind, "locality": site["city"],
+                "department": site.get("department") or body.get("department", ""),
+                "zone": body.get("zone", site.get("zone", ""))}
     route = {**proposal(body), "id": secrets.token_hex(12), "advisorId": actor["id"], "advisorName": actor["name"],
              "status": "propuesta", "createdAt": stamp(), "stops": [], "points": [], "history": []}
     record_action(store, actor, route, "proponer", route["createdAt"])
     if site:
-        route["stops"].append({key: site[key] for key in ("id", "name", "address")})
+        route["stops"].append(route_stop(site))
         record_action(store, actor, route, "agregar-parada", route["createdAt"], site["name"])
     store.setdefault("fieldRoutes", []).insert(0, route)
     return route_detail(route)
@@ -174,11 +196,10 @@ def change_route(store, actor, route, body):
         if action == "reenviar" and state == "observada":
             route.update(proposal(body), status="propuesta")
         elif action == "agregar-parada" and state in ("propuesta", "observada", "aprobada", "en_curso"):
-            sites = [site for client in owned(store.get("fieldCustomers", []), actor) for site in client["sites"]]
-            site = find(sites, body.get("siteId"), "Sede no encontrada.")
+            site = find(customer_sites(store), body.get("siteId"), "Sede no encontrada.")
             if any(stop["id"] == site["id"] for stop in route["stops"]):
                 raise OperationError(409, "Esa sede ya está en la ruta.")
-            route["stops"].append({"id": site["id"], "name": site["name"], "address": site["address"]})
+            route["stops"].append(route_stop(site))
             note = site["name"]
         elif action == "iniciar" and state == "aprobada":
             route.update(status="en_curso", startedAt=at)
@@ -259,12 +280,21 @@ def phone_key(value):
 
 
 def customer_site(body):
-    kind = body.get("localityKind") or "ciudad"
-    if kind not in ("ciudad", "pueblo"):
-        raise OperationError(400, "Selecciona Ciudad o Pueblo.")
     return {"id": secrets.token_hex(12), "name": text(body, "business", 100, required=True),
-            "address": text(body, "address", 170, required=True), "city": text(body, "city", 100, required=True),
-            "kind": kind, "contact": text(body, "contact", 90)}
+            "address": text(body, "address", 170, required=True), **field_location(body, "localityKind", "city"),
+            "contact": text(body, "contact", 90)}
+
+
+def can_review_customer_activity(customer, actor):
+    creator = customer.get("createdBy") or customer.get("advisorId")
+    return can_review(actor) or creator == actor["id"]
+
+
+def customer_view(customer, actor):
+    fields = ("id", "name", "documentType", "document", "phone", "email", "createdAt", "sites")
+    if can_review_customer_activity(customer, actor):
+        fields += ("allowWhatsAppCampaigns", "allowEmailCampaigns", "collectionChannel")
+    return {key: customer[key] for key in fields if key in customer}
 
 
 def create_customer(store, actor, body):
@@ -279,13 +309,9 @@ def create_customer(store, actor, body):
     rows = store.setdefault("fieldCustomers", [])
     if any((row["documentType"] == doc_type and row["document"].upper() == document.upper()) or row["phone"] == phone for row in rows):
         raise OperationError(409, "Ya existe una ficha con ese documento o teléfono.")
-    owner = actor
-    if can_review(actor) and body.get("advisorId"):
-        owner = find([user for user in store["users"] if user["role"] == "asesor" and user.get("active", True)],
-                     body["advisorId"], "Asesor activo no encontrado.")
     customer = {"id": secrets.token_hex(12), "name": text(body, "name", 100, required=True), "documentType": doc_type,
-                "document": document, "phone": phone, "email": email, "advisorId": owner["id"],
-                "advisorName": owner["name"], "createdAt": stamp(), "sites": [customer_site(body)]}
+                "document": document, "phone": phone, "email": email, "createdBy": actor["id"],
+                "createdAt": stamp(), "sites": [customer_site(body)]}
     set_contact_permissions(customer, body)
     rows.insert(0, customer)
     audit(store, actor, "cliente.crear", customer["id"])

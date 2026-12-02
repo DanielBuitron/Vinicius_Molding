@@ -42,7 +42,7 @@ def customer_channel(customer, value):
 def calendar_entries(store, actor=None):
     customers = store.get("fieldCustomers", [])
     if actor is not None:
-        customers = operations.owned(customers, actor)
+        customers = [row for row in customers if operations.can_review_customer_activity(row, actor)]
     customers = {row["id"]: row for row in customers}
     dues, reviews, undated = [], [], []
     for order in store.get("fieldOrders", []):

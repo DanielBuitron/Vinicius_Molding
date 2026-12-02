@@ -96,7 +96,7 @@ class FieldOperationsTests(unittest.TestCase):
 
     def test_city_route_review_stops_and_position_retry(self):
         path = "/api/operations/routes"
-        proposal = {"kind": "ciudad", "locality": "Cali", "estimateMinutes": 150}
+        proposal = {"kind": "ciudad-zona", "department": "Valle del Cauca", "locality": "Cali", "estimateMinutes": 150}
         self.request("POST", path, self.advisor, proposal, 400)
         proposal["zone"] = "Norte"
         self.request("POST", path, self.admin, proposal, 403)
@@ -134,18 +134,22 @@ class FieldOperationsTests(unittest.TestCase):
     def test_customer_lookup_site_and_payment_balances(self):
         customer = self.create_customer()
         path = "/api/operations/customers"
-        for query in ("type=PASAPORTE&q=a00120", "q=3001002000"):
-            data, _ = self.request("GET", path + "?" + query, self.advisor)
+        for query in ("type=PASAPORTE&q=a00120", "q=3001002000", "q=cliente"):
+            data, _ = self.request("GET", path + "?" + query, self.other)
             self.assertEqual([row["document"] for row in data["customers"]], ["A00120"])
         endpoint = path + "/" + customer["id"]
-        self.request("GET", endpoint, self.other, expected=404)
-        self.request("POST", endpoint + "/sites", self.advisor, {"business": "Sucursal Centro", "address": "Calle 2", "city": "Cali"}, 201)
+        directory, _ = self.request("GET", endpoint, self.other)
+        self.assertEqual(directory["customer"]["id"], customer["id"])
+        self.assertNotIn("advisorId", directory["customer"])
+        self.request("POST", endpoint + "/sites", self.other, {"business": "Sucursal Centro", "address": "Calle 2", "city": "Cali"}, 201)
         order = {"siteId": customer["sites"][0]["id"], "mode": "venta", "deliveredOn": "2026-11-23",
                  "items": [{"productId": "cera-brillo", "quantity": 2, "unitPrice": 36000}],
                  "commitments": [{"dueOn": "2026-11-30", "amount": 72000}]}
         self.request("POST", endpoint + "/orders", self.advisor, order, 403)
         data, _ = self.request("POST", endpoint + "/orders", self.admin, order, 201)
         self.assertEqual(data["order"]["total"], 72000)
+        other_view, _ = self.request("GET", endpoint, self.other)
+        self.assertEqual(other_view["orders"], [])
         payment_path = "/api/operations/orders/" + data["order"]["id"] + "/payments"
         payment = {"amount": 20000, "paidOn": "2026-11-25", "method": "Transferencia", "requestId": "prueba-abono"}
         self.request("POST", payment_path, self.other, payment, 403)
@@ -157,6 +161,31 @@ class FieldOperationsTests(unittest.TestCase):
         self.request("POST", payment_path, self.admin, {**payment, "amount": 52000, "requestId": "pago-final"}, 201)
         dues, _ = self.request("GET", "/api/operations/receivables", self.admin)
         self.assertEqual(dues["dues"], [])
+
+    def test_shared_sites_supply_departments_municipalities_and_optional_zones(self):
+        base = "/api/operations"
+        customer = {"name": "Cliente Compartido", "documentType": "CC", "document": "000952", "phone": "3120000421",
+                    "email": "compartido@example.invalid", "business": "Sede Norte", "address": "Calle 4",
+                    "department": "Valle del Cauca", "city": "Cali", "localityKind": "ciudad-zona"}
+        self.request("POST", base + "/customers", self.advisor, customer, 400)
+        data, _ = self.request("POST", base + "/customers", self.advisor, {**customer, "zone": "norte"}, 201)
+        self.request("POST", base + "/customers", self.other, {**customer, "zone": "Norte"}, 409)
+        site = data["customer"]["sites"][0]
+        self.assertEqual((site["department"], site["city"], site["zone"]), ("Valle del Cauca", "Cali", "Norte"))
+        found, _ = self.request("GET", base + "/customers?q=compartido%40example.invalid", self.other)
+        self.assertEqual([row["id"] for row in found["customers"]], [data["customer"]["id"]])
+        routes, _ = self.request("GET", base + "/routes", self.other)
+        self.assertEqual([row["id"] for row in routes["sites"]], [site["id"]])
+        proposed, _ = self.request("POST", base + "/routes", self.other,
+                                   {"siteId": site["id"], "estimateMinutes": 20}, 201)
+        route = proposed["route"]
+        self.assertEqual((route["department"], route["locality"], route["zone"]), ("Valle del Cauca", "Cali", "Norte"))
+        self.assertEqual(route["stops"][0]["department"], "Valle del Cauca")
+        self.request("GET", base + "/routes/" + route["id"], self.advisor, expected=404)
+        for place, kind in (("Palmira", "ciudad"), ("Dagua", "pueblo")):
+            data, _ = self.request("POST", base + "/routes", self.other,
+                                   {"locality": place, "kind": kind, "department": "Valle del Cauca", "estimateMinutes": 20}, 201)
+            self.assertEqual(data["route"]["zone"], "")
 
     def test_walking_route_without_stops_records_distance_and_duration(self):
         data, _ = self.request("POST", "/api/operations/routes", self.advisor,
@@ -177,8 +206,9 @@ class FieldOperationsTests(unittest.TestCase):
         from openpyxl import Workbook, load_workbook
         book = Workbook()
         book.active.append(["Nombres", "Tipo de documento", "Documento", "Celular", "Correo electrónico", "Dirección",
-                            "Municipio", "Ciudad o pueblo", "Autoriza correo"])
-        book.active.append(["Prueba Demo", "CC", "00042010", "3000005555", "demo@example.invalid", "Calle Demo", "Dagua", "Pueblo", "Sí"])
+                            "Municipio", "Ciudad o pueblo", "Autoriza correo", "Departamento", "Zona"])
+        book.active.append(["Prueba Demo", "CC", "00042010", "3000005555", "demo@example.invalid", "Calle Demo", "Dagua",
+                            "Pueblo", "Sí", "Valle del Cauca", ""])
         book.active.append(["Fila incompleta", "CC", "", "", None, None, "Cali", "Ciudad", "No"])
         stream = io.BytesIO()
         book.save(stream)
@@ -193,10 +223,13 @@ class FieldOperationsTests(unittest.TestCase):
         customer = result["customers"][0]
         self.assertEqual(customer["document"], "00042010")
         self.assertEqual(customer["sites"][0]["kind"], "pueblo")
+        self.assertEqual(customer["sites"][0]["department"], "Valle del Cauca")
         self.assertTrue(customer["allowEmailCampaigns"])
         result, _ = self.request("GET", path + "/export", self.advisor)
         book = load_workbook(io.BytesIO(base64.b64decode(result["file"])))
         self.assertEqual(book.active["C2"].value, "00042010")
+        headers = [cell.value for cell in book.active[1]]
+        self.assertEqual(book.active[2][headers.index("Departamento")].value, "Valle del Cauca")
         book.close()
 
     def test_campaign_media_upload_and_preview_use_admin_session(self):

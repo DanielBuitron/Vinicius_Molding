@@ -2783,8 +2783,7 @@ class Handler(BaseHTTPRequestHandler):
         if section == "routes":
             routes = operations.owned(store.get("fieldRoutes", []), actor)
             if not record_id and method == "GET":
-                sites = [site for row in operations.owned(store.get("fieldCustomers", []), actor)
-                         for site in row["sites"]] if actor["role"] == "asesor" else []
+                sites = operations.customer_sites(store) if actor["role"] == "asesor" else []
                 return 200, {"routes": [operations.route_summary(route) for route in routes], "sites": sites}
             if not record_id and method == "POST":
                 if actor["role"] != "asesor":
@@ -2799,9 +2798,10 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "POST" and resource == "points":
                     return 200, operations.add_points(route, actor, body)
         if section == "customers":
-            customers = operations.owned(store.get("fieldCustomers", []), actor)
+            customers = store.get("fieldCustomers", [])
             if method == "GET" and record_id in ("template", "export") and not resource:
-                return 200, {"file": client_workbook.export_customers(customers if record_id == "export" else [])}
+                rows = [row for row in customers if operations.can_review_customer_activity(row, actor)] if record_id == "export" else []
+                return 200, {"file": client_workbook.export_customers(rows)}
             if method == "POST" and record_id == "import" and not resource:
                 return 200, client_workbook.import_customers(store, actor, body)
             if not record_id and method == "GET":
@@ -2810,24 +2810,29 @@ class Handler(BaseHTTPRequestHandler):
                 if kind:
                     customers = [row for row in customers if row["documentType"] == kind]
                 if search:
-                    phone = operations.phone_key(search) if not kind and re.fullmatch(r"[0-9+() \-]+", search) else ""
+                    phone = operations.phone_key(search) if re.fullmatch(r"[0-9+() \-]+", search) else ""
+                    query_text = search.casefold()
                     customers = [row for row in customers if (phone and phone == row["phone"]) or
-                                 search.casefold() == row["document"].casefold() or
-                                 search.casefold() == (row.get("email") or "").casefold()]
-                advisors = ({"id": user["id"], "name": user["name"]} for user in store["users"]
-                            if user["role"] == "asesor" and user.get("active", True))
-                return 200, {"customers": customers, "advisors": list(advisors) if operations.can_review(actor) else []}
+                                 query_text == row["document"].casefold() or
+                                 query_text == (row.get("email") or "").casefold() or
+                                 query_text in row["name"].casefold()]
+                return 200, {"customers": [operations.customer_view(row, actor) for row in customers]}
             if not record_id and method == "POST":
-                return 201, {"customer": operations.create_customer(store, actor, body)}
+                customer = operations.create_customer(store, actor, body)
+                return 201, {"customer": operations.customer_view(customer, actor)}
             if record_id and method == "GET" and not resource:
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
-                orders = [operations.order_summary(row) for row in store.get("fieldOrders", []) if row["customerId"] == record_id]
-                return 200, {"customer": customer, "orders": orders}
+                orders = []
+                if operations.can_review_customer_activity(customer, actor):
+                    orders = [operations.order_summary(row) for row in store.get("fieldOrders", []) if row["customerId"] == record_id]
+                return 200, {"customer": operations.customer_view(customer, actor), "orders": orders}
             if record_id and method == "PATCH" and resource == "permissions":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                if not operations.can_review_customer_activity(customer, actor):
+                    raise operations.OperationError(403, "Administración gestiona los permisos comerciales de este cliente.")
                 operations.set_contact_permissions(customer, body)
                 operations.audit(store, actor, "cliente.permisos-contacto", record_id)
-                return 200, {"customer": customer}
+                return 200, {"customer": operations.customer_view(customer, actor)}
             if record_id and method == "POST" and resource == "orders":
                 if not operations.can_review(actor):
                     raise operations.OperationError(403, "Administración registra las ventas y sus fechas de pago.")
@@ -2839,20 +2844,23 @@ class Handler(BaseHTTPRequestHandler):
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 customer["collectionChannel"] = receivables.customer_channel(customer, body.get("channel"))
                 operations.audit(store, actor, "cliente.avisos-cobro", record_id)
-                return 200, {"customer": customer}
+                return 200, {"customer": operations.customer_view(customer, actor)}
             if record_id and method == "POST" and resource == "sites":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 site = operations.customer_site(body)
                 if any((row["name"].casefold(), row["address"].casefold(), row["city"].casefold()) ==
-                       (site["name"].casefold(), site["address"].casefold(), site["city"].casefold()) for row in customer["sites"]):
+                       (site["name"].casefold(), site["address"].casefold(), site["city"].casefold())
+                       and (not row.get("department") or not site["department"]
+                            or row["department"].casefold() == site["department"].casefold())
+                       for row in customer["sites"]):
                     raise operations.OperationError(409, "Esa sede ya está registrada.")
                 customer["sites"].append(site)
                 operations.audit(store, actor, "cliente.agregar-sede", customer["id"])
-                return 201, {"customer": customer}
+                return 201, {"customer": operations.customer_view(customer, actor)}
         if section == "orders" and record_id and method == "POST" and resource in ("payments", "schedule"):
             if not operations.can_review(actor):
                 raise operations.OperationError(403, "Administración confirma los pagos y acuerdos.")
-            customer_ids = {row["id"] for row in operations.owned(store.get("fieldCustomers", []), actor)}
+            customer_ids = {row["id"] for row in store.get("fieldCustomers", [])}
             order = operations.find([row for row in store.get("fieldOrders", []) if row["customerId"] in customer_ids],
                                     record_id, "Pedido no encontrado.")
             order = (receivables.assign_date(store, actor, order, body) if resource == "schedule"

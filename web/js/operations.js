@@ -7,7 +7,14 @@ const FIELD_ACTIONS = {
   "agregar-parada": "Agregó una parada", iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
   salida: "Registró la salida", finalizar: "Finalizó la ruta",
 };
-const FIELD_ZONES = ["Sur", "Norte", "Centro", "Oriente", "Occidente"];
+const FIELD_ZONES = ["Norte", "Sur", "Oriente", "Occidente"];
+const FIELD_DEPARTMENTS = [
+  "Amazonas", "Antioquia", "Arauca", "Atlántico", "Bogotá, D. C.", "Bolívar", "Boyacá", "Caldas",
+  "Caquetá", "Casanare", "Cauca", "Cesar", "Chocó", "Córdoba", "Cundinamarca", "Guainía", "Guaviare",
+  "Huila", "La Guajira", "Magdalena", "Meta", "Nariño", "Norte de Santander", "Putumayo", "Quindío",
+  "Risaralda", "San Andrés, Providencia y Santa Catalina", "Santander", "Sucre", "Tolima", "Valle del Cauca",
+  "Vaupés", "Vichada",
+];
 const FIELD_DOCUMENTS = ["CC", "CE", "PPT", "PASAPORTE"];
 const fieldDateTime = new Intl.DateTimeFormat("es-CO", { dateStyle: "short", timeStyle: "short", timeZone: "America/Bogota" });
 const fieldDate = (iso) => fieldDateTime.format(new Date(iso));
@@ -73,14 +80,35 @@ function fieldProfile() {
       <div class="panel-form-actions"><button type="submit" class="btn">Guardar nueva clave</button></div></form></section></div>`);
 }
 
+function fieldLocationLabel(location) {
+  return [location.locality || location.city, location.department, location.zone].filter(Boolean).join(" · ");
+}
+
+function fieldLocationKind(location) {
+  return location.kind === "pueblo" ? "pueblo" : location.zone ? "ciudad-zona" : "ciudad";
+}
+
+function fieldLocationInputs(location = {}, { kindName = "localityKind", cityName = "city" } = {}) {
+  const kind = fieldLocationKind(location);
+  const zoned = kind === "ciudad-zona";
+  const departments = [...new Set([...FIELD_DEPARTMENTS, location.department].filter(Boolean))];
+  const zones = [...new Set([...FIELD_ZONES, location.zone].filter(Boolean))];
+  return `<label>Departamento<select name="department" required><option value="">Selecciona departamento</option>
+      ${departments.map((department) => fieldOption(department, department, location.department)).join("")}</select></label>
+    <label>Ciudad o municipio<input name="${cityName}" value="${esc(location[cityName])}" maxlength="100" required></label>
+    <label>Tipo de población<select name="${kindName}" data-location-kind>
+      ${fieldOption("ciudad", "Ciudad", kind)}${fieldOption("pueblo", "Municipio", kind)}${fieldOption("ciudad-zona", "Ciudad grande (por zona)", kind)}
+    </select></label>
+    <label data-field-zone ${zoned ? "" : "hidden"}>Localidad o zona<select name="zone" ${zoned ? "required" : "disabled"}>
+      <option value="">Selecciona una zona</option>${zones.map((zone) => fieldOption(zone, zone, location.zone)).join("")}</select></label>`;
+}
+
 function fieldProposal(route = {}, sites = []) {
   const savedSite = sites.length && !route.id ? `<label>Sede registrada (opcional)<select name="siteId" data-route-site>
-    <option value="">Sin sede programada</option>${sites.map(site => `<option value="${esc(site.id)}" data-kind="${esc(site.kind || "ciudad")}" data-locality="${esc(site.city)}">${esc(site.name)} · ${esc(site.city)}</option>`).join("")}</select></label>` : "";
+    <option value="">Sin sede programada</option>${sites.map((site) => `<option value="${esc(site.id)}" data-kind="${fieldLocationKind(site)}"
+      data-locality="${esc(site.city)}" data-department="${esc(site.department)}" data-zone="${esc(site.zone)}">${esc(site.name)} · ${esc(fieldLocationLabel(site))}</option>`).join("")}</select></label>` : "";
   return `<form class="form field-form" data-form="field-route-proposal" data-id="${esc(route.id)}">
-    ${savedSite}<label>Tipo de localidad<select name="kind">${fieldOption("ciudad", "Ciudad", route.kind)}${fieldOption("pueblo", "Pueblo", route.kind)}</select></label>
-    <label>Localidad<input name="locality" value="${esc(route.locality)}" maxlength="100" required></label>
-    <label data-field-zone ${route.kind === "pueblo" ? "hidden" : ""}>Zona<select name="zone" ${route.kind === "pueblo" ? "disabled" : "required"}>
-      <option value="">Selecciona una zona</option>${FIELD_ZONES.map((zone) => fieldOption(zone, zone, route.zone)).join("")}</select></label>
+    ${savedSite}${fieldLocationInputs(route, { kindName: "kind", cityName: "locality" })}
     <label>Tiempo estimado (min)<input type="number" name="estimateMinutes" min="1" max="1440" value="${esc(route.estimateMinutes)}" required></label>
     <button class="btn" type="submit">${route.id ? "Reenviar propuesta" : "Enviar propuesta"}</button>
   </form>`;
@@ -105,8 +133,8 @@ function fieldRoutes(routes, sites) {
       <div class="panel-filter" role="group" aria-label="Filtrar rutas por estado">${filters.map(([id, label]) =>
         `<button type="button" data-route-filter="${id}" aria-pressed="${id === "todas"}">${label} <small>${counts[id]}</small></button>`).join("")}</div>
       <div class="panel-list">${routes.map((route) => `<a class="panel-row" data-route-row="${routeGroup(route.status)}" href="${fieldLink("rutas", route.id)}">
-        <div class="panel-row-main"><strong class="panel-row-title">${esc(route.locality)}${route.zone ? ` · ${esc(route.zone)}` : ""}</strong>
-          <small>${advisor ? (route.kind === "ciudad" ? "Ciudad" : "Pueblo") : esc(route.advisorName)} · ${fieldDate(route.createdAt)}</small></div>
+        <div class="panel-row-main"><strong class="panel-row-title">${esc(fieldLocationLabel(route))}</strong>
+          <small>${advisor ? (route.kind === "ciudad" ? "Ciudad" : "Municipio") : esc(route.advisorName)} · ${fieldDate(route.createdAt)}</small></div>
         <div class="panel-row-end">${fieldPill(FIELD_STATES[route.status], route.status)}<small>${fieldDuration(route.estimateMinutes * 60)} de recorrido estimado · ${fieldCount(route.deliveredCount, "sede con entrega", "sedes con entrega")}</small></div></a>`).join("")}</div>
       <p class="panel-empty" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas en este estado." : "Todavía no hay rutas registradas."}</p></section></div>`;
   return adminShell("Rutas de entrega", body, {
@@ -168,7 +196,8 @@ function fieldRoute(route, customers) {
     if (advisor && active && stop.arrivedAt && !stop.departedAt) {
       actions = `${stop.deliveredAt ? "" : fieldRouteAction(route, "entrega", "Confirmar entrega", stop.id, true)}${fieldRouteAction(route, "salida", "Registrar salida", stop.id)}`;
     }
-    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(stop.address)}</p></div>${status}</div>
+    const location = fieldLocationLabel(stop);
+    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(stop.address)}${location ? " · " + esc(location) : ""}</p></div>${status}</div>
       ${stop.arrivedAt ? `<p class="panel-meta">Llegada ${fieldDate(stop.arrivedAt)}${stop.departedAt ? ` · Salida ${fieldDate(stop.departedAt)} · ${fieldDuration(stop.durationSeconds)}` : ""}</p>` : ""}
       ${actions ? `<div class="field-actions">${actions}</div>` : ""}</article>`;
   }).join("");
@@ -203,20 +232,19 @@ function fieldRoute(route, customers) {
       </div>
     </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
       <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
-      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
+      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${fieldLocationLabel(site)} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
     </section><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
       ${route.history.slice().reverse().map((event) => `<li><strong>${FIELD_ACTIONS[event.action]}</strong><small>${fieldDate(event.at)} · ${esc(event.by)}</small>${event.note ? `<span>${esc(event.note)}</span>` : ""}</li>`).join("")}</ol></details></div>`;
-  return adminShell(`${route.locality}${route.zone ? ` · ${route.zone}` : ""}`, body, {
+  return adminShell(fieldLocationLabel(route), body, {
     back: { href: "#/panel/rutas", label: "Rutas de entrega" },
-    description: `${route.kind === "ciudad" ? "Ciudad" : "Pueblo"} · ${route.advisorName}`,
+    description: `${route.kind === "ciudad" ? "Ciudad" : "Municipio"} · ${route.advisorName}`,
     actions: canStart ? fieldRouteAction(route, "iniciar", "Iniciar ruta", "", true) : canFinish ? fieldRouteAction(route, "finalizar", "Finalizar ruta") : "",
   });
 }
 
 function fieldSiteInputs() {
   return `<label>Nombre comercial<input name="business" maxlength="100" required></label><label>Dirección<input name="address" maxlength="170" required></label>
-    <label>Tipo de localidad<select name="localityKind"><option value="ciudad">Ciudad</option><option value="pueblo">Pueblo</option></select></label>
-    <label>Localidad<input name="city" maxlength="100" required></label><label>Persona de contacto<input name="contact" maxlength="90"></label>`;
+    ${fieldLocationInputs()}<label>Persona de contacto<input name="contact" maxlength="90"></label>`;
 }
 
 function contactPreferences(customer = {}) {
@@ -226,8 +254,7 @@ function contactPreferences(customer = {}) {
   </fieldset>`;
 }
 
-function fieldWorkbook(data) {
-  const advisors = data.advisors.length ? `<label>Asignar a<select name="advisorId"><option value="">Mi cuenta</option>${data.advisors.map(user => fieldOption(user.id, user.name)).join("")}</select></label>` : "";
+function fieldWorkbook() {
   return `<details class="panel-card panel-disclosure">
     <summary>Importar o exportar clientes con Excel</summary>
     <div class="field-actions panel-subform">
@@ -235,7 +262,7 @@ function fieldWorkbook(data) {
       <button class="btn ghost" type="button" data-field-xlsx="export">Exportar clientes</button>
     </div>
     <form class="form panel-subform" data-form="field-import">
-      <label>Archivo Excel<input type="file" name="workbook" accept=".xlsx" required></label>${advisors}
+      <label>Archivo Excel<input type="file" name="workbook" accept=".xlsx" required></label>
       <div data-field-import-result role="status"></div>
       <div class="field-actions">
         <button class="btn ghost" type="submit" value="preview">Revisar archivo</button>
@@ -260,17 +287,16 @@ function fieldCustomers(data) {
       <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
       <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
       <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
-      ${data.advisors.length ? `<label>Asesor asignado<select name="advisorId"><option value="">Mi cuenta</option>${data.advisors.map((user) => fieldOption(user.id, user.name)).join("")}</select></label>` : ""}
       </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs()}</div></fieldset>
       ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button></div></form>`;
-  return adminShell("Clientes y sedes", `${admin ? fieldCreatePanel("new-customer", "Registrar cliente", register) + fieldWorkbook(data) : ""}
+  return adminShell("Clientes y sedes", `${fieldCreatePanel("new-customer", "Registrar cliente", register)}${admin ? fieldWorkbook() : ""}
     <section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2><small data-field-client-count>${fieldCount(data.customers.length, "cliente", "clientes")}</small></header>
-      <form class="form field-form panel-search" data-form="field-search"><label>Documento, celular o correo<input name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
+      <form class="form field-form panel-search" data-form="field-search"><label>Nombre, documento, celular o correo<input name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
         <label>Tipo de documento<select name="type"><option value="">Todos</option>${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc, fieldCustomerQuery.get("type"))).join("")}</select></label>
         <div class="panel-form-actions"><button class="btn ghost" type="submit">Buscar</button>${filtered ? `<button class="btn ghost" data-field-clear-search type="button">Limpiar</button>` : ""}</div></form>
       <div class="panel-list" data-field-customers>${customerRows(data.customers, filtered)}</div></section>`, {
     description: "Consulta los contactos, las sedes y el historial de cada cliente.",
-    actions: admin ? fieldCreateButton("new-customer", "Registrar cliente") : "",
+    actions: fieldCreateButton("new-customer", "Registrar cliente"),
   });
 }
 
@@ -334,8 +360,8 @@ function fieldCustomer({ customer, orders }) {
     <div class="panel-columns">${admin ? `<section class="panel-card"><header class="panel-panel-heading"><h2>Ventas y pagos</h2><small>Saldo total ${fieldMoney(balance)}</small></header>
       <div class="panel-list panel-record-list">${orders.map(fieldOrder).join("") || fieldEmpty("Este cliente aún no tiene pedidos registrados.")}</div></section>` : ""}
     <section class="panel-card"><header class="panel-panel-heading"><h2>Sedes</h2><small>${fieldCount(customer.sites.length, "registrada", "registradas")}</small></header>
-      <div class="panel-list panel-record-list">${customer.sites.map((site) => `<article class="field-record"><strong class="panel-row-title">${esc(site.name)}</strong><p class="panel-meta">${esc(site.address)} · ${esc(site.city)}</p>${site.contact ? `<p class="panel-meta">Contacto · ${esc(site.contact)}</p>` : ""}</article>`).join("")}</div>
-      ${admin ? `<details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details>` : ""}</section></div></div>`, {
+      <div class="panel-list panel-record-list">${customer.sites.map((site) => `<article class="field-record"><strong class="panel-row-title">${esc(site.name)}</strong><p class="panel-meta">${esc(site.address)} · ${esc(fieldLocationLabel(site))}</p>${site.contact ? `<p class="panel-meta">Contacto · ${esc(site.contact)}</p>` : ""}</article>`).join("")}</div>
+      <details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details></section></div></div>`, {
     back: { href: "#/panel/clientes", label: "Clientes y sedes" },
     actions: admin ? fieldCreateButton("new-order", "Registrar venta") : "",
   });
@@ -571,7 +597,7 @@ async function importFieldCustomers(form, submitter) {
   if (file.size > 690000) throw new Error("El Excel es demasiado grande. Divide los clientes en varios archivos.");
   const preview = submitter?.value !== "apply";
   const result = await api(FIELD_API + "/customers/import", {
-    method: "POST", body: { file: await fileBase64(file), preview, advisorId: form.elements.advisorId?.value || "" },
+    method: "POST", body: { file: await fileBase64(file), preview },
   });
   if (!form.isConnected) return;
   const panel = form.querySelector("[data-field-import-result]");
@@ -715,17 +741,26 @@ document.addEventListener("change", (event) => {
     const option = control.selectedOptions[0];
     if (option.value) {
       form.elements.locality.value = option.dataset.locality;
+      for (const key of ["department", "zone"]) {
+        const select = form.elements[key];
+        const value = option.dataset[key];
+        if (value && ![...select.options].some((item) => item.value === value)) select.add(new Option(value, value));
+        select.value = value;
+      }
       form.elements.kind.value = option.dataset.kind;
       form.elements.kind.dispatchEvent(new Event("change", { bubbles: true }));
     }
   }
-  if (control.name === "kind" || control.name === "mode") {
-    const isZone = control.name === "kind";
-    const group = form.querySelector(isZone ? "[data-field-zone]" : "[data-field-review]");
-    const input = group.querySelector("select, input");
-    group.hidden = isZone ? control.value !== "ciudad" : control.value !== "consignacion";
-    input.disabled = group.hidden;
-    input.required = isZone && !group.hidden;
+  if (control.matches("[data-location-kind]")) {
+    const zoned = control.value === "ciudad-zona";
+    const zone = form.elements.zone;
+    zone.closest("[data-field-zone]").hidden = zone.disabled = !zoned;
+    zone.required = zoned;
+    if (!zoned) zone.value = "";
+  }
+  if (control.name === "mode") {
+    const review = form.querySelector("[data-field-review]");
+    review.hidden = review.querySelector("input").disabled = control.value !== "consignacion";
   }
   if (form.dataset.form === "field-order" && (control.name === "mode" || control.name === "terms")) {
     const sale = form.elements.mode.value === "venta";

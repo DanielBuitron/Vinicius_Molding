@@ -1,4 +1,4 @@
-"""Import and export the advisor's customer directory as an Excel workbook."""
+"""Import and export customer records as an Excel workbook."""
 
 import base64
 import binascii
@@ -11,7 +11,8 @@ import operations
 COLUMNS = {
     "name": "Nombre", "documentType": "Tipo de documento", "document": "Número de documento",
     "phone": "Teléfono", "email": "Correo", "business": "Nombre comercial", "address": "Dirección",
-    "city": "Localidad", "localityKind": "Ciudad o pueblo", "contact": "Persona de contacto",
+    "department": "Departamento", "city": "Ciudad o municipio", "localityKind": "Tipo de población",
+    "zone": "Zona", "contact": "Persona de contacto",
     "allowWhatsAppCampaigns": "Autoriza WhatsApp", "allowEmailCampaigns": "Autoriza correo",
 }
 REQUIRED_COLUMNS = ("name", "documentType", "document", "phone", "address", "city")
@@ -27,7 +28,8 @@ def headers():
     lookup = {normalized(value): key for key, value in COLUMNS.items()}
     lookup.update({"documento": "document", "celular": "phone", "telefono celular": "phone",
                    "email": "email", "correo electronico": "email", "ciudad": "city",
-                   "municipio": "city", "tipo de localidad": "localityKind", "nombres": "name"})
+                   "municipio": "city", "localidad": "city", "tipo de localidad": "localityKind",
+                   "ciudad o pueblo": "localityKind", "nombres": "name"})
     return lookup
 
 
@@ -80,9 +82,9 @@ def import_customers(store, actor, body):
         if not any(data.values()):
             continue
         data["documentType"] = data.get("documentType", "").upper()
-        data["localityKind"] = normalized(data.get("localityKind")) or "ciudad"
+        kind = normalized(data.get("localityKind")) or "ciudad"
+        data["localityKind"] = "pueblo" if kind == "municipio" else kind
         data["business"] = data.get("business") or data.get("name")
-        data["advisorId"] = body.get("advisorId")
         for field in ("allowWhatsAppCampaigns", "allowEmailCampaigns"):
             data[field] = normalized(data.get(field)) in ("si", "true", "1")
         try:
@@ -112,8 +114,9 @@ def export_customers(customers):
     for customer in customers:
         site = (customer.get("sites") or [{}])[0]
         fields = {**customer, "business": site.get("name", ""), "address": site.get("address", ""),
-                  "city": site.get("city", ""), "localityKind": site.get("kind", "ciudad"),
-                  "contact": site.get("contact", "")}
+                  "city": site.get("city", ""), "department": site.get("department", ""),
+                  "localityKind": "Municipio" if site.get("kind") == "pueblo" else "Ciudad",
+                  "zone": site.get("zone", ""), "contact": site.get("contact", "")}
         for key in ("allowWhatsAppCampaigns", "allowEmailCampaigns"):
             fields[key] = "Sí" if customer.get(key) else "No"
         sheet.append([cell_text(fields.get(key)) for key in COLUMNS])
