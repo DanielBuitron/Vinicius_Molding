@@ -1101,35 +1101,6 @@ body.home .brand img { height: 36px; }
   transform: translateY(-3px) scale(var(--catalog-photo-scale, 1));
 }
 .photo-image-frame { display: contents; }
-.photo-gallery .photo-image-frame[hidden], .photo-composition[hidden] { display: none; }
-.photo-composition {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
-  width: 100%; height: 100%; box-sizing: border-box;
-  padding: clamp(26px, 10%, 55px); gap: 4px;
-}
-.photo-composition[data-parts="3"] > :last-child { grid-column: 1 / -1; }
-.photo-composition[data-parts="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.photo-composition-item { display: block; position: relative; min-width: 0; min-height: 0; }
-.photo-composition-item img { width: 100%; height: 100%; object-fit: contain; }
-.photo-composition-item .photo-image-crop-horizontal { width: 94%; }
-.photo-gallery-dialog .photo-composition {
-  width: min(84vw, 78dvh, 820px); aspect-ratio: 1; height: auto;
-}
-.photo-gallery-dialog .photo-carousel-stage:has(> .photo-composition:not([hidden])) > .photo-carousel-arrow {
-  top: auto; bottom: 0; transform: none;
-}
-@media (max-width: 540px) {
-  .photo-gallery-dialog .photo-composition[data-parts="2"]:has(.photo-image-crop-horizontal, img[src*="/dermaroller-producto-y-caja"]) {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 4px 28px 24px;
-  }
-  .photo-gallery-dialog .photo-composition-item img[src*="/dermaroller-producto-y-caja"] {
-    position: absolute; top: 50%; left: 0; height: auto; max-height: none; transform: translateY(-50%);
-  }
-}
-.photo-thumbnail-image .photo-composition { padding: 2px; }
 .photo-image-frame.photo-image-crop {
   position: absolute; top: 5%; left: 50%; height: 90%; aspect-ratio: var(--crop-ratio);
   display: block; overflow: hidden; transform: translateX(-50%); pointer-events: none;
@@ -1144,14 +1115,14 @@ body.home .brand img { height: 36px; }
 }
 .photo-gallery .photo-image-crop-horizontal > img { transform: translate(-50%, -50%) rotate(90deg); }
 .photo-thumbnail-image .photo-image-crop-horizontal { width: 94%; max-width: 175px; }
-.photo-gallery-dialog .photo-carousel-stage:has(> .photo-image-crop:not([hidden])) {
+.photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop) {
   width: min(72vw, 560px); height: min(72dvh, 650px);
 }
-.photo-gallery-dialog .photo-carousel-stage:has(> .photo-image-crop-horizontal:not([hidden])) {
+.photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop-horizontal) {
   width: min(84vw, 960px); height: min(64vw, 50dvh, 470px);
 }
 .photo-gallery-dialog .photo-image-crop-horizontal { width: 100%; }
-.photo-gallery-dialog .photo-carousel-stage:has(> .photo-image-crop-horizontal:not([hidden])) > .photo-carousel-arrow {
+.photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop-horizontal) > .photo-carousel-arrow {
   top: auto; bottom: 0; transform: none;
 }
 .facts { margin: 18px 0; }
