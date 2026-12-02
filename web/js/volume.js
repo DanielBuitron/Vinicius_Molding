@@ -63,7 +63,7 @@ const MOLDING_STAGE_ART = {
   pasta: { box: "frente.jpg", boxBack: true, edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#5c9da9" },
   pomada: { box: "frente.jpg", boxBack: true, edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#b6a23d" },
   "gel-cubre-canas": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#131314", creamTint: "#303030", creamRoughness: 0.68, creamRelief: 0.003 },
-  "cera-kids": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", contact: "canto-contacto-3d.webp", band: "banda-3d.webp", tone: "#825597", creamTint: "#e0caf2", boxColor: "#be1b29" },
+  "cera-kids": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", contact: "canto-contacto-3d.webp", band: "banda-3d.webp", tone: "#8f6599", creamTint: "#ddd0e1", boxColor: "#be1b29" },
 };
 
 const FORM = {
@@ -1628,17 +1628,18 @@ function makeOpenableJar(lidImg, sideImg, creamImg, spec) {
   cream.name = "CreamContent";
   cream.add(new THREE.Mesh(new THREE.LatheGeometry(creamPts, 80), creamMat));
   const surface = creamImg ? imageTexture(creamImg, false) : null;
-  const creamFace = new THREE.Mesh(
-    new THREE.CircleGeometry(fit.inner * 0.955, 80),
-    new THREE.MeshStandardMaterial({
+  // The Kids texture already contains the photographed highlights and shadows.
+  const creamSurfaceMaterial = kids && surface
+    ? new THREE.MeshBasicMaterial({ map: surface, color: spec.creamTint, toneMapped: false })
+    : new THREE.MeshStandardMaterial({
       map: surface,
       bumpMap: surface,
       bumpScale: spec?.creamRelief ?? 0.013,
-      color: surface ? (spec?.creamTint || (kids ? "#ffffff" : "#e3e3e3")) : creamColor,
+      color: surface ? (spec?.creamTint || "#e3e3e3") : creamColor,
       roughness: spec?.creamRoughness ?? 0.59,
       metalness: 0.02,
-    })
-  );
+    });
+  const creamFace = new THREE.Mesh(new THREE.CircleGeometry(fit.inner * 0.955, 80), creamSurfaceMaterial);
   creamFace.rotation.x = -Math.PI / 2;
   creamFace.position.y = fit.creamTop + 0.042;
   cream.add(creamFace);

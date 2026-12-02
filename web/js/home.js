@@ -265,6 +265,7 @@ function mountCampaign() {
       opening.canvas.addEventListener("webglcontextlost", () => {
         if (opening === mounted) releaseOpening();
       }, { once: true, signal });
+      figure.setAttribute("data-campaign-live", "");
       schedule();
     } catch (_) {
       releaseOpening();
@@ -307,7 +308,6 @@ function mountCampaign() {
         photo.toggleAttribute("data-story-current", current === index);
         photo.setAttribute("aria-hidden", String(current !== index));
       });
-      schedule();
       if (!navigator.connection?.saveData) loadStoryPhoto(index + 1);
     }).catch(() => {});
   }
@@ -318,11 +318,7 @@ function mountCampaign() {
     setStoryChapter(progress >= 0.91 ? 3 : progress >= 0.58 ? 2 : progress >= 0.27 ? 1 : 0);
     hero.style.setProperty("--story-progress", String(progress));
     hero.style.setProperty("--light-x", `${50 + lookX * 4 - progress * 5}%`);
-    if (opening) {
-      if (openingVisible) opening.compose(progress, lookX, lookY);
-      const finished = progress >= 0.995 && photos.at(-1).hasAttribute("data-story-current");
-      figure.toggleAttribute("data-campaign-live", !finished);
-    }
+    if (openingVisible) opening?.compose(progress, lookX, lookY);
   }
 
   function schedule() {
