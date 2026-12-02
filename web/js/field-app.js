@@ -26,7 +26,7 @@ window.addEventListener("beforeinstallprompt", (event) => {
 
 window.addEventListener("appinstalled", () => {
   fieldInstallPrompt = undefined;
-  document.querySelectorAll("[data-field-install], [data-field-install-link]").forEach((element) => {
+  document.querySelectorAll("[data-field-install]").forEach((element) => {
     element.hidden = true;
   });
 });

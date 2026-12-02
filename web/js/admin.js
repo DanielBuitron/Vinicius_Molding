@@ -31,7 +31,6 @@ function adminShell(title, body, opts = {}) {
           <div class="panel-heading">
             ${opts.back ? `<a class="panel-crumb" href="${esc(opts.back.href)}">← ${esc(opts.back.label)}</a>` : `<p class="panel-eyebrow">${area}</p>`}
             <h1>${esc(title)}</h1>
-            ${current === "rutas" && fieldAppMobile() ? fieldInstallControl() : ""}
             ${opts.description ? `<p class="panel-description">${esc(opts.description)}</p>` : ""}
           </div>
           ${opts.actions ? `<div class="panel-heading-actions">${opts.actions}</div>` : ""}

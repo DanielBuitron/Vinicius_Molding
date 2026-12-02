@@ -187,7 +187,7 @@ function fieldRoute(route, customers) {
       ${advisor && route.status === "observada" ? `<div class="panel-subform">${fieldProposal(route)}</div>` : ""}
     </section>
     <section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2>
-      <button type="button" class="btn ghost small field-map-fit" data-map-fit hidden>Ver recorrido completo</button></header>
+      ${fieldMapActions()}</header>
       <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldCoordinates(route.points)))}">
         <div data-field-track-drawing>${fieldTrackMarkup(route.points)}</div>
         <div class="field-map-viewport" data-map-canvas role="region" aria-label="Recorrido GPS sobre el mapa de calles" hidden></div>
@@ -198,7 +198,8 @@ function fieldRoute(route, customers) {
         </ul>
         <p class="panel-meta field-track-summary" data-field-track-summary>${fieldTrackSummary(route.points)}</p>
         ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Compartir ubicación</button></form>
-          <p class="panel-meta" data-field-gps-status role="status">El GPS se registra durante la ruta con esta página abierta y tu permiso.</p>` : ""}
+          <p class="panel-meta">Mantén Vinicius Rutas en primer plano para registrar el recorrido.</p>
+          <p class="panel-meta" data-field-gps-status role="status"></p>` : ""}
       </div>
     </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
       <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
@@ -373,15 +374,21 @@ function restoreFieldGps(id) {
   try { queue = JSON.parse(sessionStorage.getItem(cacheKey) || "[]"); } catch (_) { /* fresh route */ }
   const last = queue.at(-1);
   return { id, watch: null, cacheKey, queue, lastAt: last ? Date.parse(last.at) : 0,
-    last: last ? { latitude: last.lat, longitude: last.lng } : null };
+    last: last ? { latitude: last.lat, longitude: last.lng } : null, message: "Ubicación en pausa." };
 }
 
 function setFieldGpsStatus(state, message) {
   if (fieldGps !== state) return;
-  const button = document.querySelector("[data-field-gps-button]");
-  const status = document.querySelector("[data-field-gps-status]");
-  if (button) button.textContent = state.watch == null ? "Compartir ubicación" : "Pausar ubicación";
-  if (status && message) status.textContent = message;
+  if (message) state.message = message;
+  const plot = document.querySelector("[data-field-track]");
+  if (plot?.dataset.fieldTrack !== state.id) return;
+  const button = plot.querySelector("[data-field-gps-button]");
+  const status = plot.querySelector("[data-field-gps-status]");
+  if (button) {
+    button.disabled = Boolean(state.closing);
+    button.textContent = state.watch == null ? "Compartir ubicación" : "Pausar ubicación";
+  }
+  if (status) status.textContent = state.message;
 }
 
 function pauseFieldGps(state) {
@@ -397,7 +404,7 @@ async function flushFieldGps(state) {
   state.sync = api(fieldEndpoint("routes", state.id) + "/points", { method: "POST", body: { points } }).then(() => {
     state.queue.splice(0, points.length);
     cacheFieldGps(state);
-    setFieldGpsStatus(state, state.watch == null ? "Ubicación en pausa." : "Ubicación compartida con el equipo.");
+    if (!state.closing) setFieldGpsStatus(state, state.watch == null ? "Ubicación en pausa." : "Ubicación compartida con el equipo.");
   }).catch((error) => {
     if (error.status >= 400 && error.status < 500) {
       pauseFieldGps(state);
@@ -412,15 +419,17 @@ window.addEventListener("online", () => {
   if (fieldGps) flushFieldGps(fieldGps).catch(() => {});
 });
 
-function toggleFieldGps(id, startedAt) {
+function startFieldGps(id, startedAt) {
   if (!navigator.geolocation || !window.isSecureContext) throw new Error("Abre el panel por HTTPS para compartir ubicación.");
-  if (!fieldGps || fieldGps.id !== id) fieldGps = restoreFieldGps(id);
-  const state = fieldGps;
-  if (state.watch != null) {
-    pauseFieldGps(state);
-    setFieldGpsStatus(state, "Ubicación en pausa.");
-    return;
+  if (VM.user?.role !== "asesor" || !Number.isFinite(startedAt)) return;
+  if (fieldGps && fieldGps.id !== id) {
+    pauseFieldGps(fieldGps);
+    flushFieldGps(fieldGps).catch(() => {});
   }
+  if (fieldGps?.id !== id) fieldGps = restoreFieldGps(id);
+  const state = fieldGps;
+  if (state.watch != null || state.closing) return;
+  state.startedAt = startedAt;
   state.watch = navigator.geolocation.watchPosition(({ coords, timestamp }) => {
     if (fieldGps !== state || state.watch == null || timestamp - state.lastAt < 7000) return;
     if (!Number.isFinite(coords.accuracy) || coords.accuracy > 100) {
@@ -453,10 +462,43 @@ function toggleFieldGps(id, startedAt) {
   setFieldGpsStatus(state, "Esperando permiso o señal de ubicación.");
 }
 
+function toggleFieldGps(id, startedAt) {
+  if (fieldGps?.id === id && fieldGps.watch != null) {
+    pauseFieldGps(fieldGps);
+    setFieldGpsStatus(fieldGps, "Ubicación en pausa.");
+    return;
+  }
+  startFieldGps(id, startedAt);
+}
+
+async function finishFieldRoute(id, endpoint, data) {
+  const gps = fieldGps?.id === id ? fieldGps : restoreFieldGps(id);
+  const wasSharing = gps.watch != null;
+  gps.closing = true;
+  pauseFieldGps(gps);
+  setFieldGpsStatus(gps, "Guardando el recorrido antes de cerrar.");
+  try {
+    if (gps.queue.length) {
+      while (gps.queue.length) await flushFieldGps(gps);
+    }
+    const result = await api(endpoint, { method: "PATCH", body: data });
+    if (fieldGps === gps) fieldGps = null;
+    return result;
+  } catch (error) {
+    gps.closing = false;
+    if (wasSharing && fieldGps === gps && (!error.status || error.status >= 500)) {
+      startFieldGps(id, gps.startedAt);
+    } else setFieldGpsStatus(gps, "Ubicación en pausa.");
+    if (gps.queue.length) {
+      throw new Error(`Quedan ${gps.queue.length} posiciones por guardar. ${error.status ? error.message : "Recupera la conexión y vuelve a finalizar la ruta."}`);
+    }
+    throw error;
+  }
+}
+
 function leaveFieldRoute(parts) {
   if (parts[0] !== "panel") fieldCustomerQuery = new URLSearchParams();
-  const next = parts[0] === "panel" && parts[1] === "rutas" ? parts[2] : null;
-  if (fieldGps && fieldGps.id !== next) {
+  if (fieldGps && parts[0] !== "panel") {
     const previous = fieldGps;
     pauseFieldGps(previous);
     flushFieldGps(previous).catch(() => {});
@@ -469,33 +511,34 @@ function leaveFieldRoute(parts) {
 
 function mountFieldTrack() {
   const plot = document.querySelector("[data-field-track]");
-  const coordinates = plot ? JSON.parse(plot.dataset.fieldPath) : [];
-  if (plot) fieldRouteMap = mountFieldRouteMap(plot, coordinates);
-  if (plot?.dataset.fieldActive !== "true") {
-    if (fieldGps) {
+  if (!plot) return;
+  const id = plot.dataset.fieldTrack;
+  const coordinates = JSON.parse(plot.dataset.fieldPath);
+  fieldRouteMap = mountFieldRouteMap(plot, coordinates);
+  if (plot.dataset.fieldActive !== "true") {
+    if (fieldGps?.id === id) {
       pauseFieldGps(fieldGps);
       fieldGps = null;
     }
     return;
   }
-  const id = plot.dataset.fieldTrack;
   const gpsForm = plot.querySelector('[data-form="field-gps"]');
-  if (gpsForm && fieldGps?.id !== id) {
+  if (gpsForm && !fieldGps) {
     fieldGps = restoreFieldGps(id);
     navigator.permissions?.query({ name: "geolocation" }).then(({ state }) => {
       if (state === "granted" && plot.isConnected && fieldGps?.id === id && fieldGps.watch == null) {
-        toggleFieldGps(id, Date.parse(gpsForm.dataset.startedAt));
+        startFieldGps(id, Date.parse(gpsForm.dataset.startedAt));
       }
     }).catch(() => {});
   }
   let pointCount = coordinates.length;
   let syncing = false;
-  if (fieldGps?.id === id) setFieldGpsStatus(fieldGps, fieldGps.watch == null ? "Ubicación en pausa." : "Compartiendo ubicación con el equipo.");
+  if (fieldGps?.id === id) setFieldGpsStatus(fieldGps);
   fieldTrackPoll = setInterval(async () => {
     if (!plot.isConnected || document.hidden || syncing) return;
     syncing = true;
     try {
-      if (fieldGps?.id === id) await flushFieldGps(fieldGps);
+      if (fieldGps?.id === id) await flushFieldGps(fieldGps).catch(() => {});
       const { route } = await api(fieldEndpoint("routes", id));
       if (!plot.isConnected) return;
       if (route.status !== "en_curso") return render();
@@ -613,18 +656,6 @@ async function submitFieldForm(form, data, submitter) {
       data.estimateMinutes = Number(data.estimateMinutes);
       if (id) data.action = "reenviar";
     } else data.action ||= submitter?.value;
-    if (data.action === "finalizar") {
-      const gps = fieldGps?.id === id ? fieldGps : restoreFieldGps(id);
-      pauseFieldGps(gps);
-      if (gps.queue.length) {
-        setFieldGpsStatus(gps, "Sincronizando el recorrido antes de cerrar.");
-        try {
-          while (gps.queue.length) await flushFieldGps(gps);
-        } catch (error) {
-          throw new Error(`Quedan ${gps.queue.length} posiciones por guardar. ${error.status ? error.message : "Recupera la conexión y vuelve a finalizar la ruta."}`);
-        }
-      }
-    }
   } else if (kind === "field-calendar-link") {
     endpoint = FIELD_API + "/receivables/calendar";
     data.enabled = data.enabled === "true";
@@ -657,17 +688,15 @@ async function submitFieldForm(form, data, submitter) {
     data.requestId = form.fieldSaleKey.id;
   } else throw new Error("Acción del panel desconocida.");
 
-  const result = await api(endpoint, { method, body: data });
+  const result = kind === "field-route-action" && data.action === "finalizar"
+    ? await finishFieldRoute(id, endpoint, data)
+    : await api(endpoint, { method, body: data });
   if (!form.isConnected) return;
   if (result.user?.id === VM.user?.id && result.user) VM.user = result.user;
   const destination = !id && result.route ? fieldLink("rutas", result.route.id) :
     !id && result.customer ? fieldLink("clientes", result.customer.id) : "";
   if (data.action === "iniciar" && result.route) {
-    try { toggleFieldGps(result.route.id, Date.parse(result.route.startedAt)); } catch (error) { toast(error.message); }
-  }
-  if (data.action === "finalizar" && fieldGps?.id === id) {
-    cacheFieldGps({ ...fieldGps, queue: [] });
-    fieldGps = null;
+    try { startFieldGps(result.route.id, Date.parse(result.route.startedAt)); } catch (error) { toast(error.message); }
   }
   toast("Cambios guardados");
   if (destination) location.hash = destination;

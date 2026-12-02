@@ -126,12 +126,61 @@ function fieldLeafletTrace(canvas, L, first) {
   };
 }
 
+function fieldMapActions() {
+  const apple = fieldAppApple || /Macintosh/i.test(navigator.userAgent);
+  return `<details class="field-map-actions" data-map-actions hidden>
+    <summary class="btn ghost small">Ver recorrido completo</summary>
+    <div class="field-map-menu">
+      <button type="button" class="btn ghost small" data-map-fit hidden>Encuadrar en este mapa</button>
+      <a data-map-link="google" target="_blank" rel="noopener noreferrer">Google Maps</a>
+      <a data-map-link="waze" target="_blank" rel="noopener noreferrer">Waze · última posición</a>
+      ${apple ? '<a data-map-link="apple" target="_blank" rel="noopener noreferrer">Mapas de Apple</a>' : ""}
+      <small>El trazado GPS está en Vinicius. Google Maps${apple ? " y Mapas de Apple usan" : " usa"} puntos de referencia para calcular una ruta.</small>
+    </div>
+  </details>`;
+}
+
+function fieldMapLinks(path, includeApple) {
+  const first = path[0].join(",");
+  const last = path.at(-1).join(",");
+  const intermediate = path.slice(1, -1).map((point) => point.join(","));
+  const distinct = [...new Set(intermediate)].filter((point) => point !== first && point !== last);
+  const waypoints = distinct.length <= 3 ? distinct : [1, 2, 3].map((i) => distinct[Math.floor(i * distinct.length / 4)]);
+  const hasRoute = first !== last || waypoints.length > 0;
+  const google = new URL(hasRoute ? "https://www.google.com/maps/dir/" : "https://www.google.com/maps/search/");
+  google.searchParams.set("api", "1");
+  if (hasRoute) {
+    google.searchParams.set("origin", first);
+    google.searchParams.set("destination", last);
+    if (waypoints.length) google.searchParams.set("waypoints", waypoints.join("|"));
+  } else {
+    google.searchParams.set("query", last);
+  }
+  const waze = new URL("https://waze.com/ul");
+  waze.search = new URLSearchParams({ ll: last, navigate: "yes" });
+  const urls = { google, waze };
+  if (includeApple) {
+    const apple = new URL(hasRoute ? "https://maps.apple.com/directions" : "https://maps.apple.com/");
+    if (hasRoute) {
+      apple.search = new URLSearchParams({ source: first, destination: last });
+      waypoints.forEach((point) => apple.searchParams.append("waypoint", point));
+    } else {
+      apple.search = new URLSearchParams({ ll: last, q: "Ubicación registrada" });
+    }
+    urls.apple = apple;
+  }
+  return urls;
+}
+
 function mountFieldRouteMap(element, initialPath) {
   const drawing = element.querySelector("[data-field-track-drawing]");
   const canvas = element.querySelector("[data-map-canvas]");
   const status = element.querySelector("[data-map-status]");
   const legend = element.querySelector("[data-map-legend]");
-  const fit = element.closest(".panel-card").querySelector("[data-map-fit]");
+  const actions = element.closest(".panel-card").querySelector("[data-map-actions]");
+  const fit = actions.querySelector("[data-map-fit]");
+  const links = [...actions.querySelectorAll("[data-map-link]")];
+  const includeApple = links.some((link) => link.dataset.mapLink === "apple");
   const listeners = new AbortController();
   const { signal } = listeners;
   let path, view;
@@ -196,12 +245,27 @@ function mountFieldRouteMap(element, initialPath) {
 
   function update(coordinates) {
     path = coordinates;
+    actions.hidden = !path.length;
     if (!path.length) return;
+    const urls = fieldMapLinks(path, includeApple);
+    links.forEach((link) => { link.href = urls[link.dataset.mapLink].href; });
     if (!requested) showRoute();
     else view?.update(path);
   }
 
-  fit.addEventListener("click", () => view?.fit(path), { signal });
+  actions.addEventListener("toggle", () => {
+    if (actions.open && !fit.hidden) view?.fit(path);
+  }, { signal });
+  fit.addEventListener("click", () => {
+    view?.fit(path);
+    actions.open = false;
+    actions.querySelector("summary").focus({ preventScroll: true });
+  }, { signal });
+  actions.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !actions.open) return;
+    actions.open = false;
+    actions.querySelector("summary").focus({ preventScroll: true });
+  }, { signal });
   update(initialPath);
   return {
     update,

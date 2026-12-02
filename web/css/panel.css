@@ -213,7 +213,7 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .admin .field-note { padding: 10px 12px; background: color-mix(in srgb, var(--red) 10%, var(--card)); border-radius: 0 7px 7px 0; }
 .admin .field-track { background-color: var(--panel-deep); background-image: linear-gradient(var(--panel-grid) 1px, transparent 1px), linear-gradient(90deg, var(--panel-grid) 1px, transparent 1px); background-size: 24px 24px; }
 .field-track-summary { margin: 10px 0 0; }
-.field-track-summary:empty, .field-map-viewport[hidden], .field-map-legend[hidden], .field-map-fit[hidden] { display: none; }
+.field-track-summary:empty, .field-map-viewport[hidden], .field-map-legend[hidden] { display: none; }
 .field-map-viewport {
   isolation: isolate; width: 100%; height: clamp(310px, 57svh, 600px);
   border: 1px solid var(--panel-control-edge); border-radius: 10px; overflow: hidden; background: #e8e5dc;
@@ -223,7 +223,19 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .field-map-legend li { display: flex; align-items: center; gap: 6px; }
 .field-map-legend li::before { content: ""; width: 10px; height: 10px; border: 1px solid #fff; border-radius: 50%; background: #007e74; }
 .field-map-legend .field-map-end::before { background: #e52c3b; }
-.field-map-fit { flex-shrink: 0; }
+.field-map-actions { position: relative; margin-inline-start: auto; }
+.field-map-actions summary { list-style: none; cursor: pointer; }
+.field-map-actions summary::-webkit-details-marker { display: none; }
+.field-map-menu {
+  position: absolute; z-index: 3; inset-inline-end: 0; top: calc(100% + 6px);
+  display: grid; gap: 4px; width: min(265px, calc(100vw - 60px)); padding: 10px;
+  border: 1px solid var(--panel-control-edge); border-radius: 10px; background: var(--panel-surface);
+  box-shadow: 0 12px 30px #0009;
+}
+.field-map-menu [hidden] { display: none; }
+.field-map-menu a { padding: 9px 8px; border-radius: 6px; }
+.field-map-menu a:hover, .field-map-menu a:focus-visible { background: var(--panel-deep); }
+.field-map-menu small { padding: 5px 8px 1px; line-height: 1.4; }
 .panel-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 0; }
 .panel-metric {
   --metric: var(--teal);
