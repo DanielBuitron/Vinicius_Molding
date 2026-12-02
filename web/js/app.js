@@ -37,7 +37,7 @@ let checkoutOrder = null;
 let disposeProductPackage;
 
 function loadStoreVolume() {
-  return typeof loadVolumeEngine === "function" ? Promise.resolve() : loadStoreAsset("js/volume.js?v=342");
+  return typeof loadVolumeEngine === "function" ? Promise.resolve() : loadStoreAsset("js/volume.js?v=343");
 }
 
 function parseRoute() {
@@ -432,7 +432,7 @@ async function render() {
   titles();
   if (page !== "panel") stopNotificationsPoll();
   try {
-    if (page === "inicio") await Promise.all([loadStoreAsset("css/home.css?v=8"), loadStoreAsset("js/home.js?v=9")]);
+    if (page === "inicio") await Promise.all([loadStoreAsset("css/home.css?v=9"), loadStoreAsset("js/home.js?v=10")]);
     if (page === "login" && !VM.user) await loadStoreAsset("css/login.css?v=1");
   } catch (_) {
     if (seq === renderSeq) paint(shellPublic('<section class="page"><p role="alert">No se pudo cargar la sección. Recarga para volver a intentar.</p></section>'), "site");

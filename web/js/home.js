@@ -2,8 +2,8 @@ const CAMPAIGN_COPY = {
   kicker: ["Cuidado capilar masculino", "Men’s hair care", "男士头发护理"],
   slogan: ["Somos la solución,|no el problema.", "We are the solution,|not the problem.", "我们是解决方案，|而非问题。"],
   intro: ["Moldeado y cuidado capilar Vinicius Molding.", "Styling and hair care by Vinicius Molding.", "Vinicius Molding 造型与头发护理。"],
-  stages: ["Vistas de la cera", "Wax views", "发蜡视图"],
-  scroll: ["Desliza para ver la cera", "Scroll to see the wax", "向下滑动查看发蜡"],
+  stages: ["Pasos de apertura", "Opening stages", "开启步骤"],
+  scroll: ["Desliza para abrir la caja", "Scroll to open the box", "向下滑动打开包装盒"],
   discover: ["Descubre tu estilo", "Discover your style", "发现你的风格"],
   question: ["¿Qué quieres conseguir con tu peinado?", "What look are you going for?", "你想要什么样的造型？"],
   natural: ["Acabado natural", "Natural finish", "自然效果"],
@@ -211,6 +211,7 @@ function mountCampaign() {
   }
   const hero = root.querySelector("[data-campaign-hero]");
   const figure = hero.querySelector(".campaign-story-figure");
+  const openingHost = figure.querySelector(".campaign-visual");
   const pin = hero.querySelector(".campaign-story-pin");
   const photos = [...figure.querySelectorAll("[data-story-photo]")];
   const chapters = [...hero.querySelectorAll("[data-campaign-chapter]")];
@@ -223,6 +224,11 @@ function mountCampaign() {
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let scheduled = 0;
   let storyChapter = 0;
+  let opening;
+  let openingRequested = false;
+  let openingVisible = false;
+  let lookX = 0;
+  let lookY = 0;
 
   function loadStoryPhoto(index) {
     const photo = photos[index];
@@ -236,6 +242,43 @@ function mountCampaign() {
   photos[0].decode().then(() => {
     if (!signal.aborted && !navigator.connection?.saveData) loadStoryPhoto(1);
   }).catch(() => {});
+
+  function releaseOpening() {
+    const previous = opening;
+    opening = undefined;
+    figure.removeAttribute("data-campaign-live");
+    previous?.dispose();
+  }
+
+  async function loadOpening() {
+    if (openingRequested || motion.matches || navigator.connection?.saveData || signal.aborted) return;
+    openingRequested = true;
+    try {
+      await loadStoreVolume();
+      if (signal.aborted || motion.matches) return;
+      await loadVolumeEngine();
+      const waxId = figure.dataset.product;
+      const model = await buildVolume(photos[0].getAttribute("src"), waxId);
+      if (signal.aborted || motion.matches || !model?.frameParts) return;
+      opening = createCampaignVolume(openingHost, model, CAMPAIGN_ACCENTS[waxId], storyPosition().progress);
+      const mounted = opening;
+      opening.canvas.addEventListener("webglcontextlost", () => {
+        if (opening === mounted) releaseOpening();
+      }, { once: true, signal });
+      schedule();
+    } catch (_) {
+      releaseOpening();
+    } finally {
+      if (!opening && motion.matches) openingRequested = false;
+    }
+  }
+
+  const openingObserver = new IntersectionObserver(([entry]) => {
+    openingVisible = entry.isIntersecting;
+    if (openingVisible) loadOpening();
+    schedule();
+  });
+  openingObserver.observe(figure);
 
   function storyPosition() {
     const range = hero.getBoundingClientRect();
@@ -264,6 +307,7 @@ function mountCampaign() {
         photo.toggleAttribute("data-story-current", current === index);
         photo.setAttribute("aria-hidden", String(current !== index));
       });
+      schedule();
       if (!navigator.connection?.saveData) loadStoryPhoto(index + 1);
     }).catch(() => {});
   }
@@ -273,7 +317,12 @@ function mountCampaign() {
     const { progress } = storyPosition();
     setStoryChapter(progress >= 0.91 ? 3 : progress >= 0.58 ? 2 : progress >= 0.27 ? 1 : 0);
     hero.style.setProperty("--story-progress", String(progress));
-    hero.style.setProperty("--light-x", `${50 - progress * 5}%`);
+    hero.style.setProperty("--light-x", `${50 + lookX * 4 - progress * 5}%`);
+    if (opening) {
+      if (openingVisible) opening.compose(progress, lookX, lookY);
+      const finished = progress >= 0.995 && photos.at(-1).hasAttribute("data-story-current");
+      figure.toggleAttribute("data-campaign-live", !finished);
+    }
   }
 
   function schedule() {
@@ -333,9 +382,24 @@ function mountCampaign() {
   root.addEventListener("click", click, { signal });
   header.addEventListener("click", click, { signal });
   style.addEventListener("pointerdown", playback.reset, { passive: true, signal });
+  hero.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "mouse" || motion.matches) return;
+    const frame = pin.getBoundingClientRect();
+    lookX = 2 * (event.clientX - frame.left) / frame.width - 1;
+    lookY = 2 * (event.clientY - frame.top) / frame.height - 1;
+    schedule();
+  }, { signal });
+  hero.addEventListener("pointerleave", () => { lookX = lookY = 0; schedule(); }, { signal });
   window.addEventListener("scroll", schedule, { passive: true, signal });
   window.addEventListener("resize", schedule, { signal });
   document.addEventListener("visibilitychange", schedule, { signal });
+  motion.addEventListener("change", () => {
+    if (motion.matches) {
+      if (opening) openingRequested = false;
+      releaseOpening();
+    } else if (openingVisible) loadOpening();
+    schedule();
+  }, { signal });
   schedule();
   campaignController = {
     refresh() {
@@ -344,6 +408,8 @@ function mountCampaign() {
     dispose() {
       controller.abort();
       playback.dispose();
+      openingObserver.disconnect();
+      releaseOpening();
       if (scheduled) cancelAnimationFrame(scheduled);
     },
   };

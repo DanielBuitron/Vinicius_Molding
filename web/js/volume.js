@@ -63,7 +63,7 @@ const MOLDING_STAGE_ART = {
   pasta: { box: "frente.jpg", boxBack: true, edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#5c9da9" },
   pomada: { box: "frente.jpg", boxBack: true, edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#b6a23d" },
   "gel-cubre-canas": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", tone: "#131314", creamTint: "#303030", creamRoughness: 0.68, creamRelief: 0.003 },
-  "cera-kids": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", contact: "canto-contacto-3d.webp", band: "banda-3d.webp", creamSource: "cera-fibra", tone: "#85628f", creamTint: "#e9afff", boxColor: "#be1b29" },
+  "cera-kids": { edge: "canto-3d.webp", ingredients: "canto-ingredientes-3d.webp", contact: "canto-contacto-3d.webp", band: "banda-3d.webp", tone: "#825597", creamTint: "#e0caf2", boxColor: "#be1b29" },
 };
 
 const FORM = {
@@ -1316,6 +1316,87 @@ function resizeVolumeRenderer(renderer, width, height, desktopRatio, mobileRatio
   }
 }
 
+function createCampaignVolume(host, model, accent, initialProgress) {
+  const story = makeWaxUnboxing(model.object);
+  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: "low-power" });
+  const canvas = renderer.domElement;
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.22;
+  canvas.setAttribute("aria-hidden", "true");
+
+  const scene = new THREE.Scene();
+  const pivot = new THREE.Group();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 80);
+  const aim = new THREE.Euler();
+  const rim = new THREE.DirectionalLight(accent, 0.22);
+  rim.position.set(4.6, 2, -3.1);
+  studioLights(scene);
+  scene.add(pivot, rim);
+  pivot.add(story.object);
+
+  let frame = 0;
+  let distance = 5.7;
+  let progress = -1;
+
+  function redraw() {
+    if (!frame && host.isConnected && !document.hidden) frame = requestAnimationFrame(draw);
+  }
+
+  function draw() {
+    frame = 0;
+    if (!host.isConnected || document.hidden) return;
+    const reveal = kidsEase((progress - 0.13) / 0.27);
+    pivot.rotation.x += (aim.x - pivot.rotation.x) * 0.19;
+    pivot.rotation.y += (aim.y - pivot.rotation.y) * 0.19;
+    camera.position.set(0, 0.56 * reveal, distance * (1 + reveal * 0.35));
+    camera.lookAt(0, camera.position.y, 0);
+    renderer.render(scene, camera);
+    if (Math.abs(aim.x - pivot.rotation.x) > 0.002 || Math.abs(aim.y - pivot.rotation.y) > 0.002) redraw();
+  }
+
+  function fit() {
+    const { clientWidth: width, clientHeight: height } = host;
+    if (!width || !height) return;
+    resizeVolumeRenderer(renderer, width, height, 1.45, 2.5, 1_250_000);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    const portrait = matchMedia("(max-width: 780px) and (orientation: portrait)").matches;
+    distance = Math.max(5.7, (portrait ? 5.4 : 5.9) / camera.aspect);
+  }
+
+  function compose(next, lookX = 0, lookY = 0, immediate = false) {
+    if (next !== progress) story.seek(next);
+    progress = next;
+    const overhead = kidsEase((next - 0.09) / 0.31);
+    aim.set(0.22 + overhead * 0.40 + lookY * 0.018, -0.10 + next * 0.19 + lookX * 0.034, 0);
+    rim.intensity = 0.22 + next * 0.34;
+    if (immediate) {
+      pivot.rotation.copy(aim);
+      draw();
+    } else redraw();
+  }
+
+  host.appendChild(canvas);
+  fit();
+  compose(initialProgress, 0, 0, true);
+  const observer = new ResizeObserver(() => { fit(); redraw(); });
+  observer.observe(host);
+
+  return {
+    canvas,
+    compose,
+    dispose() {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      canvas.remove();
+      renderer.dispose();
+      renderer.forceContextLoss();
+    },
+  };
+}
+
 function ceraLidPrint() {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1024;
@@ -1889,11 +1970,10 @@ function photographicMoldBox(front, canto, ingredients, { color = "#141418", con
 
 async function makeMoldingStage(pack, spec) {
   const base = "productos_3d/" + pack.id + "/texturas/";
-  const creamBase = spec.creamSource ? `productos_3d/${spec.creamSource}/texturas/` : base;
   const [front, lid, cream, edge, ingredients, band, rear, contact] = await Promise.all([
     loadBitmap(base + (spec.box || "caja-3d.webp")),
     loadBitmap(base + "tapa-3d.webp"),
-    loadBitmap(creamBase + (spec.cream || "crema-3d.webp")),
+    loadBitmap(base + (spec.cream || "crema-3d.webp")),
     spec.edge && loadBitmap(base + spec.edge),
     spec.ingredients && loadBitmap(base + spec.ingredients),
     loadBitmap(spec.band ? base + spec.band : LID_ART[pack.id][1]),
