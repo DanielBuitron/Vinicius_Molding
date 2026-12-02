@@ -198,6 +198,15 @@ function catalogContents(product) {
 function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
   const photos = cutoutsOnly ? studioPhotoChoices(product.id).filter((photo) => photo.cutout) : productPhotos(product);
   if (cutoutsOnly && !photos.length) return "";
+  const packaging = !cutoutsOnly && Object.hasOwn(BUNDLE_CONTENTS, product.id) && studioBundlePackaging(product.id);
+  if (packaging) {
+    if (BUNDLE_ROLLER_CROPS[product.id] && product.id !== "kit-organico-avanzado") {
+      const rollerView = photos.findIndex((photo) => photo.crop);
+      const roller = packaging.parts.find((photo) => photo.src.includes("/dermaroller-producto-y-caja"));
+      if (rollerView >= 0 && roller) photos[rollerView] = roller;
+    }
+    photos.push(packaging);
+  }
   if (!photos.length) {
     const fallback = productCover(product);
     photos.push({ src: fallback, small: fallback, label: t("gallery.front") });
@@ -207,10 +216,11 @@ function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = fal
   const style = `catalog-photo${cover.cutout ? " cutout" : ""}${cover.framed ? " framed-photo" : ""}`;
   const image = studioPhotoFrame(`<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}"
     ${linked ? 'loading="lazy"' : 'fetchpriority="high"'} decoding="async" draggable="false">`, cover.crop);
+  const composition = '<span class="photo-composition" hidden></span>';
   const slide = linked
-    ? `<a class="${style}" href="#/producto/${esc(product.id)}">${image}</a>`
+    ? `<a class="${style}" href="#/producto/${esc(product.id)}">${image}${composition}</a>`
     : `<button type="button" class="${style}" data-studio-zoom aria-label="${esc(t("gallery.zoom"))}">
-      ${image}<span class="photo-zoom-sign" aria-hidden="true">+</span></button>`;
+      ${image}${composition}<span class="photo-zoom-sign" aria-hidden="true">+</span></button>`;
   const arrows = studio ? studioArrows() : "";
   return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
     <div class="photo-carousel-stage" data-photo-stage>${slide}${arrows}
@@ -219,13 +229,15 @@ function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = fal
     </div>
     ${!linked && studio ? `<div class="photo-thumbnails">${photos.map((photo, index) =>
         `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}">
-          <span class="photo-thumbnail-image">${studioPhotoFrame(`<img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false">`, photo.crop)}</span>
+          <span class="photo-thumbnail-image">${photo.parts
+            ? `<span class="photo-composition" data-parts="${photo.parts.length}">${studioComposition(photo, true, true)}</span>`
+            : studioPhotoFrame(`<img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false">`, photo.crop)}</span>
           <span class="photo-thumbnail-label">${esc(photo.label)}</span>
         </button>`
       ).join("")}</div>` : ""}
     ${linked ? "" : `<dialog class="photo-gallery-dialog" aria-label="${esc(alt)}">
       <form method="dialog"><button type="submit">${esc(t("mag.close"))}</button></form>
-      <div class="photo-carousel-stage" data-photo-stage>${studioPhotoFrame(`<img alt="${esc(alt)}">`)}${arrows}</div>
+      <div class="photo-carousel-stage" data-photo-stage>${studioPhotoFrame(`<img alt="${esc(alt)}">`)}${composition}${arrows}</div>
     </dialog>`}
   </div>`;
 }

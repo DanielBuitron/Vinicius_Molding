@@ -213,11 +213,17 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .admin .field-note { padding: 10px 12px; background: color-mix(in srgb, var(--red) 10%, var(--card)); border-radius: 0 7px 7px 0; }
 .admin .field-track { background-color: var(--panel-deep); background-image: linear-gradient(var(--panel-grid) 1px, transparent 1px), linear-gradient(90deg, var(--panel-grid) 1px, transparent 1px); background-size: 24px 24px; }
 .field-track-summary { margin: 10px 0 0; }
-.field-track-summary:empty, .field-map[hidden], .field-map-viewport[hidden] { display: none; }
-.field-map h3 { margin: 0 0 10px; font-size: 1rem; }
-.field-map-viewport { display: block; width: 100%; border: 1px solid var(--panel-control-edge); border-radius: 10px; overflow: hidden; background: var(--panel-deep); }
-.field-map-trace { height: clamp(185px, 34vh, 290px); }
-.field-map-position { height: clamp(185px, 28vh, 245px); }
+.field-track-summary:empty, .field-map-viewport[hidden], .field-map-legend[hidden], .field-map-fit[hidden] { display: none; }
+.field-map-viewport {
+  isolation: isolate; width: 100%; height: clamp(310px, 57svh, 600px);
+  border: 1px solid var(--panel-control-edge); border-radius: 10px; overflow: hidden; background: #e8e5dc;
+}
+[data-field-track-drawing] .field-track { max-height: 320px; }
+.field-map-legend { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 10px 0 0; padding: 0; font-size: .875rem; }
+.field-map-legend li { display: flex; align-items: center; gap: 6px; }
+.field-map-legend li::before { content: ""; width: 10px; height: 10px; border: 1px solid #fff; border-radius: 50%; background: #007e74; }
+.field-map-legend .field-map-end::before { background: #e52c3b; }
+.field-map-fit { flex-shrink: 0; }
 .panel-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 0; }
 .panel-metric {
   --metric: var(--teal);

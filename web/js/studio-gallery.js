@@ -93,6 +93,31 @@ function studioBundlePhotos(id, cover) {
   return photos;
 }
 
+function studioBundlePackaging(id) {
+  const components = BUNDLE_CONTENTS[id];
+  if (!components) return null;
+  const parts = components.map((item) => {
+    const [productId, , presentation] = item;
+    const label = bundleComponentName(item);
+    let photo;
+    if (presentation === "skinRoller") {
+      photo = { ...studioSlide(studioCover(id), "pack"), crop: BUNDLE_ROLLER_CROPS[id] };
+    } else if (productId === "dermaroller") {
+      photo = studioPhotographSlide(productId, "producto-y-caja", "pack");
+    } else if (presentation === "box" || presentation === "jar") {
+      photo = studioPhotographSlide(productId, presentation === "box" ? "conjunto" : "envase-cerrado", "detail");
+    } else if (STUDIO_BOXED_BOTTLES.has(productId)) {
+      photo = studioPhotographSlide(productId, "en-caja", "inBox");
+    } else if (productId.startsWith("patillera-")) {
+      photo = studioSlide(studioCutoutCover(productId), "pack");
+    } else {
+      photo = studioPhotoChoices(productId)[0];
+    }
+    return { ...photo, label };
+  });
+  return { label: t("gallery.bundlePackaging"), parts };
+}
+
 function studioPhotoChoices(id) {
   const cover = studioCover(id);
   if (!cover) return [];
@@ -166,12 +191,30 @@ function studioPhotoFrame(image, crop) {
   return `<span class="photo-image-frame${crop ? " photo-image-crop" : ""}${rotated}"${crop ? ` style="${studioCropStyle(crop)}"` : ""}>${image}</span>`;
 }
 
-function updateStudioPhoto(image, photo, src, alt) {
-  image.src = src;
+function studioComposition(photo, compact, thumbnail = false) {
+  return photo.parts.map((part) => {
+    const src = compact ? part.small : part.src;
+    const image = `<img src="${esc(src)}" alt="${thumbnail ? "" : esc(part.label)}" decoding="async" ${thumbnail ? 'loading="lazy"' : ""} draggable="false">`;
+    return `<span class="photo-composition-item">${studioPhotoFrame(image, part.crop)}</span>`;
+  }).join("");
+}
+
+function updateStudioPhoto(image, photo, compact, alt) {
+  const frame = image.parentElement;
+  const composition = frame.nextElementSibling;
+  frame.hidden = Boolean(photo.parts);
+  composition.hidden = !photo.parts;
   image.alt = alt;
-  image.parentElement.classList.toggle("photo-image-crop", Boolean(photo.crop));
-  image.parentElement.classList.toggle("photo-image-crop-horizontal", photo.crop?.[4] === "clockwise");
-  image.parentElement.style.cssText = studioCropStyle(photo.crop);
+  if (photo.parts) {
+    composition.dataset.parts = photo.parts.length;
+    composition.innerHTML = studioComposition(photo, compact);
+    return;
+  }
+  composition.replaceChildren();
+  image.src = compact ? photo.small : photo.src;
+  frame.classList.toggle("photo-image-crop", Boolean(photo.crop));
+  frame.classList.toggle("photo-image-crop-horizontal", photo.crop?.[4] === "clockwise");
+  frame.style.cssText = studioCropStyle(photo.crop);
 }
 
 function selectStudioPhoto(gallery, index, manual = false) {
@@ -187,13 +230,13 @@ function selectStudioPhoto(gallery, index, manual = false) {
   const slide = image.closest(".catalog-photo");
   slide.classList.toggle("cutout", Boolean(photo.cutout));
   slide.classList.toggle("framed-photo", Boolean(photo.framed));
-  updateStudioPhoto(image, photo, gallery.classList.contains("photo-carousel-card") ? photo.small : photo.src, alt);
+  updateStudioPhoto(image, photo, gallery.classList.contains("photo-carousel-card"), alt);
   gallery.querySelector("[data-photo-count]").textContent = `${current + 1} / ${photos.length}`;
   gallery.querySelectorAll("[data-photo-select]").forEach((button) => {
     button.setAttribute("aria-pressed", String(Number(button.dataset.photoSelect) === current));
   });
   const enlarged = gallery.querySelector("dialog[open] img");
-  if (enlarged) updateStudioPhoto(enlarged, photo, photo.src, alt);
+  if (enlarged) updateStudioPhoto(enlarged, photo, false, alt);
 }
 
 const studioSwipes = new WeakMap();
@@ -364,7 +407,7 @@ document.addEventListener("click", (event) => {
     const dialog = gallery.querySelector("dialog");
     const photo = studioGalleryPhotos(gallery)[current];
     const target = dialog.querySelector("img");
-    updateStudioPhoto(target, photo, photo.src, gallery.querySelector("[data-photo-image]").alt);
+    updateStudioPhoto(target, photo, false, gallery.querySelector("[data-photo-image]").alt);
     dialog.showModal();
   }
 }, true);

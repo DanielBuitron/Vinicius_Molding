@@ -186,19 +186,24 @@ function fieldRoute(route, customers) {
         <div class="field-actions"><button class="btn" type="submit" name="action" value="aprobar">Aprobar ruta</button><button class="btn ghost" type="submit" name="action" value="observar">Devolver con observaciones</button></div></form>` : ""}
       ${advisor && route.status === "observada" ? `<div class="panel-subform">${fieldProposal(route)}</div>` : ""}
     </section>
-    <div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
-      <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
-      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
-    </section><section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2></header>
+    <section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2>
+      <button type="button" class="btn ghost small field-map-fit" data-map-fit hidden>Ver recorrido completo</button></header>
       <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldCoordinates(route.points)))}">
         <div data-field-track-drawing>${fieldTrackMarkup(route.points)}</div>
-        <div class="field-map-viewport field-map-trace" data-map-canvas role="region" aria-label="Recorrido GPS en Google Maps" hidden></div>
+        <div class="field-map-viewport" data-map-canvas role="region" aria-label="Recorrido GPS sobre el mapa de calles" hidden></div>
+        <p class="panel-meta field-track-summary" data-map-status role="status"></p>
+        <ul class="field-map-legend" data-map-legend aria-label="Leyenda del recorrido" hidden>
+          <li class="field-map-start">Inicio</li>
+          <li class="field-map-end">${active ? "Última posición" : "Fin"}</li>
+        </ul>
         <p class="panel-meta field-track-summary" data-field-track-summary>${fieldTrackSummary(route.points)}</p>
         ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Compartir ubicación</button></form>
           <p class="panel-meta" data-field-gps-status role="status">El GPS se registra durante la ruta con esta página abierta y tu permiso.</p>` : ""}
-        ${fieldGoogleMapMarkup(active)}
       </div>
-    </section></div><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
+    </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
+      <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
+      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
+    </section><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
       ${route.history.slice().reverse().map((event) => `<li><strong>${FIELD_ACTIONS[event.action]}</strong><small>${fieldDate(event.at)} · ${esc(event.by)}</small>${event.note ? `<span>${esc(event.note)}</span>` : ""}</li>`).join("")}</ol></details></div>`;
   return adminShell(`${route.locality}${route.zone ? ` · ${route.zone}` : ""}`, body, {
     back: { href: "#/panel/rutas", label: "Rutas de entrega" },
@@ -465,7 +470,7 @@ function leaveFieldRoute(parts) {
 function mountFieldTrack() {
   const plot = document.querySelector("[data-field-track]");
   const coordinates = plot ? JSON.parse(plot.dataset.fieldPath) : [];
-  if (plot) fieldRouteMap = mountFieldGoogleMap(plot, coordinates);
+  if (plot) fieldRouteMap = mountFieldRouteMap(plot, coordinates);
   if (plot?.dataset.fieldActive !== "true") {
     if (fieldGps) {
       pauseFieldGps(fieldGps);

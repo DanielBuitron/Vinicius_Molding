@@ -311,10 +311,12 @@ function homeGroup(group) {
     </section>`;
 }
 
-function catalogGroups(products = catalogProducts()) {
+function catalogGroups(products = catalogProducts(), focus = "") {
   return localizedCatalog().map((group) => ({
     ...group,
-    items: products.filter((item) => item.category === group.id),
+    items: products.filter((item) => item.id === "cera-kids"
+      ? group.id === "molding" || (group.id === "kids" && focus === "kids")
+      : item.category === group.id),
   })).filter((group) => group.items.length);
 }
 
@@ -404,7 +406,8 @@ function viewCatalog() {
     variants.push(product);
     variantGroups.set(product.variantGroup, variants);
   }
-  const categories = catalogGroups(products.filter((item) => !need || need.includes(item.id)));
+  const matchingNeed = products.filter((item) => !need || need.includes(item.id));
+  const categories = catalogGroups(matchingNeed, focus);
   const counts = categories.map((group) => catalogVariantCards(group.items).length);
   const all = categories.map((group) => ({
     ...group,
@@ -419,7 +422,7 @@ function viewCatalog() {
     }), sort)),
   })).filter((group) => group.items.length);
   const groups = focus ? all.filter((group) => group.id === focus) : all;
-  const total = counts.reduce((sum, n) => sum + n, 0);
+  const total = catalogVariantCards(matchingNeed).length;
   const visible = groups.reduce((count, group) => count + group.items.length, 0);
   const kitReview = TESTIMONIOS[0];
   return `
