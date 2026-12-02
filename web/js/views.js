@@ -335,7 +335,7 @@ function catalogCard(item, index) {
   const details = `#/producto/${esc(item.id)}`;
   return `
     <article class="sku folio-sku" ${index >= 4 ? "data-catalog-overflow" : ""} style="--accent:${esc(item.accent)}">
-      <div class="sku-shot">${catalogPhoto(item, name, true)}</div>
+      <div class="sku-shot">${catalogPhoto(item, name, true, { quickViews: true })}</div>
       <div class="sku-body">
         <h3><a href="${details}">${esc(title)}</a></h3>
         ${summary ? `<p class="sku-sum">${esc(summary)}</p>` : ""}

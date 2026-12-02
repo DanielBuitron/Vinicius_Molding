@@ -55,6 +55,7 @@ const STUDIO_PRODUCT_COVERS = {
 
 const STUDIO_TRIANGULAR_PACKAGES = new Set(["cera-brillo", "cera-fibra", "pasta", "pomada", "gel-cubre-canas", "cera-kids"]);
 const STUDIO_BOTTLE_PHOTOS = new Set(["shampoo-proteccion", "shampoo-carbon", "ducha-intima", "serum-barba", "tonico", "tonico-minoxidil", "tonico-23", "splash", "shaving-gel"]);
+const STUDIO_BOXED_BOTTLES = new Set(["shampoo-proteccion", "shampoo-carbon", "serum-barba", "tonico", "tonico-minoxidil", "tonico-23"]);
 
 function studioCutoutCover(id) {
   if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) return `assets/estudio/${STUDIO_PRODUCT_COVERS[id]}`;
@@ -67,6 +68,7 @@ function studioPhotograph(id, angle) {
 }
 
 function studioCover(id) {
+  if (STUDIO_TRIANGULAR_PACKAGES.has(id)) return studioPhotograph(id, "conjunto");
   if (id === "pasta-minoxidil") return studioPhotograph(id, "envase-cerrado");
   if (STUDIO_BOTTLE_PHOTOS.has(id) || id === "patillera-amarilla") return studioPhotograph(id, "frente");
   return studioCutoutCover(id);
@@ -80,25 +82,30 @@ function studioPhotographSlide(id, angle, label) {
   return studioSlide(studioPhotograph(id, angle), label, true, "?v=2");
 }
 
+function studioCatalogShot(id, angle, label, quick = label) {
+  return { ...studioPhotographSlide(id, angle, label), framed: true, quickLabel: quick && t("gallery." + quick) };
+}
+
 function studioPhotoChoices(id) {
   const cover = studioCover(id);
   if (!cover) return [];
   if (STUDIO_BOTTLE_PHOTOS.has(id)) {
-    return [studioPhotographSlide(id, "frente", "front"), studioPhotographSlide(id, "tres-cuartos", "angle")];
+    const photos = [studioCatalogShot(id, "frente", "front")];
+    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", "inBox", "box"));
+    photos.push(studioCatalogShot(id, "reverso", id === "serum-barba" ? "boxRear" : "rear", "rear"));
+    return photos;
   }
   if (id === "pasta-minoxidil") {
     return [studioPhotographSlide(id, "envase-cerrado", "closed"), studioPhotographSlide(id, "tres-cuartos", "angle")];
   }
   if (STUDIO_TRIANGULAR_PACKAGES.has(id)) {
-    const photos = [studioSlide(cover, "front"), studioPhotographSlide(id, "envase-cerrado", "closed"),
-      studioPhotographSlide(id, "caja-triangular", "pack")];
-    if (id === "cera-brillo" || id === "cera-fibra") {
-      photos.push(studioSlide(`assets/estudio/nuevas/${id}-estudio.webp`, "angle", false));
-    }
+    const photos = [studioCatalogShot(id, "conjunto", "openWithBox", "openShort"),
+      studioCatalogShot(id, "caja", "triangleBox", "box"), studioCatalogShot(id, "envase-cerrado", "closed", "closedShort")];
+    if (id !== "cera-kids") photos.push(studioCatalogShot(id, "detalle-real", id === "cera-fibra" ? "contents" : "openBox", ""));
     return photos;
   }
-  const photos = [id === "patillera-amarilla" ? studioPhotographSlide(id, "frente", "front") : studioSlide(cover, "front")];
-  if (id === "patillera-amarilla") photos.push(studioSlide(studioCutoutCover(id), "pack"));
+  const photos = [id === "patillera-amarilla" ? studioCatalogShot(id, "frente", "front") : studioSlide(cover, "front")];
+  if (id === "patillera-amarilla") photos.push({ ...studioSlide(studioCutoutCover(id), "pack"), framed: true, quickLabel: t("gallery.box") });
   return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label]) =>
     studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2")));
 }
@@ -125,8 +132,10 @@ function productCover(product) {
   return productPhotos(product)[0]?.small || "assets/estudio/detalles/cera-moldeadora-envase-480.webp";
 }
 
-function selectStudioPhoto(gallery, index) {
-  studioCatalogPlayback.get(gallery)?.reset();
+function selectStudioPhoto(gallery, index, manual = false) {
+  const playback = studioCatalogPlayback.get(gallery);
+  if (manual) playback?.pause();
+  playback?.reset();
   const photos = JSON.parse(gallery.dataset.photos);
   const current = (index + photos.length) % photos.length;
   const photo = photos[current];
@@ -134,6 +143,7 @@ function selectStudioPhoto(gallery, index) {
   const alt = gallery.dataset.photoName + " · " + photo.label;
   const image = gallery.querySelector("[data-photo-image]");
   image.parentElement.classList.toggle("cutout", photo.cutout);
+  image.parentElement.classList.toggle("framed-photo", Boolean(photo.framed));
   image.src = gallery.classList.contains("photo-carousel-card") ? photo.small : photo.src;
   image.alt = alt;
   gallery.querySelector("[data-photo-count]").textContent = `${current + 1} / ${photos.length}`;
@@ -207,12 +217,13 @@ function startStudioPlayback(target, button, advance, busy = () => false, { paus
     button.title = label;
     target.querySelector("[data-photo-count]")?.setAttribute("aria-live", state.paused ? "polite" : "off");
   };
-  const toggle = () => {
-    state.paused = !state.paused;
+  const setPaused = (paused) => {
+    state.paused = paused;
     state.reset();
     updateButton();
     scheduleStudioPlayback();
   };
+  const toggle = () => setPaused(!state.paused);
   const updateMotion = (event) => {
     if (!event.matches) return;
     state.paused = true;
@@ -225,6 +236,7 @@ function startStudioPlayback(target, button, advance, busy = () => false, { paus
   studioPlaybackObserver.observe(target);
   return {
     reset: state.reset,
+    pause() { if (!state.paused) setPaused(true); },
     dispose() {
       studioVisiblePlayback.delete(state);
       studioPlaybackStates.delete(target);
@@ -289,7 +301,7 @@ document.addEventListener("pointerup", (event) => {
   const delta = event.clientX - start.x;
   if (Math.abs(delta) < 35 || Math.abs(delta) <= Math.abs(event.clientY - start.y) * 1.35) return;
   const gallery = stage.closest("[data-photo-gallery]");
-  selectStudioPhoto(gallery, Number(gallery.dataset.photoIndex) + (delta < 0 ? 1 : -1));
+  selectStudioPhoto(gallery, Number(gallery.dataset.photoIndex) + (delta < 0 ? 1 : -1), true);
   studioSwipedAt.set(stage, performance.now());
 });
 
@@ -305,8 +317,8 @@ document.addEventListener("click", (event) => {
   const gallery = button?.closest("[data-photo-gallery]");
   if (!gallery) return;
   const current = Number(gallery.dataset.photoIndex);
-  if (button.hasAttribute("data-photo-step")) selectStudioPhoto(gallery, current + Number(button.dataset.photoStep));
-  if (button.hasAttribute("data-photo-select")) selectStudioPhoto(gallery, Number(button.dataset.photoSelect));
+  if (button.hasAttribute("data-photo-step")) selectStudioPhoto(gallery, current + Number(button.dataset.photoStep), true);
+  if (button.hasAttribute("data-photo-select")) selectStudioPhoto(gallery, Number(button.dataset.photoSelect), true);
   if (button.hasAttribute("data-studio-zoom")) {
     studioCatalogPlayback.get(gallery)?.reset();
     const dialog = gallery.querySelector("dialog");
@@ -323,5 +335,5 @@ document.addEventListener("keydown", (event) => {
   const gallery = event.target.closest("[data-photo-gallery]");
   if (!gallery) return;
   event.preventDefault();
-  selectStudioPhoto(gallery, Number(gallery.dataset.photoIndex) + (event.key === "ArrowLeft" ? -1 : 1));
+  selectStudioPhoto(gallery, Number(gallery.dataset.photoIndex) + (event.key === "ArrowLeft" ? -1 : 1), true);
 });

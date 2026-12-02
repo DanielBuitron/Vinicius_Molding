@@ -201,7 +201,7 @@ function catalogContents(product) {
   return "";
 }
 
-function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
+function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false, quickViews = false } = {}) {
   const photos = cutoutsOnly ? studioPhotoChoices(product.id).filter((photo) => photo.cutout) : productPhotos(product);
   if (cutoutsOnly && !photos.length) return "";
   if (!photos.length) {
@@ -210,7 +210,9 @@ function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = fal
   }
   const studio = photos.length > 1;
   const cover = photos[0];
-  const style = cover.cutout ? "catalog-photo cutout" : "catalog-photo";
+  const style = `catalog-photo${cover.cutout ? " cutout" : ""}${cover.framed ? " framed-photo" : ""}`;
+  const views = quickViews && studio ? photos.map((photo, index) => photo.quickLabel ?
+    `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}" title="${esc(photo.label)}">${esc(photo.quickLabel)}</button>` : "").join("") : "";
   const image = `<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}"
     ${linked ? 'loading="lazy"' : 'fetchpriority="high"'} decoding="async" draggable="false">`;
   const slide = linked
@@ -218,11 +220,12 @@ function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = fal
     : `<button type="button" class="${style}" data-studio-zoom aria-label="${esc(t("gallery.zoom"))}">
       ${image}<span class="photo-zoom-sign" aria-hidden="true">+</span></button>`;
   const arrows = studio ? studioArrows() : "";
-  return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
+  return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}${views ? " has-photo-views" : ""}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
     <div class="photo-carousel-stage" data-photo-stage>${slide}${arrows}
       <span class="photo-carousel-count" data-photo-count aria-live="polite" ${studio ? "" : "hidden"}>1 / ${photos.length}</span>
       ${studio && autoplay ? `<button type="button" class="photo-carousel-playback" data-studio-playback aria-label="${esc(t("gallery.pause"))}">Ⅱ</button>` : ""}
     </div>
+    ${views ? `<div class="photo-view-buttons" role="group" aria-label="${esc(t("gallery.views") + " · " + alt)}">${views}</div>` : ""}
     ${!linked && studio ? `<div class="photo-thumbnails">${photos.map((photo, index) =>
         `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}">
           <img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false"><span>${esc(photo.label)}</span>
