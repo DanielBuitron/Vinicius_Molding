@@ -39,7 +39,23 @@ def customer_channel(customer, value):
     return value
 
 
-def calendar_entries(store, actor=None):
+def reminder_dates(entry, as_of):
+    due = date.fromisoformat(entry["dueOn"])
+    frequency = entry["frequency"]
+    if frequency in operations.CREDIT_MONTHS:
+        delivered = date.fromisoformat(entry["deliveredOn"])
+        dates = {delivered + timedelta(days=22), due - timedelta(days=3)}
+    else:
+        dates = {due - timedelta(days=offset)
+                 for offset in range(1, operations.CREDIT_REMINDER_DAYS.get(frequency, 0) + 1)}
+    if entry["followUntilPaid"] and as_of >= due:
+        elapsed = max(2, (as_of - due).days)
+        dates.add(due + timedelta(days=elapsed + elapsed % 2))
+    return sorted(dates)
+
+
+def calendar_entries(store, actor=None, *, as_of=None):
+    as_of = as_of or local_now().date()
     customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
     dues, reviews, undated, reminders = [], [], [], []
     for order in store.get("fieldOrders", []):
@@ -49,18 +65,23 @@ def calendar_entries(store, actor=None):
         summary = operations.order_summary(order)
         common = {"customerId": customer["id"], "siteName": order["siteName"], "orderId": order["id"],
                   "deliveredOn": order["deliveredOn"]}
+        if order.get("terms") == "consignacion":
+            if order["merchandiseRemaining"]:
+                reviews.append({**common, "id": order["id"] + "-revision", "dueOn": order["reviewOn"],
+                                "merchandiseRemaining": order["merchandiseRemaining"]})
+            continue
         balance = summary["balance"]
         if balance <= 0:
             continue
         open_dues = [due for due in summary["dues"] if due["balance"] > 0]
         for due in open_dues:
             frequency = order.get("frequency", "")
+            follow_until_paid = order.get("terms") == "saldo" or frequency in operations.CREDIT_MONTHS
             entry = {**common, **due, "id": f'{order["id"]}-{due["index"]}', "frequency": frequency,
+                     "followUntilPaid": follow_until_paid, "terms": order.get("terms", ""),
                      "automation": due.get("automatic", order.get("automaticCollection", False))}
             dues.append(entry)
-            due_day = date.fromisoformat(due["dueOn"])
-            for offset in range(1, operations.CREDIT_REMINDER_DAYS.get(frequency, 0) + 1):
-                reminders.append({**entry, "noticeOn": (due_day - timedelta(days=offset)).isoformat()})
+            reminders.extend({**entry, "noticeOn": day.isoformat()} for day in reminder_dates(entry, as_of))
         unplanned = balance - sum(due["balance"] for due in open_dues)
         if order["mode"] == "venta" and unplanned > 0:
             undated.append({**common, "balance": unplanned})
@@ -98,13 +119,13 @@ def notice_title(phase):
 def plan_notices(store, now=None):
     now = now or local_now()
     today = now.date().isoformat()
-    entries = calendar_entries(store)
+    entries = calendar_entries(store, as_of=now.date())
     upcoming = {row["id"]: row for row in entries["dues"] + entries["reviews"]}
     customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
     notices = store.setdefault("collectionNotices", {})
     changed = False
     for entry in entries["dues"] + entries["reviews"]:
-        if entry.get("frequency"):
+        if entry.get("frequency") or entry.get("followUntilPaid"):
             continue
         review = entry["id"].endswith("-revision")
         if entry["dueOn"] < today or (entry["dueOn"] == today and now.time() >= time(9)):
@@ -219,11 +240,17 @@ def send_notice(notice, entry, customer, settings, whatsapp):
     phase = notice["phase"]
     if phase == "reminder":
         display_day = lambda value: date.fromisoformat(value).strftime("%d/%m/%Y")
-        agenda = "; ".join(f'{display_day(row["dueOn"])} por la entrega del {display_day(row["deliveredOn"])} ({money(row["balance"])} COP)'
+        notice_day = notice.get("noticeOn", "")
+        agenda = "; ".join(f'{"Venció el " if row["dueOn"] < notice_day else ""}'
+                           f'{display_day(row["dueOn"])} {"por el saldo registrado el" if row.get("terms") == "saldo" else "por la entrega del"} '
+                           f'{display_day(row["deliveredOn"])} ({money(row["balance"])} COP)'
                            for row in entry["dues"])
         amount = money(sum(row["balance"] for row in entry["dues"])) + " COP"
         total = money(entry["customerBalance"]) + " COP"
-        summary = (f"Te recordamos que nuestro asesor comercial pasará a recoger el pago. Fechas de cobro: {agenda}. "
+        intro = ("Te recordamos que tienes un pago pendiente con Vinicius Molding."
+                 if any(row["dueOn"] < notice_day for row in entry["dues"])
+                 else "Te recordamos que nuestro asesor comercial pasará a recoger el pago.")
+        summary = (f"{intro} Fechas de cobro: {agenda}. "
                    f"Total a recoger: {amount}. Saldo total pendiente con Vinicius Molding: {total}.")
         variables = [name, agenda, amount, total]
     else:

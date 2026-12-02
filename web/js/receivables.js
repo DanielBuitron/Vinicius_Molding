@@ -39,7 +39,9 @@ function collectionRows(rows, review = false) {
   return rows.map(row => {
     const state = row.dueOn < today ? ["Vencido", "vencido"] : row.dueOn === today ? ["Hoy", "hoy"] : ["Programado", ""];
     return `<div class="panel-row"><a class="panel-row-main" href="${fieldLink("clientes", row.customerId)}">
-      <strong class="panel-row-title">${esc(row.siteName)}</strong><small>${esc(row.dueOn)}${review ? "" : " · " + fieldMoney(row.balance)}</small></a>
+      <strong class="panel-row-title">${esc(row.siteName)}</strong><small>${esc(row.dueOn)}${review ?
+        (row.merchandiseRemaining ? " · " + fieldMoney(row.merchandiseRemaining) + " en consignación" : "") :
+        " · " + fieldMoney(row.balance)}</small></a>
       ${fieldPill(...state)}</div>`;
   }).join("");
 }
@@ -78,7 +80,7 @@ function fieldReceivables(data) {
       <button class="btn ghost" type="button" data-copy-collection-calendar>Copiar enlace</button>` : ""}
     <form class="panel-subform" data-form="field-calendar-link"><input type="hidden" name="enabled" value="${!data.calendarUrl}">
       <button class="btn ghost" type="submit">${data.calendarUrl ? "Revocar enlace" : "Habilitar enlace privado"}</button></form></details>` : ""}
-  </div>`, { description: "Consulta los vencimientos y los recordatorios de las entregas a crédito." });
+  </div>`, { description: "Consulta los cobros, sus recordatorios y las revisiones de consignación." });
 }
 
 document.addEventListener("click", (event) => {

@@ -306,18 +306,35 @@ function fieldCustomers(data) {
 }
 
 function fieldOrder(order, admin) {
-  const terms = order.frequency ? `Crédito ${order.frequency}` : order.terms === "contado" ? "Contado" :
+  if (order.terms === "consignacion") {
+    const remaining = order.merchandiseRemaining;
+    const editable = admin || order.recordedBy === VM.user.id;
+    return `<details class="field-record panel-disclosure"><summary class="panel-record-summary">
+      <span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>Consignación · ${esc(order.deliveredOn)}</small></span>
+      ${fieldPill(remaining ? fieldMoney(remaining) + " en mercancía" : "Conciliada", remaining ? "propuesta" : "finalizada")}</summary>
+      <p class="panel-meta">Mercancía entregada ${fieldMoney(order.total)} · Revisar ${esc(order.reviewOn)}</p>
+      ${editable ? `<form class="form field-form panel-subform" data-form="field-consignment" data-id="${esc(order.id)}">
+        <input type="hidden" name="previous" value="${remaining}">
+        <label>Valor de la mercancía que queda (COP)<input type="number" name="remaining" min="0" max="${order.total}" value="${remaining}" required></label>
+        <button class="btn ghost" type="submit">Actualizar consignación</button>
+      </form>` : ""}</details>`;
+  }
+  const frequency = { semanal: "semanal", quincenal: "quincenal", mensual: "a un mes", bimestral: "a dos meses" };
+  const terms = order.frequency ? `Crédito ${frequency[order.frequency]}` : order.terms === "saldo" ? "Saldo por cobrar" : order.terms === "contado" ? "Contado" :
     order.mode === "consignacion" ? "Consignación" : "Entrega";
+  const canRecordPayment = admin || order.recordedBy === VM.user.id;
   return `<details class="field-record panel-disclosure"><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>${esc(order.deliveredOn)}</small></span>
     ${fieldPill(order.balance ? `Saldo ${fieldMoney(order.balance)}` : "Pagado", order.balance ? "propuesta" : "finalizada")}</summary>
     <p class="panel-meta">${esc(terms)} · Total ${fieldMoney(order.total)}${order.reviewOn ? ` · Revisar ${esc(order.reviewOn)}` : ""}</p>
     <div class="panel-order-details">
     ${order.dues.length ? `<div><strong>Vencimientos</strong><ul>${order.dues.map((due) => `<li>${esc(due.dueOn)} · ${fieldMoney(due.balance)} pendientes de ${fieldMoney(due.amount)}</li>`).join("")}</ul></div>` : ""}
     ${order.payments.length ? `<div><strong>Abonos recibidos</strong><ul>${order.payments.map((row) => `<li>${esc(row.paidOn)} · ${fieldMoney(row.amount)} · ${esc(row.method)} · ${esc(row.by)}</li>`).join("")}</ul></div>` : ""}</div>
-    ${admin && order.balance ? `<form class="form field-form panel-subform" data-form="field-payment" data-id="${esc(order.id)}">
+    ${canRecordPayment && order.balance ? `<form class="form field-form panel-subform" data-form="field-payment" data-id="${esc(order.id)}">
       <label>Importe (COP)<input type="number" name="amount" min="1" max="${order.balance}" required></label>
       <label>Fecha<input type="date" name="paidOn" value="${fieldToday()}" min="${esc(order.deliveredOn)}" required></label>
-      <label>Medio de pago<select name="method"><option>Efectivo</option><option>Transferencia</option><option>Otro</option></select></label><button class="btn" type="submit">Registrar abono</button></form>` : ""}
+      <label>Medio de pago<select name="method"><option>Efectivo</option><option>Transferencia</option><option>Otro</option></select></label>
+      <div class="panel-form-actions"><button class="btn" type="submit">Registrar abono</button>
+        <button class="btn ghost" type="submit" value="full" formnovalidate>Marcar pagado</button></div></form>` : ""}
     ${admin && order.mode === "venta" && order.balance > order.dues.reduce((sum, due) => sum + due.balance, 0) ?
       `<form class="form field-form panel-subform" data-form="field-schedule" data-id="${esc(order.id)}">
         <label>Fecha acordada del saldo<input type="date" name="dueOn" min="${esc(order.dues.at(-1)?.dueOn || order.deliveredOn)}" required></label>
@@ -329,16 +346,19 @@ function fieldOrder(order, admin) {
 function fieldCustomer({ customer, orders }) {
   const admin = fieldIsAdmin();
   const balance = orders.reduce((total, order) => total + order.balance, 0);
+  const merchandise = orders.reduce((total, order) => total + (order.merchandiseRemaining || 0), 0);
   const register = `<form class="form" data-form="field-delivery" data-id="${esc(customer.id)}">
       <div class="field-form">${customer.sites.length > 1 ? `<label>Sede<select name="siteId">${customer.sites.map((site) =>
         fieldOption(site.id, site.name + " · " + fieldLocationLabel(site))).join("")}</select></label>` : ""}
-        <label>Valor entregado (COP)<input name="total" type="number" min="1" max="999999999" step="1" inputmode="numeric" required></label>
-        <label>Forma de pago<select name="terms" required><option value="">Selecciona</option><option value="contado">Contado</option><option value="credito">Crédito</option></select></label>
-        <label data-field-frequency hidden>Plazo del crédito<select name="frequency" disabled><option value="">Selecciona</option>
-          <option value="semanal">Semanal · 7 días</option><option value="quincenal">Quincenal · 15 días</option><option value="mensual">Mensual · 1 mes</option>
+        <label><span data-delivery-amount>Valor entregado (COP)</span><input name="total" type="number" min="1" max="999999999" step="1" inputmode="numeric" required></label>
+        <label>Tipo de registro<select name="terms" required><option value="">Selecciona</option><option value="contado">Contado</option>
+          <option value="credito">Crédito</option><option value="consignacion">Consignación</option><option value="saldo">Saldo por cobrar</option></select></label>
+        <label data-field-frequency hidden>Plazo<select name="frequency" disabled><option value="">Selecciona</option>
+          <option data-credit-only value="semanal">Semanal · 7 días</option><option data-credit-only value="quincenal">Quincenal · 15 días</option>
+          <option value="mensual">1 mes</option><option value="bimestral">2 meses</option>
         </select></label></div>
-      <p class="panel-meta">La entrega se registra con la fecha de hoy. En crédito, el vencimiento y los recordatorios se agendan al guardar.</p>
-      <div class="panel-form-actions"><button class="btn" type="submit">Guardar entrega</button></div></form>`;
+      <p class="panel-meta" data-delivery-hint>El registro quedará con la fecha de hoy.</p>
+      <div class="panel-form-actions"><button class="btn" type="submit">Guardar registro</button></div></form>`;
   const channel = customer.collectionChannel || "panel";
   const collectionSettings = `<form class="form field-form panel-subform" data-form="field-collection" data-id="${esc(customer.id)}">
     <label>Avisos de cobro al cliente<select name="channel">
@@ -347,7 +367,7 @@ function fieldCustomer({ customer, orders }) {
       ${fieldOption("whatsapp", "WhatsApp", channel)}</select></label>
     <button class="btn ghost" type="submit">Guardar canal autorizado</button>
   </form>`;
-  return adminShell(customer.name, `${fieldCreatePanel("new-delivery", "Registrar entrega", register)}
+  return adminShell(customer.name, `${fieldCreatePanel("new-delivery", "Registrar entrega o saldo", register)}
     <div class="panel-stack"><section class="panel-card"><header class="panel-panel-heading"><h2>Contacto</h2></header><dl class="field-facts">
       <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}</dd></div>
       <div><dt>Teléfono</dt><dd>${esc(customer.phone)}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
@@ -355,13 +375,14 @@ function fieldCustomer({ customer, orders }) {
       <form class="form" data-form="field-permissions" data-id="${esc(customer.id)}">
         ${contactPreferences(customer)}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar permisos</button></div>
       </form></details>` : ""}</section>
-    <div class="panel-columns">${admin || orders.length ? `<section class="panel-card"><header class="panel-panel-heading"><h2>${admin ? "Entregas y pagos" : "Mis entregas"}</h2><small>Saldo ${fieldMoney(balance)}</small></header>
+    <div class="panel-columns">${admin || orders.length ? `<section class="panel-card"><header class="panel-panel-heading"><h2>Entregas y saldos</h2>
+      <small>Por cobrar ${fieldMoney(balance)} · En consignación ${fieldMoney(merchandise)}</small></header>
       <div class="panel-list panel-record-list">${orders.map((order) => fieldOrder(order, admin)).join("") || fieldEmpty("Este cliente aún no tiene entregas registradas.")}</div></section>` : ""}
     <section class="panel-card"><header class="panel-panel-heading"><h2>Sedes</h2><small>${fieldCount(customer.sites.length, "registrada", "registradas")}</small></header>
       <div class="panel-list panel-record-list">${customer.sites.map((site) => `<article class="field-record"><strong class="panel-row-title">${esc(site.name)}</strong><p class="panel-meta">${esc(site.address)} · ${esc(fieldLocationLabel(site))}</p>${site.contact ? `<p class="panel-meta">Contacto · ${esc(site.contact)}</p>` : ""}</article>`).join("")}</div>
       <details class="panel-subform panel-disclosure"><summary>Agregar sede</summary><form class="form field-form" data-form="field-site" data-id="${esc(customer.id)}">${fieldSiteInputs()}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar sede</button></div></form></details></section></div></div>`, {
     back: { href: "#/panel/clientes", label: "Clientes y sedes" },
-    actions: fieldCreateButton("new-delivery", "Registrar entrega"),
+    actions: fieldCreateButton("new-delivery", "Registrar entrega o saldo"),
   });
 }
 
@@ -698,10 +719,14 @@ async function submitFieldForm(form, data, submitter) {
   else if (kind === "field-site") endpoint = fieldEndpoint("customers", id) + "/sites";
   else if (kind === "field-payment") {
     endpoint = fieldEndpoint("orders", id) + "/payments";
-    data.amount = Number(data.amount);
+    data.amount = submitter?.value === "full" ? Number(form.elements.amount.max) : Number(data.amount);
     const signature = JSON.stringify(data);
     if (form.fieldPaymentKey?.signature !== signature) form.fieldPaymentKey = { signature, id: crypto.randomUUID() };
     data.requestId = form.fieldPaymentKey.id;
+  } else if (kind === "field-consignment") {
+    endpoint = fieldEndpoint("orders", id) + "/consignment";
+    data.remaining = Number(data.remaining);
+    data.previous = Number(data.previous);
   } else if (kind === "field-delivery") {
     endpoint = fieldEndpoint("customers", id) + "/deliveries";
     data.total = Number(data.total);
@@ -756,9 +781,20 @@ document.addEventListener("change", (event) => {
   }
   if (form.dataset.form === "field-delivery" && control.name === "terms") {
     const frequency = form.elements.frequency;
-    const credit = control.value === "credito";
-    frequency.closest("[data-field-frequency]").hidden = frequency.disabled = !credit;
-    frequency.required = credit;
+    const terms = control.value;
+    const scheduled = terms === "credito" || terms === "consignacion";
+    frequency.closest("[data-field-frequency]").hidden = frequency.disabled = !scheduled;
+    frequency.required = scheduled;
+    for (const option of frequency.querySelectorAll("[data-credit-only]")) option.hidden = option.disabled = terms === "consignacion";
+    if (frequency.selectedOptions[0]?.disabled) frequency.value = "";
+    form.querySelector("[data-delivery-amount]").textContent = terms === "saldo" ? "Saldo que quedó debiendo (COP)" :
+      terms === "consignacion" ? "Valor de la mercancía (COP)" : "Valor entregado (COP)";
+    const hints = {
+      credito: "El vencimiento y los avisos se agendan al guardar.",
+      consignacion: "El valor se suma a la mercancía en consignación. La fecha de revisión se agenda al guardar.",
+      saldo: "Escribe el importe que sigue pendiente. Se recordará cada dos días hasta que se pague.",
+    };
+    form.querySelector("[data-delivery-hint]").textContent = hints[terms] || "El registro quedará con la fecha de hoy.";
   }
 });
 

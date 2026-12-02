@@ -12,7 +12,8 @@ from datetime import date, datetime, timedelta, timezone
 ROLES = ("admin", "asesor")
 ZONES = ("Sur", "Norte", "Centro", "Oriente", "Occidente")
 DOCUMENTS = ("CC", "CE", "PPT", "PASAPORTE")
-CREDIT_REMINDER_DAYS = {"semanal": 2, "quincenal": 3, "mensual": 4}
+CREDIT_REMINDER_DAYS = {"semanal": 2, "quincenal": 3}
+CREDIT_MONTHS = {"mensual": 1, "bimestral": 2}
 
 
 class OperationError(Exception):
@@ -348,20 +349,23 @@ def order_summary(order):
         applied = min(commitment["amount"], remaining_payment)
         dues.append({**commitment, "balance": commitment["amount"] - applied, "index": index})
         remaining_payment -= applied
-    return {**order, "paid": paid, "balance": order["total"] - paid, "dues": dues}
+    balance = 0 if order.get("terms") == "consignacion" else order["total"] - paid
+    return {**order, "paid": paid, "balance": balance, "dues": dues}
 
 
 def can_view_field_order(order, customer, actor):
+    if order.get("terms") == "consignacion":
+        return True
     if order.get("recordedBy"):
         return can_review(actor) or order["recordedBy"] == actor["id"]
     return can_review_customer_activity(customer, actor)
 
 
 def credit_due(delivered, frequency):
-    if frequency != "mensual":
+    if frequency not in CREDIT_MONTHS:
         return delivered + timedelta(days=7 if frequency == "semanal" else 15)
-    year = delivered.year + (delivered.month == 12)
-    month = delivered.month % 12 + 1
+    year, zero_based_month = divmod(delivered.year * 12 + delivered.month - 1 + CREDIT_MONTHS[frequency], 12)
+    month = zero_based_month + 1
     return date(year, month, min(delivered.day, monthrange(year, month)[1]))
 
 
@@ -369,10 +373,12 @@ def record_delivery(store, actor, customer, body, delivered):
     total = integer(body, "total", 1, 999999999)
     terms = body.get("terms")
     frequency = text(body, "frequency", 12)
-    if terms not in ("contado", "credito"):
-        raise OperationError(400, "Selecciona contado o crédito.")
-    if terms == "credito" and frequency not in CREDIT_REMINDER_DAYS:
-        raise OperationError(400, "Selecciona crédito semanal, quincenal o mensual.")
+    if terms not in ("contado", "credito", "consignacion", "saldo"):
+        raise OperationError(400, "Selecciona contado, crédito, consignación o saldo por cobrar.")
+    if terms == "credito" and frequency not in (CREDIT_REMINDER_DAYS.keys() | CREDIT_MONTHS.keys()):
+        raise OperationError(400, "Selecciona el plazo del crédito.")
+    if terms == "consignacion" and frequency not in CREDIT_MONTHS:
+        raise OperationError(400, "Selecciona uno o dos meses para revisar la consignación.")
     sites = customer["sites"]
     default_site = sites[0]["id"] if sites else None
     site = find(sites, body.get("siteId") or default_site, "Sede no encontrada.")
@@ -386,13 +392,16 @@ def record_delivery(store, actor, customer, body, delivered):
                 raise OperationError(409, "Ese identificador pertenece a otra entrega.")
             return order_summary(prior)
     day = delivered.isoformat()
-    credit = terms == "credito"
     entry = {"id": secrets.token_hex(12), "customerId": customer["id"], "siteId": site["id"], "siteName": site["name"],
              "mode": "venta", "total": total, "terms": terms, "recordedBy": actor["id"], "deliveredOn": day, "createdAt": stamp(),
              "commitments": [], "payments": []}
-    if credit:
+    if terms == "credito":
         entry.update(frequency=frequency, automaticCollection=True,
                      commitments=[{"dueOn": credit_due(delivered, frequency).isoformat(), "amount": total}])
+    elif terms == "saldo":
+        entry.update(automaticCollection=True, commitments=[{"dueOn": day, "amount": total}])
+    elif terms == "consignacion":
+        entry.update(mode="consignacion", merchandiseRemaining=total, reviewOn=credit_due(delivered, frequency).isoformat())
     else:
         entry["payments"].append({"amount": total, "paidOn": day, "method": "Contado", "by": actor["name"], "at": stamp()})
     if request_id:
@@ -400,6 +409,21 @@ def record_delivery(store, actor, customer, body, delivered):
     rows.insert(0, entry)
     audit(store, actor, "entrega.registrar", entry["id"])
     return order_summary(entry)
+
+
+def update_consignment(store, actor, order, body):
+    if order.get("terms") != "consignacion":
+        raise OperationError(400, "Selecciona una consignación.")
+    if not can_review(actor) and actor["id"] != order["recordedBy"]:
+        raise OperationError(403, "Solo quien registró la consignación o Administración puede actualizarla.")
+    remaining = integer(body, "remaining", 0, order["total"])
+    if remaining == order["merchandiseRemaining"]:
+        return order_summary(order)
+    if body.get("previous") != order["merchandiseRemaining"]:
+        raise OperationError(409, "La consignación cambió. Recarga la ficha y vuelve a intentarlo.")
+    order["merchandiseRemaining"] = remaining
+    audit(store, actor, "consignacion.actualizar", order["id"])
+    return order_summary(order)
 
 
 def record_order(store, actor, customer, body):

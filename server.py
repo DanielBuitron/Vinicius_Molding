@@ -2748,7 +2748,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(404, "Ruta no encontrada.")
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
                 if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
-                    collection_changed = resource in ("orders", "deliveries", "payments", "schedule", "collection")
+                    collection_changed = resource in ("orders", "deliveries", "payments", "schedule", "collection", "consignment")
                     if collection_changed:
                         receivables.plan_notices(store)
                     save_store(store)
@@ -2862,12 +2862,16 @@ class Handler(BaseHTTPRequestHandler):
                 customer["sites"].append(site)
                 operations.audit(store, actor, "cliente.agregar-sede", customer["id"])
                 return 201, {"customer": operations.customer_view(customer, actor)}
-        if section == "orders" and record_id and method == "POST" and resource in ("payments", "schedule"):
-            if not operations.can_review(actor):
+        if section == "orders" and record_id and method == "POST" and resource in ("payments", "schedule", "consignment"):
+            if resource == "schedule" and not operations.can_review(actor):
                 raise operations.OperationError(403, "Administración confirma los pagos y acuerdos.")
             customer_ids = {row["id"] for row in store.get("fieldCustomers", [])}
             order = operations.find([row for row in store.get("fieldOrders", []) if row["customerId"] in customer_ids],
                                     record_id, "Pedido no encontrado.")
+            if resource == "consignment":
+                return 200, {"order": operations.update_consignment(store, actor, order, body)}
+            if resource == "payments" and not operations.can_review(actor) and order.get("recordedBy") != actor["id"]:
+                raise operations.OperationError(403, "Solo quien registró el saldo o Administración puede confirmar este pago.")
             order = (receivables.assign_date(store, actor, order, body) if resource == "schedule"
                      else operations.apply_field_payment(store, actor, order, body))
             return 201, {"order": order}

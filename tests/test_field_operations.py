@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -365,7 +365,7 @@ class FieldOperationsTests(unittest.TestCase):
             second = self.request("POST", deliveries, self.advisor, {**weekly, "total": 100000, "requestId": "delivery-other"}, 201)[0]["order"]
             cash = self.request("POST", deliveries, self.advisor, {"total": 120000, "terms": "contado"}, 201)[0]["order"]
             self.assertEqual((cash["balance"], cash["dues"]), (0, []))
-            for frequency, due, notice_count in (("quincenal", "2027-02-15", 3), ("mensual", "2027-02-28", 4)):
+            for frequency, due, notice_count in (("quincenal", "2027-02-15", 3), ("mensual", "2027-02-28", 2)):
                 order = self.request("POST", deliveries, self.advisor, {"total": 300000, "terms": "credito", "frequency": frequency}, 201)[0]["order"]
                 self.assertEqual(order["dues"][0]["dueOn"], due)
                 entries = self.request("GET", agenda, self.admin)[0]["reminders"]
@@ -406,6 +406,62 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertIn("08/03/2027 por la entrega del 01/03/2027", message)
         self.assertIn("Total a recoger: $500.000 COP.", message)
         self.assertIn("Saldo total pendiente con Vinicius Molding: $900.000 COP.", message)
+
+    def test_consignment_value_and_recurring_balance_are_separate(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        orders = "/api/operations/orders/"
+        agenda = "/api/operations/receivables"
+        self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "whatsapp"})
+        start = datetime(2027, 1, 31, 8, tzinfo=server.receivables.COLOMBIA)
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "readiness", return_value={"whatsapp": True}), \
+                patch.object(server.campaigns, "deliver_whatsapp") as send, \
+                patch.dict(os.environ, {"VM_COLLECTION_WA_REMINDER_TEMPLATE": "recordatorio_demo"}):
+            deliveries = endpoint + "/deliveries"
+            stock = self.request("POST", deliveries, self.other,
+                                 {"total": 1000000, "terms": "consignacion", "frequency": "bimestral"}, 201)[0]["order"]
+            self.assertEqual((stock["merchandiseRemaining"], stock["balance"], stock["reviewOn"]), (1000000, 0, "2027-03-31"))
+            other_view = self.request("GET", endpoint, self.advisor)[0]["orders"]
+            self.assertEqual(other_view[0]["merchandiseRemaining"], 1000000)
+            update = orders + stock["id"] + "/consignment"
+            self.request("POST", update, self.advisor, {"remaining": 700000, "previous": 1000000}, 403)
+            self.request("POST", update, self.other, {"remaining": 700000, "previous": 1000000})
+            self.request("POST", update, self.other, {"remaining": 600000, "previous": 1000000}, 409)
+            debt = self.request("POST", deliveries, self.other, {"total": 100000, "terms": "saldo"}, 201)[0]["order"]
+            payments = orders + debt["id"] + "/payments"
+            self.request("POST", payments, self.advisor, {"amount": 100000, "paidOn": "2027-01-31", "method": "Efectivo"}, 403)
+            calendar = self.request("GET", agenda, self.admin)[0]
+            self.assertEqual(calendar["dues"][0]["balance"], 100000)
+            self.assertEqual(calendar["reviews"][0]["merchandiseRemaining"], 700000)
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=2, hours=1)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(send.call_args.args[0]["variables"][2:], ["$100.000 COP", "$100.000 COP"])
+            self.request("POST", payments, self.other, {"amount": 40000, "paidOn": "2027-02-02", "method": "Efectivo"}, 201)
+            clock.return_value = start + timedelta(days=3, hours=1)
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=4, hours=1)
+            self.assertTrue(server.next_collection_notice())
+            self.assertEqual(send.call_args.args[0]["variables"][2:], ["$60.000 COP", "$60.000 COP"])
+            self.request("POST", payments, self.other, {"amount": 60000, "paidOn": "2027-02-04", "method": "Efectivo"}, 201)
+            clock.return_value = start + timedelta(days=6, hours=1)
+            self.assertFalse(server.next_collection_notice())
+            calendar = self.request("GET", agenda, self.other)[0]
+            self.assertEqual((calendar["dues"], calendar["reminders"]), ([], []))
+            credit = self.request("POST", deliveries, self.other, {"total": 200000, "terms": "credito", "frequency": "mensual"}, 201)[0]["order"]
+            calendar = self.request("GET", agenda, self.other)[0]
+            due_on = date.fromisoformat(credit["dues"][0]["dueOn"])
+            delivered = clock.return_value.date()
+            self.assertEqual([row["noticeOn"] for row in calendar["reminders"]],
+                             [(delivered + timedelta(days=22)).isoformat(), (due_on - timedelta(days=3)).isoformat()])
+            credit_two_months = self.request("POST", deliveries, self.other,
+                                             {"total": 350000, "terms": "credito", "frequency": "bimestral"}, 201)[0]["order"]
+            self.assertEqual(credit_two_months["dues"][0]["dueOn"], "2027-04-06")
+            reminders = self.request("GET", agenda, self.other)[0]["reminders"]
+            self.assertEqual([row["noticeOn"] for row in reminders if row["orderId"] == credit_two_months["id"]],
+                             ["2027-02-28", "2027-04-03"])
 
     def test_pending_reminder_is_cancelled_when_payment_clears_balance(self):
         customer = self.create_customer()
