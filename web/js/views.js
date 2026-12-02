@@ -327,7 +327,28 @@ function catalogBuyRow(item, name) {
       ${t(item.stock > 0 ? "catalog.add" : "stock.out")}</button>`;
 }
 
-function catalogCard(item, index) {
+function variantChoices(variants, current, compact = false) {
+  if (variants.length < 2) return "";
+  const colors = variants.every((item) => item.variantColor);
+  const label = t(colors ? "product.colors" : "product.designs", { n: variants.length });
+  const links = variants.map((item) => {
+    const name = productField(item, "name") || item.name;
+    const finish = productField(item, "finish") || item.finish || name;
+    const choice = !compact && item.variantGroup === "tapete" ? name : finish;
+    const selected = !compact && item.id === current;
+    const sample = colors ? `<span class="variant-color" style="--variant-color:${esc(item.variantColor)}" aria-hidden="true"></span>` : "";
+    const builtInThumbnail = item.photos?.length ? "" : item.variantThumbnail;
+    const preview = compact ? "" : builtInThumbnail || productCover(item);
+    return `<a class="variant-choice" href="#/producto/${esc(item.id)}" ${selected ? 'aria-current="page"' : ""}
+      ${compact ? `title="${esc(name)}"` : ""}>
+      ${preview ? `<img src="${esc(preview)}" alt="" loading="lazy" decoding="async" width="160" height="160">` : ""}
+      <span>${sample}${esc(choice)}</span></a>`;
+  }).join("");
+  return `<nav class="variant-picker ${compact ? "variant-picker-compact" : "variant-picker-detail"}" aria-label="${esc(label)}">
+    <p>${esc(label)}</p><div class="variant-choices">${links}</div></nav>`;
+}
+
+function catalogCard(item, index, variants) {
   const name = productField(item, "name") || item.name;
   const title = item.variantGroup === "tapete" ? t("product.barberMat") : productField(item, "title") || name;
   const summary = catalogSummary(item);
@@ -340,9 +361,7 @@ function catalogCard(item, index) {
         <h3><a href="${details}">${esc(title)}</a></h3>
         ${summary ? `<p class="sku-sum">${esc(summary)}</p>` : ""}
         ${contents ? `<p class="sku-sum sku-contents">${esc(contents)}</p>` : ""}
-        <div class="sku-row">${item.variantGroup
-          ? `<a class="btn small ghost" href="${details}">${t("product.chooseVariant")}</a>`
-          : catalogBuyRow(item, name)}</div>
+        ${variants.length > 1 ? variantChoices(variants, item.id, true) : `<div class="sku-row">${catalogBuyRow(item, name)}</div>`}
       </div>
     </article>`;
 }
@@ -369,6 +388,13 @@ function viewCatalog() {
   const need = VM.catalogNeed && CATALOG_NEEDS[VM.catalogNeed];
   const sort = VM.catalogSort;
   const products = catalogProducts();
+  const variantGroups = new Map();
+  for (const product of products) {
+    if (!product.variantGroup) continue;
+    const variants = variantGroups.get(product.variantGroup) || [];
+    variants.push(product);
+    variantGroups.set(product.variantGroup, variants);
+  }
   const categories = catalogGroups(products.filter((item) => !need || need.includes(item.id)));
   const counts = categories.map((group) => catalogVariantCards(group.items).length);
   const all = categories.map((group) => ({
@@ -434,7 +460,7 @@ function viewCatalog() {
             <span class="catalog-head-count">${group.items.length}</span>
           </div>
           <div class="sku-grid" id="products-${esc(group.id)}">
-            ${group.items.map(catalogCard).join("")}
+            ${group.items.map((item, index) => catalogCard(item, index, variantGroups.get(item.variantGroup) || [])).join("")}
           </div>
           ${group.items.length > 4 ? `<button type="button" class="btn ghost catalog-expand" data-act="catalog-expand"
             aria-controls="products-${esc(group.id)}" aria-expanded="false">${t("catalog.showMore", { n: group.items.length - 4 })}</button>` : ""}
@@ -512,13 +538,7 @@ function viewProduct() {
         <a class="kicker" href="#/catalogo/${esc(product.category)}">${esc(categoryName(product.category))}</a>
         <h1>${esc(name)}</h1>
         ${summary ? `<p class="lede">${esc(summary)}</p>` : ""}
-        ${variants.length > 1 ? `<label class="product-variant">${t("product.chooseVariant")}
-          <select data-product-variant>
-            ${variants.map((item) => `<option value="${esc(item.id)}" ${item.id === product.id ? "selected" : ""}>${esc(
-              product.variantGroup === "tapete" ? productField(item, "name") || item.name : productField(item, "finish") || item.finish
-            )}</option>`).join("")}
-          </select>
-        </label>` : ""}
+        ${variantChoices(variants, product.id)}
         ${priceDetails}
         <div class="buy-row">
           ${purchase}

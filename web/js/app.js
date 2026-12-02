@@ -1,54 +1,43 @@
 let renderSeq = 0;
 let bootCatalog, bootConfig, bootSession, bootComments;
-const panelAssets = new Map();
+const storeAssets = new Map();
+const storeScriptUrl = document.currentScript.src;
 const fieldPanelHome = () => VM.user?.role === "admin" ? "#/panel/resumen" : "#/panel/rutas";
+
+function loadStoreAsset(file) {
+  if (!storeAssets.has(file)) {
+    const loaded = new Promise((resolve, reject) => {
+      const style = file.startsWith("css/");
+      const element = document.createElement(style ? "link" : "script");
+      const url = new URL("../" + file, storeScriptUrl).href;
+      element.onload = resolve;
+      element.onerror = () => {
+        storeAssets.delete(file);
+        element.remove();
+        reject(new Error("No se pudo cargar un recurso de la tienda."));
+      };
+      if (style) { element.rel = "stylesheet"; element.href = url; }
+      else { element.async = false; element.src = url; }
+      document.head.append(element);
+    });
+    storeAssets.set(file, loaded);
+  }
+  return storeAssets.get(file);
+}
 
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=9", "js/route-map.js?v=2", "js/campaigns.js?v=2",
     "js/receivables.js?v=1", "js/operations.js?v=8", "js/admin.js?v=281",
   ];
-  return Promise.all(files.map((file) => {
-    if (!panelAssets.has(file)) {
-      const loaded = new Promise((resolve, reject) => {
-        const style = file.startsWith("css/");
-        const element = document.createElement(style ? "link" : "script");
-        element.onload = resolve;
-        element.onerror = () => {
-          panelAssets.delete(file);
-          element.remove();
-          reject(new Error("No se pudo cargar el panel."));
-        };
-        if (style) { element.rel = "stylesheet"; element.href = file; }
-        else { element.async = false; element.src = file; }
-        document.head.append(element);
-      });
-      panelAssets.set(file, loaded);
-    }
-    return panelAssets.get(file);
-  }));
+  return Promise.all(files.map(loadStoreAsset));
 }
 let advisorDone = false;
 let checkoutOrder = null;
-let storeVolumeModule;
 let disposeProductPackage;
-const storeScriptUrl = document.currentScript.src;
 
 function loadStoreVolume() {
-  if (typeof loadVolumeEngine === "function") return Promise.resolve();
-  if (!storeVolumeModule) {
-    storeVolumeModule = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = new URL("volume.js?v=341", storeScriptUrl).href;
-      script.onload = resolve;
-      script.onerror = () => { script.remove(); reject(new Error("No se pudo cargar el visor.")); };
-      document.head.appendChild(script);
-    }).catch((error) => {
-      storeVolumeModule = undefined;
-      throw error;
-    });
-  }
-  return storeVolumeModule;
+  return typeof loadVolumeEngine === "function" ? Promise.resolve() : loadStoreAsset("js/volume.js?v=341");
 }
 
 function parseRoute() {
@@ -296,6 +285,16 @@ function mountWhatsappQr() {
   const link = box.dataset.waQr || "";
   const imgUrl = box.dataset.waQrImg || "";
   const sessionQr = box.dataset.waSession === "1";
+  const renderLink = async () => {
+    if (!link) return;
+    try {
+      await loadStoreAsset("js/qrcode.min.js?v=274");
+      if (box.isConnected && window.QRCode) {
+        box.replaceChildren();
+        new QRCode(box, { text: link, width: 264, height: 264, correctLevel: QRCode.CorrectLevel.M });
+      }
+    } catch (_) { /* La sesión sigue disponible desde el enlace. */ }
+  };
   if (VM.waQrRetry) {
     clearTimeout(VM.waQrRetry);
     VM.waQrRetry = 0;
@@ -318,24 +317,20 @@ function mountWhatsappQr() {
         }, 2500);
         return;
       }
-      if (window.QRCode && link) {
-        box.innerHTML = "";
-        new QRCode(box, { text: link, width: 264, height: 264, correctLevel: QRCode.CorrectLevel.M });
-      }
+      renderLink();
     };
     box.appendChild(img);
     startWhatsappPoll();
     return;
   }
-  if (window.QRCode && link) {
-    new QRCode(box, { text: link, width: 264, height: 264, correctLevel: QRCode.CorrectLevel.M });
-  }
+  renderLink();
   startWhatsappPoll();
 }
 
 function paint(html, bodyClass) {
   const page = (VM.parts && VM.parts[0]) || "inicio";
-  unmountCampaign(page !== "inicio");
+  if (typeof unmountCampaign === "function") unmountCampaign(page !== "inicio");
+  if (typeof destroyDesk === "function") destroyDesk();
   disposeProductPackage?.();
   disposeProductPackage = undefined;
   const extras = [];
@@ -360,11 +355,9 @@ function paint(html, bodyClass) {
   mountWhatsappQr();
   const thread = document.getElementById("wa-thread");
   if (thread) thread.scrollTop = thread.scrollHeight;
-  if (page !== "tienda") {
-    if (typeof destroyDesk === "function") destroyDesk();
-    if (typeof mountDesk === "function") mountDesk();
-  }
-  if (page === "inicio") mountCampaign();
+  const desk = document.querySelector("[data-desk3d]");
+  if (desk) loadStoreAsset("js/desk.js?v=274").then(() => { if (desk.isConnected) mountDesk(); }).catch(() => {});
+  if (page === "inicio" && typeof mountCampaign === "function") mountCampaign();
 }
 
 function refreshShop() {
@@ -430,14 +423,22 @@ async function render() {
     login: bootSession,
     panel: bootSession,
     vincular: bootSession,
-    testimonios: bootComments,
   }[page];
   if (required) await required;
+  if (page === "testimonios") await loadStoreComments();
   if (seq !== renderSeq) return;
   VM.parts = route.parts;
   VM.qs = route.qs;
   titles();
   if (page !== "panel") stopNotificationsPoll();
+  try {
+    if (page === "inicio") await Promise.all([loadStoreAsset("css/home.css?v=7"), loadStoreAsset("js/home.js?v=8")]);
+    if (page === "login" && !VM.user) await loadStoreAsset("css/login.css?v=1");
+  } catch (_) {
+    if (seq === renderSeq) paint(shellPublic('<section class="page"><p role="alert">No se pudo cargar la sección. Recarga para volver a intentar.</p></section>'), "site");
+    return;
+  }
+  if (seq !== renderSeq) return;
   if ((page === "panel" && VM.user) || page === "vincular") {
     try {
       await loadPanelAssets();
@@ -1016,7 +1017,7 @@ function bind() {
     }
     if (act === "menu") {
       VM.menu = !VM.menu;
-      if (!showCampaignMenu(VM.menu)) render();
+      if (typeof showCampaignMenu !== "function" || !showCampaignMenu(VM.menu)) render();
       return;
     }
     if (act === "slide") {
@@ -1389,10 +1390,6 @@ function bind() {
   });
 
   document.body.addEventListener("change", async (event) => {
-    if (event.target.matches("[data-product-variant]")) {
-      location.hash = "#/producto/" + encodeURIComponent(event.target.value);
-      return;
-    }
     const sort = event.target && event.target.closest("[data-catalog-sort]");
     if (sort) {
       VM.catalogSort = sort.value || "recommended";
@@ -1573,6 +1570,8 @@ function bind() {
 
 window.addEventListener("hashchange", () => {
   VM.menu = false;
+  clearTimeout(VM._catalogTimer);
+  VM._catalogKeepFocus = false;
   document.querySelector(".toast-action")?.remove();
   const next = (location.hash || "#/inicio").replace(/^#\/?/, "").split(/[/?]/)[0];
   if (next !== "asesor") advisorDone = false;
@@ -1585,6 +1584,18 @@ window.onSiteLangChange = function () {
   render();
 };
 
+const readStoreData = (path) => api(path, { signal: AbortSignal.timeout(4500) }).catch(() => null);
+
+function loadStoreComments() {
+  bootComments ||= readStoreData("/api/comments").then((data) => {
+    try {
+      const comments = data?.comments || JSON.parse(localStorage.getItem("vm_comments") || "[]");
+      VM.comments = Array.isArray(comments) ? comments : [];
+    } catch (_) { VM.comments = []; }
+  });
+  return bootComments;
+}
+
 function boot() {
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   if (typeof ensureLangDock === "function") ensureLangDock();
@@ -1594,15 +1605,14 @@ function boot() {
   applyLocalSettings();
   VM.trm = readCachedTrm() || null;
 
-  const read = (path) => api(path, { signal: AbortSignal.timeout(4500) }).catch(() => null);
-  bootCatalog = read("/api/products").then((data) => {
+  bootCatalog = readStoreData("/api/products").then((data) => {
     if (Array.isArray(data?.products)) VM.products = mergeCatalog(data.products);
-    refreshCampaign();
+    if (typeof refreshCampaign === "function") refreshCampaign();
     if (typeof getLang === "function" && getLang() !== "es" && typeof warmProductTranslations === "function") {
       warmProductTranslations(VM.products);
     }
   });
-  bootConfig = read("/api/config").then((config) => {
+  bootConfig = readStoreData("/api/config").then((config) => {
     if (config) {
       VM.config = Object.assign({ whatsapp: SITE.whatsapp, city: SITE.city }, config);
       if (!VM.config.whatsapp) VM.config.whatsapp = SITE.whatsapp;
@@ -1612,25 +1622,17 @@ function boot() {
         const rate = { usdRate: config.usdRate, date: config.trmDate || "", source: config.trmSource || "TRM" };
         VM.trm = saveCachedTrm(rate) || rate;
       }
-      refreshCampaign();
+      if (typeof refreshCampaign === "function") refreshCampaign();
     }
     if (!config?.usdRate && typeof getCurrency === "function" && getCurrency() === "USD") {
       loadTrm().then(() => render()).catch(() => {});
     }
   });
-  bootSession = read("/api/me").then((data) => {
+  bootSession = readStoreData("/api/me").then((data) => {
     VM.user = data?.user || null;
     VM.token = VM.user ? "cookie" : "";
     localStorage.removeItem("vm_token");
     localStorage.removeItem("vm_user");
-  });
-  bootComments = read("/api/comments").then((data) => {
-    try {
-      const comments = data?.comments || JSON.parse(localStorage.getItem("vm_comments") || "[]");
-      VM.comments = Array.isArray(comments) ? comments : [];
-    } catch (error) {
-      VM.comments = [];
-    }
   });
 
   if (!location.hash) history.replaceState(null, "", "#/inicio");

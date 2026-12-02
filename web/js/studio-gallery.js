@@ -79,7 +79,8 @@ function studioSlide(src, label, cutout = true, version = "") {
 }
 
 function studioPhotographSlide(id, angle, label) {
-  return studioSlide(studioPhotograph(id, angle), label, true, angle === "conjunto" ? "?v=3" : "?v=2");
+  const revised = angle === "conjunto" || angle === "detalle-real" || (id === "shampoo-carbon" && angle === "en-caja");
+  return studioSlide(studioPhotograph(id, angle), label, true, revised ? "?v=3" : "?v=2");
 }
 
 function studioCatalogShot(id, angle, label, quick = label) {
@@ -91,7 +92,7 @@ function studioPhotoChoices(id) {
   if (!cover) return [];
   if (STUDIO_BOTTLE_PHOTOS.has(id)) {
     const photos = [studioCatalogShot(id, "frente", "front")];
-    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", "inBox", "box"));
+    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", id === "shampoo-carbon" ? "boxWithBottle" : "inBox", "box"));
     photos.push(studioCatalogShot(id, "reverso", id === "serum-barba" ? "boxRear" : "rear", "rear"));
     return photos;
   }
@@ -99,10 +100,9 @@ function studioPhotoChoices(id) {
     return [studioPhotographSlide(id, "envase-cerrado", "closed"), studioPhotographSlide(id, "tres-cuartos", "angle")];
   }
   if (STUDIO_TRIANGULAR_PACKAGES.has(id)) {
-    const photos = [studioCatalogShot(id, "conjunto", "openWithBox", "openShort"),
-      studioCatalogShot(id, "caja", "triangleBox", "box"), studioCatalogShot(id, "envase-cerrado", "closed", "closedShort")];
-    if (id !== "cera-kids") photos.push(studioCatalogShot(id, "detalle-real", id === "cera-fibra" ? "contents" : "openBox", ""));
-    return photos;
+    return [studioCatalogShot(id, "conjunto", "openWithBox", "openShort"),
+      studioCatalogShot(id, "caja", "triangleBox", "box"), studioCatalogShot(id, "envase-cerrado", "closed", "closedShort"),
+      studioCatalogShot(id, "detalle-real", "contents")];
   }
   const photos = [id === "patillera-amarilla" ? studioCatalogShot(id, "frente", "front") : studioSlide(cover, "front")];
   if (id === "patillera-amarilla") photos.push({ ...studioSlide(studioCutoutCover(id), "pack"), framed: true, quickLabel: t("gallery.box") });
@@ -132,11 +132,17 @@ function productCover(product) {
   return productPhotos(product)[0]?.small || "assets/estudio/detalles/cera-moldeadora-envase-480.webp";
 }
 
+const studioPhotoCache = new WeakMap();
+function studioGalleryPhotos(gallery) {
+  if (!studioPhotoCache.has(gallery)) studioPhotoCache.set(gallery, JSON.parse(gallery.dataset.photos));
+  return studioPhotoCache.get(gallery);
+}
+
 function selectStudioPhoto(gallery, index, manual = false) {
   const playback = studioCatalogPlayback.get(gallery);
   if (manual) playback?.pause();
   playback?.reset();
-  const photos = JSON.parse(gallery.dataset.photos);
+  const photos = studioGalleryPhotos(gallery);
   const current = (index + photos.length) % photos.length;
   const photo = photos[current];
   gallery.dataset.photoIndex = current;
@@ -322,7 +328,7 @@ document.addEventListener("click", (event) => {
   if (button.hasAttribute("data-studio-zoom")) {
     studioCatalogPlayback.get(gallery)?.reset();
     const dialog = gallery.querySelector("dialog");
-    const photo = JSON.parse(gallery.dataset.photos)[current];
+    const photo = studioGalleryPhotos(gallery)[current];
     const target = dialog.querySelector("img");
     target.src = photo.src;
     target.alt = gallery.querySelector("[data-photo-image]").alt;

@@ -152,7 +152,7 @@ function catalogEntry(product) {
   const image = String(product.image || "").split("?")[0].replace(/^\//, "");
   if (approved?.category !== "accesorios") return product;
   if (image && !image.startsWith("assets/products/" + product.id + ".")) {
-    return { ...product, variantGroup: approved.variantGroup };
+    return { ...product, variantGroup: approved.variantGroup, variantColor: approved.variantColor, variantThumbnail: approved.variantThumbnail };
   }
   return { ...product, ...approved, consultationOnly: !(Number(product.price) > 0) };
 }
@@ -175,8 +175,8 @@ function catalogProductById(id) {
   return product ? catalogEntry(product) : CATALOG_ADDITIONS_BY_ID.get(canonicalId);
 }
 
-function catalogVariants(product, products = catalogProducts()) {
-  return product.variantGroup ? products.filter((item) => item.variantGroup === product.variantGroup) : [];
+function catalogVariants(product) {
+  return product.variantGroup ? catalogProducts().filter((item) => item.variantGroup === product.variantGroup) : [];
 }
 
 function catalogVariantCards(items) {

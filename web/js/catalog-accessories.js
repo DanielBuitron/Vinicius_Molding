@@ -31,6 +31,11 @@ const accessoryPageColors = {
   "tapete-con-iman-barber": "#00C8C2",
   "soplador-200w": "#FFD300",
 };
+const accessoryVariantColors = {
+  "patillera-amarilla": "#dbec39",
+  "patillera-azul": "#5cbbea",
+  "patillera-plateada": "#c6cdd3",
+};
 
 const CATALOG_ACCESSORIES = accessoryGroups.flatMap((group) => group.models.map(([id, ...finishes]) => {
   const copy = Object.fromEntries(["es", "en", "zh"].map((lang, i) => [
@@ -43,16 +48,20 @@ const CATALOG_ACCESSORIES = accessoryGroups.flatMap((group) => group.models.map(
       description: group.description[i],
     },
   ]));
+  const image = studioCover(id);
+  const variantGroup = id.startsWith("tapete-") ? "tapete" : group.models.length > 1 ? group.models[0][0] : "";
   return {
     ...copy.es,
     id,
     en: copy.en,
     zh: copy.zh,
     category: "accesorios",
-    variantGroup: id.startsWith("tapete-") ? "tapete" : group.models.length > 1 ? group.models[0][0] : "",
+    variantGroup,
+    variantColor: accessoryVariantColors[id],
+    variantThumbnail: variantGroup ? image.replace(/\.webp$/, "-160.webp") : "",
     accent: group.c,
     magazineFill: accessoryPageColors[id],
-    image: studioCover(id),
+    image,
     consultationOnly: true,
   };
 }));

@@ -1036,6 +1036,9 @@ body.home .brand img { height: 36px; }
 }
 .photo-view-buttons button:hover { background: #2b2329; }
 .photo-view-buttons button[aria-pressed="true"] { color: #fff; background: #322228; border-color: #82535c; }
+@media (max-width: 600px) {
+  .photo-view-buttons:has(> button:nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .photo-carousel-arrow {
   position: absolute; z-index: 2; top: 50%; transform: translateY(-50%);
   display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
@@ -1493,15 +1496,28 @@ body.site .catalog-sort select {
 .product-stage h1 { font-size: clamp(32px, 5.6vw, 68px); overflow-wrap: anywhere; }
 .product-price { font-size: 34px; margin-top: 14px; }
 .product-description { color: var(--muted); margin-top: 20px; }
-.product-variant { margin-block: 14px; max-width: 360px; }
-body.site .product-variant select {
-  width: 100%;
-  background: #141417;
-  border: 1px solid var(--line);
-  color: #fff;
-  border-radius: 10px;
-  padding: 9px 10px;
-  font: inherit;
+.variant-picker > p { margin: 0 0 7px; color: #e5ddd9; font-size: .79rem; font-weight: 650; }
+.variant-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.variant-choice {
+  min-width: 0; min-height: 38px; padding: 7px 9px; border: 1px solid #ffffff31;
+  border-radius: 9px; background: #19171b; color: #f3eeeb; text-decoration: none;
+  font-size: .72rem; line-height: 1.25; display: flex; align-items: center;
+}
+.variant-choice > span { display: flex; gap: 6px; align-items: center; overflow-wrap: anywhere; }
+.variant-choice:hover, .variant-choice:focus-visible { border-color: #ff8591; color: #fff; }
+.variant-choice[aria-current] { border-color: #f05a6b; background: #331c24; }
+.variant-color {
+  display: inline-block; flex: 0 0 12px; height: 12px;
+  background: var(--variant-color); border: 1px solid #ffffff55; border-radius: 50%;
+}
+.variant-picker-compact { margin-top: auto; }
+.variant-picker-detail { margin-block: 17px; max-width: 490px; }
+.variant-picker-detail .variant-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(98px, 100%), 1fr)); }
+.variant-picker-detail .variant-choice { flex-direction: column; gap: 7px; text-align: center; }
+.variant-picker-detail .variant-choice > span { justify-content: center; }
+.variant-choice img {
+  display: block; width: 100%; height: 70px; object-fit: contain; padding: 4px;
+  background: #e6dfd3; border-radius: 6px;
 }
 .product-package {
   grid-area: package;

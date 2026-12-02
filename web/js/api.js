@@ -107,48 +107,23 @@ async function loadTrm() {
   return VM.trm;
 }
 
+const copFormat = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
+const usdFormat = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 function money(value) {
   const amount = Number(value) || 0;
   const currency = typeof getCurrency === "function" ? getCurrency() : "COP";
-  if (currency === "USD") {
-    const usd = amount / usdRate();
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(usd);
-  }
-  return new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(amount);
+  return currency === "USD" ? usdFormat.format(amount / usdRate()) : copFormat.format(amount);
 }
 
 function moneyAlt(value) {
   const amount = Number(value) || 0;
   const currency = typeof getCurrency === "function" ? getCurrency() : "COP";
-  if (currency === "USD") {
-    return new Intl.NumberFormat("es-CO", {
-      style: "currency",
-      currency: "COP",
-      maximumFractionDigits: 0,
-    }).format(amount);
-  }
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount / usdRate());
+  return currency === "USD" ? copFormat.format(amount) : usdFormat.format(amount / usdRate());
 }
 
 function moneyPair(value) {
-  const currency = typeof getCurrency === "function" ? getCurrency() : "COP";
-  return currency === "USD"
-    ? `${money(value)} · ${moneyAlt(value)}`
-    : `${money(value)} · ${moneyAlt(value)}`;
+  return `${money(value)} · ${moneyAlt(value)}`;
 }
 
 function sessionId() {
