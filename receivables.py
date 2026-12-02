@@ -1,7 +1,7 @@
 """Payment dates, calendar entries and automatic reminders."""
 
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.message import EmailMessage
 
 import campaigns
@@ -40,31 +40,35 @@ def customer_channel(customer, value):
 
 
 def calendar_entries(store, actor=None):
-    customers = store.get("fieldCustomers", [])
-    if actor is not None:
-        customers = [row for row in customers if operations.can_review_customer_activity(row, actor)]
-    customers = {row["id"]: row for row in customers}
-    dues, reviews, undated = [], [], []
+    customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
+    dues, reviews, undated, reminders = [], [], [], []
     for order in store.get("fieldOrders", []):
         customer = customers.get(order["customerId"])
-        if not customer:
+        if not customer or (actor is not None and not operations.can_view_field_order(order, customer, actor)):
             continue
         summary = operations.order_summary(order)
-        common = {"customerId": customer["id"], "siteName": order["siteName"], "orderId": order["id"]}
+        common = {"customerId": customer["id"], "siteName": order["siteName"], "orderId": order["id"],
+                  "deliveredOn": order["deliveredOn"]}
         balance = summary["balance"]
         if balance <= 0:
             continue
         open_dues = [due for due in summary["dues"] if due["balance"] > 0]
         for due in open_dues:
-            dues.append({**common, **due, "id": f'{order["id"]}-{due["index"]}',
-                         "automation": due.get("automatic", order.get("automaticCollection", False))})
+            frequency = order.get("frequency", "")
+            entry = {**common, **due, "id": f'{order["id"]}-{due["index"]}', "frequency": frequency,
+                     "automation": due.get("automatic", order.get("automaticCollection", False))}
+            dues.append(entry)
+            due_day = date.fromisoformat(due["dueOn"])
+            for offset in range(1, operations.CREDIT_REMINDER_DAYS.get(frequency, 0) + 1):
+                reminders.append({**entry, "noticeOn": (due_day - timedelta(days=offset)).isoformat()})
         unplanned = balance - sum(due["balance"] for due in open_dues)
         if order["mode"] == "venta" and unplanned > 0:
             undated.append({**common, "balance": unplanned})
         if order["mode"] == "consignacion" and order.get("reviewOn"):
             reviews.append({**common, "id": order["id"] + "-revision", "dueOn": order["reviewOn"]})
     key = lambda item: (item["dueOn"], item["id"])
-    return {"dues": sorted(dues, key=key), "reviews": sorted(reviews, key=key), "undated": undated}
+    return {"dues": sorted(dues, key=key), "reviews": sorted(reviews, key=key), "undated": undated,
+            "reminders": sorted(reminders, key=lambda row: (row["noticeOn"], row["dueOn"], row["id"]))}
 
 
 def assign_date(store, actor, order, body):
@@ -87,7 +91,8 @@ def notice_key(entry, phase):
 
 
 def notice_title(phase):
-    return {"scheduled": "Cobro agendado", "due": "Vencimiento de cobro", "review": "Revisión de consignación"}[phase]
+    return {"scheduled": "Cobro agendado", "due": "Vencimiento de cobro", "review": "Revisión de consignación",
+            "reminder": "Recordatorio de cobro"}[phase]
 
 
 def plan_notices(store, now=None):
@@ -99,6 +104,8 @@ def plan_notices(store, now=None):
     notices = store.setdefault("collectionNotices", {})
     changed = False
     for entry in entries["dues"] + entries["reviews"]:
+        if entry.get("frequency"):
+            continue
         review = entry["id"].endswith("-revision")
         if entry["dueOn"] < today or (entry["dueOn"] == today and now.time() >= time(9)):
             phase = "review" if review else "due"
@@ -121,7 +128,31 @@ def plan_notices(store, now=None):
                         "at": now.astimezone(timezone.utc).isoformat(), "readBy": [],
                         "state": "pendiente" if external else "panel", "channel": channel}
         changed = True
+    daily = {}
+    if now.time() >= time(9):
+        for entry in entries["reminders"]:
+            if entry["noticeOn"] == today:
+                daily.setdefault(entry["customerId"], []).append(entry["id"])
+    for customer_id, entry_ids in daily.items():
+        key = f"recordatorio:{customer_id}:{today}"
+        customer = customers[customer_id]
+        channel = customer.get("collectionChannel", "panel")
+        state = "pendiente" if contact_channel(customer, channel) else "panel"
+        existing = notices.get(key)
+        if not existing:
+            notices[key] = {"entryIds": entry_ids, "phase": "reminder", "customerId": customer_id, "noticeOn": today,
+                            "at": now.astimezone(timezone.utc).isoformat(), "readBy": [], "state": state, "channel": channel}
+            changed = True
+        elif existing["state"] in ("panel", "pendiente") and any(
+                existing.get(field) != value for field, value in (("state", state), ("channel", channel), ("entryIds", entry_ids))):
+            existing.update(state=state, channel=channel, entryIds=entry_ids)
+            changed = True
     for key, notice in notices.items():
+        if notice["phase"] == "reminder":
+            if notice["state"] == "pendiente" and (notice["noticeOn"] != today or notice["customerId"] not in daily):
+                notice["state"] = "omitido"
+                changed = True
+            continue
         entry = upcoming.get(notice["entryId"])
         if notice["state"] == "pendiente" and (
                 not entry or (notice["phase"] == "scheduled" and notice_key(entry, "due") in notices)):
@@ -135,17 +166,23 @@ def visible_notices(store, actor, entries=None):
     upcoming = {item["id"]: item for item in entries["dues"] + entries["reviews"]}
     notes = []
     for key, record in store.get("collectionNotices", {}).items():
-        due = upcoming.get(record["entryId"])
-        if not due or record["state"] == "omitido":
+        if record["state"] == "omitido":
             continue
-        if record["phase"] == "scheduled" and notice_key(due, "due") in store["collectionNotices"]:
-            continue
-        body = f'{due["siteName"]} · {due["dueOn"]}'
-        if "balance" in due:
-            body += " · " + money(due["balance"])
+        if record["phase"] == "reminder":
+            dues = [upcoming[entry_id] for entry_id in record["entryIds"] if entry_id in upcoming]
+            if not dues:
+                continue
+            body = " · ".join(f'{row["siteName"]} {row["dueOn"]}: {money(row["balance"])}' for row in dues)
+        else:
+            due = upcoming.get(record["entryId"])
+            if not due or (record["phase"] == "scheduled" and notice_key(due, "due") in store["collectionNotices"]):
+                continue
+            body = f'{due["siteName"]} · {due["dueOn"]}'
+            if "balance" in due:
+                body += " · " + money(due["balance"])
         notes.append({"id": "cobro:" + key, "type": "cobro", "title": notice_title(record["phase"]), "body": body,
                       "at": record["at"], "read": actor["id"] in record["readBy"], "delivery": record["state"],
-                      "href": "#/panel/clientes/" + due["customerId"]})
+                      "href": "#/panel/clientes/" + record["customerId"]})
     return sorted(notes, key=lambda item: item["at"], reverse=True)[:80]
 
 
@@ -166,6 +203,12 @@ def calendar_feed(entries, updated):
         lines.extend(["BEGIN:VEVENT", f'UID:{entry["id"]}@vinicius',
                       "DTSTAMP:" + stamp, "DTSTART;VALUE=DATE:" + entry["dueOn"].replace("-", ""),
                       "SUMMARY:" + title, "CLASS:PRIVATE", "TRANSP:TRANSPARENT", "END:VEVENT"])
+    for entry in entries.get("reminders", []):
+        day = entry["noticeOn"].replace("-", "")
+        lines.extend(["BEGIN:VEVENT", f'UID:{entry["id"]}-{day}@vinicius', "DTSTAMP:" + stamp,
+                      "DTSTART:" + day + "T140000Z", "SUMMARY:Recordatorio de cobro Vinicius",
+                      "CLASS:PRIVATE", "TRANSP:TRANSPARENT", "BEGIN:VALARM", "TRIGGER:PT0S", "ACTION:DISPLAY",
+                      "DESCRIPTION:Recordatorio de cobro Vinicius", "END:VALARM", "END:VEVENT"])
     return ("\r\n".join([*lines, "END:VCALENDAR", ""])).encode("utf-8")
 
 
@@ -173,16 +216,27 @@ def send_notice(notice, entry, customer, settings, whatsapp):
     channel = notice["channel"]
     address = contact_channel(customer, channel)
     name = customer["name"]
-    ref = entry["orderId"][-8:].upper()
-    day = entry["dueOn"]
-    balance = money(entry["balance"]) + " COP"
     phase = notice["phase"]
+    if phase == "reminder":
+        display_day = lambda value: date.fromisoformat(value).strftime("%d/%m/%Y")
+        agenda = "; ".join(f'{display_day(row["dueOn"])} por la entrega del {display_day(row["deliveredOn"])} ({money(row["balance"])} COP)'
+                           for row in entry["dues"])
+        amount = money(sum(row["balance"] for row in entry["dues"])) + " COP"
+        total = money(entry["customerBalance"]) + " COP"
+        summary = (f"Te recordamos que nuestro asesor comercial pasará a recoger el pago. Fechas de cobro: {agenda}. "
+                   f"Total a recoger: {amount}. Saldo total pendiente con Vinicius Molding: {total}.")
+        variables = [name, agenda, amount, total]
+    else:
+        ref = entry["orderId"][-8:].upper()
+        day = entry["dueOn"]
+        balance = money(entry["balance"]) + " COP"
+        summary = f"El saldo pendiente del pedido {ref} es {balance}. La fecha acordada es el {day}."
+        variables = [name, day, balance, ref]
     if channel == "email":
         email = EmailMessage()
         email["From"] = campaigns.smtp_settings()["from"]
         email["To"] = address
         email["Subject"] = "Vinicius Molding · " + notice_title(phase)
-        summary = f"El saldo pendiente del pedido {ref} es {balance}. La fecha acordada es el {day}."
         email.set_content(f"Hola {name}.\n\n{summary}\n\nSi ya realizaste el pago, puedes compartir el comprobante con el equipo de Vinicius Molding.")
         campaigns.send_email(email)
     elif channel == "whatsapp":
@@ -190,5 +244,5 @@ def send_notice(notice, entry, customer, settings, whatsapp):
         language = settings["language"]
         if not re.fullmatch(r"[a-z0-9_]+", template) or not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", language):
             raise ValueError("Plantilla de cobros inválida.")
-        job = {"template": template, "language": language, "variables": [name, day, balance, ref]}
+        job = {"template": template, "language": language, "variables": variables}
         campaigns.deliver_whatsapp(job, {"name": name, "address": address, "locality": ""}, whatsapp)

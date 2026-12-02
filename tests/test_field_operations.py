@@ -342,6 +342,71 @@ class FieldOperationsTests(unittest.TestCase):
             self.assertEqual((job["template"], job["variables"][2]), ("vence_demo", "$52.000 COP"))
             self.assertEqual(transport.call_count, 2)
 
+    def test_delivery_amount_only_and_automatic_reminders(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        agenda = "/api/operations/receivables"
+        self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "whatsapp"})
+        start = datetime(2027, 1, 31, 8, tzinfo=server.receivables.COLOMBIA)
+        weekly = {"total": 500000, "terms": "credito", "frequency": "semanal", "requestId": "delivery-week"}
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "readiness", return_value={"whatsapp": True}), \
+                patch.object(server.campaigns, "deliver_whatsapp") as transport, \
+                patch.dict(os.environ, {"VM_COLLECTION_WA_REMINDER_TEMPLATE": "recordatorio_demo"}):
+            deliveries = endpoint + "/deliveries"
+            self.request("POST", deliveries, self.other, {"total": 100, "terms": "credito"}, 400)
+            self.request("POST", deliveries, self.other, {"total": 100, "terms": "credito", "frequency": []}, 400)
+            self.request("POST", deliveries, data=weekly, expected=401)
+            first = self.request("POST", deliveries, self.other, weekly, 201)[0]["order"]
+            retry = self.request("POST", deliveries, self.other, weekly, 201)[0]["order"]
+            self.assertEqual(first["id"], retry["id"])
+            self.assertNotIn("items", first)
+            self.request("POST", deliveries, self.advisor, weekly, 409)
+            second = self.request("POST", deliveries, self.advisor, {**weekly, "total": 100000, "requestId": "delivery-other"}, 201)[0]["order"]
+            cash = self.request("POST", deliveries, self.advisor, {"total": 120000, "terms": "contado"}, 201)[0]["order"]
+            self.assertEqual((cash["balance"], cash["dues"]), (0, []))
+            for frequency, due, notice_count in (("quincenal", "2027-02-15", 3), ("mensual", "2027-02-28", 4)):
+                order = self.request("POST", deliveries, self.advisor, {"total": 300000, "terms": "credito", "frequency": frequency}, 201)[0]["order"]
+                self.assertEqual(order["dues"][0]["dueOn"], due)
+                entries = self.request("GET", agenda, self.admin)[0]["reminders"]
+                self.assertEqual(sum(row["orderId"] == order["id"] for row in entries), notice_count)
+            mine = self.request("GET", agenda, self.other)[0]
+            self.assertEqual([row["noticeOn"] for row in mine["reminders"]], ["2027-02-05", "2027-02-06"])
+            self.assertEqual([row["dueOn"] for row in mine["dues"]], ["2027-02-07"])
+            calendar = server.receivables.calendar_feed(mine, start).decode("utf-8")
+            self.assertIn("DTSTART:20270205T140000Z", calendar)
+            self.assertEqual(calendar.count("BEGIN:VALARM"), 2)
+            self.assertEqual(self.request("GET", endpoint, self.other)[0]["orders"][0]["id"], first["id"])
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=5, hours=1)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            job = transport.call_args.args[0]
+            self.assertEqual(job["template"], "recordatorio_demo")
+            self.assertIn("07/02/2027 por la entrega del 31/01/2027", job["variables"][1])
+            self.assertEqual(job["variables"][2:], ["$600.000 COP", "$1.200.000 COP"])
+            self.request("POST", "/api/operations/orders/" + second["id"] + "/payments", self.admin,
+                         {"amount": 100000, "paidOn": "2027-02-05", "method": "Efectivo"}, 201)
+            clock.return_value = start + timedelta(days=6, hours=1)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(transport.call_args.args[0]["variables"][2:], ["$500.000 COP", "$1.100.000 COP"])
+            clock.return_value = start + timedelta(days=7, hours=1)
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(transport.call_count, 2)
+
+    def test_delivery_reminder_email_shows_dates_amount_and_balance(self):
+        entry = {"dues": [{"dueOn": "2027-03-08", "deliveredOn": "2027-03-01", "balance": 500000}],
+                 "customerBalance": 900000}
+        with patch.object(server.campaigns, "send_email") as send, \
+                patch.object(server.campaigns, "smtp_settings", return_value={"from": "avisos@example.invalid"}):
+            server.receivables.send_notice({"phase": "reminder", "channel": "email"}, entry,
+                                          {"name": "Cliente", "email": "cliente@example.invalid"}, {}, {})
+        message = send.call_args.args[0].get_content()
+        self.assertIn("08/03/2027 por la entrega del 01/03/2027", message)
+        self.assertIn("Total a recoger: $500.000 COP.", message)
+        self.assertIn("Saldo total pendiente con Vinicius Molding: $900.000 COP.", message)
+
     def test_pending_reminder_is_cancelled_when_payment_clears_balance(self):
         customer = self.create_customer()
         route = "/api/operations/customers/" + customer["id"]

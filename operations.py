@@ -5,12 +5,14 @@ import hashlib
 import json
 import re
 import secrets
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 
 
 ROLES = ("admin", "asesor")
 ZONES = ("Sur", "Norte", "Centro", "Oriente", "Occidente")
 DOCUMENTS = ("CC", "CE", "PPT", "PASAPORTE")
+CREDIT_REMINDER_DAYS = {"semanal": 2, "quincenal": 3, "mensual": 4}
 
 
 class OperationError(Exception):
@@ -347,6 +349,57 @@ def order_summary(order):
         dues.append({**commitment, "balance": commitment["amount"] - applied, "index": index})
         remaining_payment -= applied
     return {**order, "paid": paid, "balance": order["total"] - paid, "dues": dues}
+
+
+def can_view_field_order(order, customer, actor):
+    if order.get("recordedBy"):
+        return can_review(actor) or order["recordedBy"] == actor["id"]
+    return can_review_customer_activity(customer, actor)
+
+
+def credit_due(delivered, frequency):
+    if frequency != "mensual":
+        return delivered + timedelta(days=7 if frequency == "semanal" else 15)
+    year = delivered.year + (delivered.month == 12)
+    month = delivered.month % 12 + 1
+    return date(year, month, min(delivered.day, monthrange(year, month)[1]))
+
+
+def record_delivery(store, actor, customer, body, delivered):
+    total = integer(body, "total", 1, 999999999)
+    terms = body.get("terms")
+    frequency = text(body, "frequency", 12)
+    if terms not in ("contado", "credito"):
+        raise OperationError(400, "Selecciona contado o crédito.")
+    if terms == "credito" and frequency not in CREDIT_REMINDER_DAYS:
+        raise OperationError(400, "Selecciona crédito semanal, quincenal o mensual.")
+    sites = customer["sites"]
+    default_site = sites[0]["id"] if sites else None
+    site = find(sites, body.get("siteId") or default_site, "Sede no encontrada.")
+    request_id = text(body, "requestId", 55)
+    signature = hashlib.sha256(json.dumps([actor["id"], site["id"], total, terms, frequency]).encode("utf-8")).hexdigest()
+    rows = store.setdefault("fieldOrders", [])
+    if request_id:
+        prior = next((row for row in rows if row["customerId"] == customer["id"] and row.get("requestId") == request_id), None)
+        if prior:
+            if prior.get("requestSignature") != signature:
+                raise OperationError(409, "Ese identificador pertenece a otra entrega.")
+            return order_summary(prior)
+    day = delivered.isoformat()
+    credit = terms == "credito"
+    entry = {"id": secrets.token_hex(12), "customerId": customer["id"], "siteId": site["id"], "siteName": site["name"],
+             "mode": "venta", "total": total, "terms": terms, "recordedBy": actor["id"], "deliveredOn": day, "createdAt": stamp(),
+             "commitments": [], "payments": []}
+    if credit:
+        entry.update(frequency=frequency, automaticCollection=True,
+                     commitments=[{"dueOn": credit_due(delivered, frequency).isoformat(), "amount": total}])
+    else:
+        entry["payments"].append({"amount": total, "paidOn": day, "method": "Contado", "by": actor["name"], "at": stamp()})
+    if request_id:
+        entry.update(requestId=request_id, requestSignature=signature)
+    rows.insert(0, entry)
+    audit(store, actor, "entrega.registrar", entry["id"])
+    return order_summary(entry)
 
 
 def record_order(store, actor, customer, body):

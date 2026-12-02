@@ -16,6 +16,7 @@ function collectionCalendar(data) {
   const heading = new Intl.DateTimeFormat("es-CO", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
   const days = new Map();
   for (const row of [...data.dues, ...data.reviews]) days.set(row.dueOn, (days.get(row.dueOn) || 0) + 1);
+  for (const row of data.reminders) days.set(row.noticeOn, (days.get(row.noticeOn) || 0) + 1);
   const calendar = Array.from({ length: count }, (_, index) => {
     const day = month + "-" + String(index + 1).padStart(2, "0");
     const events = days.get(day) || 0;
@@ -47,6 +48,7 @@ function fieldReceivables(data) {
   const today = fieldToday();
   const dues = data.dues.filter(row => !collectionDay || row.dueOn === collectionDay);
   const reviews = data.reviews.filter(row => !collectionDay || row.dueOn === collectionDay);
+  const reminders = data.reminders.filter(row => collectionDay ? row.noticeOn === collectionDay : row.noticeOn >= today);
   const balance = data.dues.reduce((total, row) => total + row.balance, 0);
   return adminShell("Agenda de cobros", `<div class="panel-stack">${panelMetrics([
     { label: "Saldo agendado", value: fieldMoney(balance) },
@@ -57,6 +59,9 @@ function fieldReceivables(data) {
     <section class="panel-card"><header class="panel-panel-heading"><h2>${collectionDay ? esc(collectionDay) : "Vencimientos pendientes"}</h2>
       ${collectionDay ? '<button class="btn ghost" type="button" data-collection-day="">Ver todos</button>' : ""}</header>
       <div class="panel-list">${collectionRows(dues) || fieldEmpty("No hay cobros pendientes en esta vista.")}</div>
+      ${reminders.length ? `<h3>Recordatorios de cobro</h3><div class="panel-list">${reminders.slice(0, collectionDay ? reminders.length : 12).map((row) =>
+        `<a class="panel-row" href="${fieldLink("clientes", row.customerId)}"><span class="panel-row-main"><strong class="panel-row-title">${esc(row.siteName)}</strong>
+        <small>Aviso ${esc(row.noticeOn)} · Cobro ${esc(row.dueOn)} · ${fieldMoney(row.balance)}</small></span></a>`).join("")}</div>` : ""}
       ${reviews.length ? `<h3>Revisión de consignaciones</h3><div class="panel-list">${collectionRows(reviews, true)}</div>` : ""}
     </section>
   </div>
@@ -73,7 +78,7 @@ function fieldReceivables(data) {
       <button class="btn ghost" type="button" data-copy-collection-calendar>Copiar enlace</button>` : ""}
     <form class="panel-subform" data-form="field-calendar-link"><input type="hidden" name="enabled" value="${!data.calendarUrl}">
       <button class="btn ghost" type="submit">${data.calendarUrl ? "Revocar enlace" : "Habilitar enlace privado"}</button></form></details>` : ""}
-  </div>`, { description: "Los vencimientos y sus avisos aparecen al registrar las fechas acordadas." });
+  </div>`, { description: "Consulta los vencimientos y los recordatorios de las entregas a crédito." });
 }
 
 document.addEventListener("click", (event) => {

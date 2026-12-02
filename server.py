@@ -2748,7 +2748,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(404, "Ruta no encontrada.")
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
                 if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
-                    collection_changed = resource in ("orders", "payments", "schedule", "collection")
+                    collection_changed = resource in ("orders", "deliveries", "payments", "schedule", "collection")
                     if collection_changed:
                         receivables.plan_notices(store)
                     save_store(store)
@@ -2822,9 +2822,10 @@ class Handler(BaseHTTPRequestHandler):
                 return 201, {"customer": operations.customer_view(customer, actor)}
             if record_id and method == "GET" and not resource:
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
-                orders = []
-                if operations.can_review_customer_activity(customer, actor):
-                    orders = [operations.order_summary(row) for row in store.get("fieldOrders", []) if row["customerId"] == record_id]
+                orders = [operations.order_summary(row) for row in store.get("fieldOrders", []) if row["customerId"] == record_id
+                          and operations.can_view_field_order(row, customer, actor)]
+                for order in orders:
+                    order.pop("items", None)
                 return 200, {"customer": operations.customer_view(customer, actor), "orders": orders}
             if record_id and method == "PATCH" and resource == "permissions":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
@@ -2838,6 +2839,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(403, "Administración registra las ventas y sus fechas de pago.")
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 return 201, {"order": operations.record_order(store, actor, customer, body)}
+            if record_id and method == "POST" and resource == "deliveries":
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                delivery = operations.record_delivery(store, actor, customer, body, receivables.local_now().date())
+                return 201, {"order": delivery}
             if record_id and method == "PATCH" and resource == "collection":
                 if not operations.can_review(actor):
                     raise operations.OperationError(403, "Administración configura los avisos de cobro.")
@@ -4337,6 +4342,7 @@ def next_collection_notice():
     settings = cfg.get("receivables") or {}
     templates = {"scheduled": os.environ.get("VM_COLLECTION_WA_SCHEDULED_TEMPLATE") or settings.get("scheduledTemplate", ""),
                  "due": os.environ.get("VM_COLLECTION_WA_DUE_TEMPLATE") or settings.get("dueTemplate", ""),
+                 "reminder": os.environ.get("VM_COLLECTION_WA_REMINDER_TEMPLATE") or settings.get("reminderTemplate", ""),
                  "language": os.environ.get("VM_COLLECTION_WA_LANGUAGE") or settings.get("language") or "es_CO"}
     selected = None
     with LOCK:
@@ -4350,8 +4356,14 @@ def next_collection_notice():
             active = {item["id"]: item for item in receivables.calendar_entries(store)["dues"]}
             customers = {item["id"]: item for item in store.get("fieldCustomers", [])}
             for key, notice in candidates:
-                entry = active.get(notice["entryId"])
                 customer = customers.get(notice["customerId"])
+                if notice["phase"] == "reminder":
+                    dues = [active[item] for item in notice["entryIds"] if item in active]
+                    balance = sum(operations.order_summary(order)["balance"] for order in store.get("fieldOrders", [])
+                                  if order["customerId"] == notice["customerId"])
+                    entry = {"dues": dues, "customerBalance": balance} if dues else None
+                else:
+                    entry = active.get(notice["entryId"])
                 if not entry or not customer or customer.get("collectionChannel") != notice["channel"] or not receivables.contact_channel(customer, notice["channel"]):
                     notice["state"] = "omitido"
                     dirty = True
