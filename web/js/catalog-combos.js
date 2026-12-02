@@ -1,10 +1,10 @@
 const BUNDLE_ROLLER_CROPS = {
   "kit-capilar-avanzado": [1172, 450, 360, 1130],
   "kit-capilar-avanzado-plus": [1132, 685, 398, 1135],
-  "kit-capilar-completo": [1140, 685, 390, 1130],
+  "kit-capilar-completo": [1152, 685, 378, 1130],
   "kit-12-5": [978, 224, 515, 1610],
-  "kit-organico": [1105, 588, 427, 1244],
-  "kit-organico-avanzado": [1194, 453, 329, 1090],
+  "kit-organico": [1121, 588, 411, 1244],
+  "kit-organico-avanzado": [1200, 453, 323, 1090, "clockwise"],
 };
 
 const BUNDLE_CONTENTS = {

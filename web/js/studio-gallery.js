@@ -1,6 +1,6 @@
 const STUDIO_GALLERY_VIEWS = {
   dermaroller: [["dermaroller-reverso", "rear"], ["dermaroller-caja", "pack"], ["dermaroller-perfil", "side"]],
-  "lapiz-para-barba": [["lapiz-contenido", "contents"], ["lapiz-caja", "pack"]],
+  "lapiz-para-barba": [["lapiz-contenido", "contents"], ["lapiz-caja", "pack", [540, 200, 520, 1648, "clockwise"]]],
   "patillera-amarilla": [["patillera-amarilla-lateral", "side"], ["patillera-accesorios", "contents"]],
   "patillera-azul": [["patillera-azul-lateral", "side"], ["patillera-azul-reverso", "rear"], ["patillera-accesorios", "contents"]],
   "patillera-plateada": [["patillera-plateada-lateral", "side"], ["patillera-plateada-reverso", "rear"], ["patillera-accesorios", "contents"]],
@@ -43,6 +43,7 @@ function studioCutoutCover(id) {
 }
 
 function studioPhotograph(id, angle) {
+  if (id === "cera-kids" && angle === "caja") angle = "caja-triangular";
   return `assets/estudio/fotografias/${id}-${angle}.webp`;
 }
 
@@ -109,8 +110,9 @@ function studioPhotoChoices(id) {
   }
   const photos = [id === "patillera-amarilla" ? studioCatalogShot(id, "frente", "front") : studioSlide(cover, "front")];
   if (id === "patillera-amarilla") photos.push({ ...studioSlide(studioCutoutCover(id), "pack"), framed: true });
-  return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label]) =>
-    studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2")));
+  return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label, crop]) => ({
+    ...studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2"), crop,
+  })));
 }
 
 function productPhotos(product) {
@@ -118,11 +120,14 @@ function productPhotos(product) {
   const saved = Array.isArray(product.photos) ? product.photos : [];
   if (saved.length) {
     return saved.map((src, index) => {
-      const builtIn = studio.find((photo) => !photo.crop && photo.src.split("?")[0] === src);
+      if (product.id === "cera-kids" && src === "assets/estudio/fotografias/cera-kids-caja.webp") {
+        src = studioPhotograph(product.id, "caja");
+      }
+      const builtIn = studio.find((photo) => photo.src.split("?")[0] === src);
       if (builtIn) return builtIn;
       const small = src.startsWith("assets/product-uploads/") ? src.replace(/\.webp$/, "-480.webp") : src;
       return { src, small, cutout: false, label: t(index ? "gallery.detail" : "gallery.front") };
-    }).concat(studio.filter((photo) => photo.crop && saved.includes(photo.src.split("?")[0])));
+    }).concat(studio.filter((photo) => photo.crop && photo.src === studio[0].src && saved.includes(photo.src.split("?")[0])));
   }
   if (studio.length) return studio;
   if (product.image && !product.image.startsWith("data:")) {
@@ -143,18 +148,26 @@ function studioGalleryPhotos(gallery) {
 
 function studioCropStyle(crop) {
   if (!crop) return "";
-  const [x, y, width, height] = crop;
-  return `--crop-ratio:${width}/${height};--crop-left:${-100 * x / width}%;--crop-top:${-100 * y / height}%;--crop-width:${160000 / width}%;--crop-height:${204800 / height}%`;
+  // The crop coordinates refer to the 1600 × 2048 studio originals.
+  const [x, y, width, height, rotation] = crop;
+  const clockwise = rotation === "clockwise";
+  const frameWidth = clockwise ? height : width;
+  const frameHeight = clockwise ? width : height;
+  const left = clockwise ? 50 + 100 * (y + height / 2 - 1024) / frameWidth : -100 * x / frameWidth;
+  const top = clockwise ? 50 + 100 * (800 - x - width / 2) / frameHeight : -100 * y / frameHeight;
+  return `--crop-ratio:${frameWidth}/${frameHeight};--crop-left:${left}%;--crop-top:${top}%;--crop-width:${160000 / frameWidth}%;--crop-height:${204800 / frameHeight}%`;
 }
 
 function studioPhotoFrame(image, crop) {
-  return `<span class="photo-image-frame${crop ? " photo-image-crop" : ""}"${crop ? ` style="${studioCropStyle(crop)}"` : ""}>${image}</span>`;
+  const rotated = crop?.[4] === "clockwise" ? " photo-image-crop-horizontal" : "";
+  return `<span class="photo-image-frame${crop ? " photo-image-crop" : ""}${rotated}"${crop ? ` style="${studioCropStyle(crop)}"` : ""}>${image}</span>`;
 }
 
 function updateStudioPhoto(image, photo, src, alt) {
   image.src = src;
   image.alt = alt;
   image.parentElement.classList.toggle("photo-image-crop", Boolean(photo.crop));
+  image.parentElement.classList.toggle("photo-image-crop-horizontal", photo.crop?.[4] === "clockwise");
   image.parentElement.style.cssText = studioCropStyle(photo.crop);
 }
 

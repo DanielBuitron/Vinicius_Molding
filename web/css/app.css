@@ -859,7 +859,7 @@ body.home .brand img { height: 36px; }
     drop-shadow(0 16px 18px rgba(0, 0, 0, 0.48));
   transition: transform 0.4s ease;
 }
-.folio-sku:hover .sku-shot img { transform: translateY(-6px) scale(1.03); }
+.folio-sku:hover .sku-shot img:not(.photo-image-crop > img) { transform: translateY(-6px) scale(1.03); }
 
 .product-shot,
 .orbit {
@@ -1088,12 +1088,12 @@ body.home .brand img { height: 36px; }
   height: 100%;
   object-fit: contain;
 }
-.catalog-photo.cutout img,
-.folio-sku .catalog-photo.cutout img {
+.catalog-photo.cutout img:not(.photo-image-crop > img),
+.folio-sku .catalog-photo.cutout img:not(.photo-image-crop > img) {
   transform: scale(var(--catalog-photo-scale, 1));
   filter: drop-shadow(0 12px 12px rgba(48, 36, 24, .23));
 }
-.folio-sku:hover .catalog-photo.cutout img {
+.folio-sku:hover .catalog-photo.cutout img:not(.photo-image-crop > img) {
   transform: translateY(-3px) scale(var(--catalog-photo-scale, 1));
 }
 .photo-image-frame { display: contents; }
@@ -1104,10 +1104,22 @@ body.home .brand img { height: 36px; }
 .photo-gallery .photo-image-crop > img {
   position: absolute; left: var(--crop-left); top: var(--crop-top);
   width: var(--crop-width); height: var(--crop-height); max-width: none; max-height: none;
-  object-fit: fill; margin: 0; transform: none; filter: none;
+  object-fit: fill; margin: 0; transform: none; filter: none; transition: none;
 }
+.photo-image-frame.photo-image-crop-horizontal {
+  top: 50%; width: min(88%, calc(100% - 80px)); height: auto; transform: translate(-50%, -50%);
+}
+.photo-gallery .photo-image-crop-horizontal > img { transform: translate(-50%, -50%) rotate(90deg); }
+.photo-thumbnail-image .photo-image-crop-horizontal { width: 94%; max-width: 175px; }
 .photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop) {
   width: min(72vw, 560px); height: min(72dvh, 650px);
+}
+.photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop-horizontal) {
+  width: min(84vw, 960px); height: min(64vw, 50dvh, 470px);
+}
+.photo-gallery-dialog .photo-image-crop-horizontal { width: 100%; }
+.photo-gallery-dialog .photo-carousel-stage:has(.photo-image-crop-horizontal) > .photo-carousel-arrow {
+  top: auto; bottom: 0; transform: none;
 }
 .facts { margin: 18px 0; }
 .facts div { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); padding: 10px 0; }
