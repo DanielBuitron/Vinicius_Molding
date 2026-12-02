@@ -1,3 +1,39 @@
+const BUNDLE_ROLLER_CROPS = {
+  "kit-capilar-avanzado": [1172, 450, 360, 1130],
+  "kit-capilar-avanzado-plus": [1132, 685, 398, 1135],
+  "kit-capilar-completo": [1140, 685, 390, 1130],
+  "kit-12-5": [978, 224, 515, 1610],
+  "kit-organico": [1105, 588, 427, 1244],
+  "kit-organico-avanzado": [1194, 453, 329, 1090],
+};
+
+const BUNDLE_CONTENTS = {
+  "kit-capilar": [["shampoo-proteccion"], ["tonico-minoxidil", 3]],
+  "kit-capilar-avanzado": [["tonico-23", 3], ["dermaroller"]],
+  "kit-capilar-avanzado-plus": [["shampoo-proteccion"], ["tonico-23"], ["dermaroller"]],
+  "kit-capilar-completo": [["shampoo-proteccion"], ["tonico-minoxidil"], ["dermaroller"]],
+  "kit-12-5": [["tonico-minoxidil"], ["dermaroller"]],
+  "kit-crecimiento-23": [["shampoo-proteccion"], ["tonico-23"]],
+  "kit-organico": [["shampoo-proteccion"], ["tonico"], ["dermaroller"]],
+  "kit-organico-avanzado": [["tonico", 3], ["dermaroller", 1, "skinRoller"]],
+  "kit-restaurador": [["shampoo-proteccion"], ["tonico"]],
+  "coleccion-moldeadores": [
+    ["cera-fibra", 1, "box"], ["cera-brillo", 1, "box"], ["pasta", 1, "box"],
+    ["pomada", 1, "box"], ["gel-cubre-canas", 1, "box"], ["cera-kids", 1, "box"],
+  ],
+  "ducha-intima-y-cera-fibra": [["ducha-intima"], ["cera-fibra", 1, "jar"]],
+  "ducha-intima-y-cera-kids": [["ducha-intima"], ["cera-kids", 1, "box"]],
+  "ducha-intima-y-cera-moldeadora": [["ducha-intima"], ["cera-brillo", 1, "jar"]],
+  "ducha-intima-y-pasta-en-caja": [["ducha-intima"], ["pasta", 1, "box"]],
+  "ducha-intima-y-patillera-amarilla": [["ducha-intima"], ["patillera-amarilla"]],
+  "ducha-intima-y-patillera-plateada": [["ducha-intima"], ["patillera-plateada"]],
+  "ducha-intima-y-pomada": [["ducha-intima"], ["pomada", 1, "jar"]],
+  "ducha-intima-y-pomada-en-caja": [["ducha-intima"], ["pomada", 1, "box"]],
+  "ducha-intima-y-shampoo-carbon": [["ducha-intima"], ["shampoo-carbon"]],
+  "ducha-intima-y-shampoo-proteccion": [["ducha-intima"], ["shampoo-proteccion"]],
+  "shampoo-y-minoxidil-12-5": [["shampoo-proteccion"], ["tonico-minoxidil"]],
+};
+
 const CATALOG_COMBOS = [
   ["coleccion-moldeadores", "#E52C3B", [
     "Colección de moldeadores", "Styling collection", "造型产品套装",

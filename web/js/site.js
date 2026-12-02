@@ -93,17 +93,6 @@ const CATALOG_NEEDS = {
   gray: ["gel-cubre-canas"],
   dandruff: ["shampoo-carbon", "ducha-intima-y-shampoo-carbon"],
 };
-const KIT_CONTENTS = {
-  "kit-capilar": ["shampoo", "tonic125"],
-  "kit-capilar-avanzado": ["tonic23", "roller"],
-  "kit-capilar-avanzado-plus": ["shampoo", "tonic23", "roller"],
-  "kit-capilar-completo": ["shampoo", "tonic125", "roller"],
-  "kit-12-5": ["tonic125", "roller"],
-  "kit-crecimiento-23": ["shampoo", "tonic23"],
-  "kit-organico": ["shampoo", "organic", "roller"],
-  "kit-organico-avanzado": ["organic", "roller"],
-  "kit-restaurador": ["shampoo", "organic"],
-};
 const CATALOG_BENEFITS = {
   "pasta-minoxidil": "minoxidilPaste",
   "ducha-intima": "wash",
@@ -166,7 +155,7 @@ function catalogProducts() {
   for (const product of CATALOG_ADDITIONS) {
     if (!products.has(product.id)) products.set(product.id, product);
   }
-  return [...products.values()].filter((item) => !["kits", "combos"].includes(item.category) || Number(item.price) > 0);
+  return [...products.values()].filter((item) => item.active !== false);
 }
 
 function catalogProductById(id) {
@@ -195,13 +184,18 @@ function catalogSummary(product) {
   return productField(product, "summary") || product.summary || "";
 }
 
-function catalogContents(product) {
-  const components = KIT_CONTENTS[product.id];
-  if (components) return t("catalog.includes", { items: components.map((key) => t("catalog.component." + key)).join(" + ") });
-  return "";
+function bundleComponentName([id, , presentation]) {
+  if (presentation === "skinRoller") return t("catalog.component.skinRoller");
+  const component = catalogProductById(id) || SITE.products.find((item) => item.id === id);
+  const name = component ? productField(component, "name") || component.name : id;
+  return presentation ? t("catalog.component." + presentation, { name }) : name;
 }
 
-function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false, quickViews = false } = {}) {
+function catalogContents(product) {
+  return (BUNDLE_CONTENTS[product.id] || []).map((item) => `${item[1] || 1} × ${bundleComponentName(item)}`);
+}
+
+function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
   const photos = cutoutsOnly ? studioPhotoChoices(product.id).filter((photo) => photo.cutout) : productPhotos(product);
   if (cutoutsOnly && !photos.length) return "";
   if (!photos.length) {
@@ -211,29 +205,27 @@ function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = fal
   const studio = photos.length > 1;
   const cover = photos[0];
   const style = `catalog-photo${cover.cutout ? " cutout" : ""}${cover.framed ? " framed-photo" : ""}`;
-  const views = quickViews && studio ? photos.map((photo, index) => photo.quickLabel ?
-    `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}" title="${esc(photo.label)}">${esc(photo.quickLabel)}</button>` : "").join("") : "";
-  const image = `<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}"
-    ${linked ? 'loading="lazy"' : 'fetchpriority="high"'} decoding="async" draggable="false">`;
+  const image = studioPhotoFrame(`<img data-photo-image src="${esc(linked ? cover.small : cover.src)}" alt="${esc(alt + " · " + cover.label)}"
+    ${linked ? 'loading="lazy"' : 'fetchpriority="high"'} decoding="async" draggable="false">`, cover.crop);
   const slide = linked
     ? `<a class="${style}" href="#/producto/${esc(product.id)}">${image}</a>`
     : `<button type="button" class="${style}" data-studio-zoom aria-label="${esc(t("gallery.zoom"))}">
       ${image}<span class="photo-zoom-sign" aria-hidden="true">+</span></button>`;
   const arrows = studio ? studioArrows() : "";
-  return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}${views ? " has-photo-views" : ""}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
+  return `<div class="photo-gallery ${linked ? "photo-carousel-card" : "photo-carousel-detail"}" data-photo-gallery data-photos="${esc(JSON.stringify(photos))}" data-photo-index="0" data-photo-name="${esc(alt)}">
     <div class="photo-carousel-stage" data-photo-stage>${slide}${arrows}
       <span class="photo-carousel-count" data-photo-count aria-live="polite" ${studio ? "" : "hidden"}>1 / ${photos.length}</span>
       ${studio && autoplay ? `<button type="button" class="photo-carousel-playback" data-studio-playback aria-label="${esc(t("gallery.pause"))}">Ⅱ</button>` : ""}
     </div>
-    ${views ? `<div class="photo-view-buttons" role="group" aria-label="${esc(t("gallery.views") + " · " + alt)}">${views}</div>` : ""}
     ${!linked && studio ? `<div class="photo-thumbnails">${photos.map((photo, index) =>
         `<button type="button" data-photo-select="${index}" aria-pressed="${index === 0}">
-          <img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false"><span>${esc(photo.label)}</span>
+          <span class="photo-thumbnail-image">${studioPhotoFrame(`<img src="${esc(photo.small)}" alt="" loading="lazy" decoding="async" draggable="false">`, photo.crop)}</span>
+          <span class="photo-thumbnail-label">${esc(photo.label)}</span>
         </button>`
       ).join("")}</div>` : ""}
     ${linked ? "" : `<dialog class="photo-gallery-dialog" aria-label="${esc(alt)}">
       <form method="dialog"><button type="submit">${esc(t("mag.close"))}</button></form>
-      <div class="photo-carousel-stage" data-photo-stage><img alt="${esc(alt)}">${arrows}</div>
+      <div class="photo-carousel-stage" data-photo-stage>${studioPhotoFrame(`<img alt="${esc(alt)}">`)}${arrows}</div>
     </dialog>`}
   </div>`;
 }

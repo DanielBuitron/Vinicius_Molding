@@ -1048,16 +1048,6 @@ function bind() {
       }
       return;
     }
-    if (act === "catalog-expand") {
-      const block = node.closest(".catalog-block");
-      const expanded = block.toggleAttribute("data-catalog-expanded");
-      node.setAttribute("aria-expanded", String(expanded));
-      node.textContent = expanded ? t("catalog.showLess") : t("catalog.showMore", {
-        n: block.querySelectorAll("[data-catalog-overflow]").length,
-      });
-      if (!expanded) node.focus();
-      return;
-    }
     if (act === "add") {
       addToCart(node.dataset.id, node.dataset.qty);
       return;

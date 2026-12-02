@@ -11,27 +11,6 @@ const STUDIO_GALLERY_VIEWS = {
   "porta-cuallero": [["porta-cuallero-cerrado", "detail"], ["porta-cuallero-inclinado", "side"]],
   "cuadro-redondo-barbershop": [["cuadro-barbershop-real", "original"], ["cuadro-barbershop-detalle", "detail"]],
   "cuadro-redondo-closed": [["cuadro-closed-real", "original"], ["cuadro-closed-detalle", "detail"]],
-  "kit-12-5": [["kit-12-5-original", "original"], ["minoxidil-12-5-caja", "pack"], ["dermaroller-perfil", "detail"]],
-  "kit-capilar": [["kit-capilar-original", "original"], ["shampoo-proteccion-caja", "pack"], ["minoxidil-12-5-caja", "detail"]],
-  "kit-capilar-avanzado": [["kit-capilar-avanzado-original", "original"], ["minoxidil-23-caja", "pack"], ["dermaroller-perfil", "detail"]],
-  "kit-capilar-avanzado-plus": [["kit-capilar-avanzado-plus-original", "original"], ["shampoo-proteccion-caja", "pack"], ["minoxidil-23-caja", "detail"]],
-  "kit-capilar-completo": [["kit-capilar-completo-original", "original"], ["shampoo-proteccion-caja", "pack"], ["minoxidil-12-5-caja", "detail"]],
-  "kit-crecimiento-23": [["kit-crecimiento-23-original", "original"], ["shampoo-proteccion-caja", "pack"], ["minoxidil-23-caja", "detail"]],
-  "kit-organico": [["kit-organico-original", "original"], ["tonico-organico-caja", "pack"], ["dermaroller-perfil", "detail"]],
-  "kit-organico-avanzado": [["kit-organico-avanzado-original", "original"], ["tonico-organico-caja", "pack"], ["tonico-organico-reverso", "rear"]],
-  "kit-restaurador": [["kit-restaurador-original", "original"], ["shampoo-proteccion-caja", "pack"], ["tonico-organico-caja", "detail"]],
-  "coleccion-moldeadores": [["coleccion-moldeadores-original", "original"], ["coleccion-moldeadores-lateral", "side"]],
-  "ducha-intima-y-cera-fibra": [["ducha-intima-y-cera-fibra-original", "original"], ["cera-fibra-envase", "detail"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-cera-kids": [["ducha-intima-y-cera-kids-original", "original"], ["kids-caja", "pack"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-cera-moldeadora": [["ducha-intima-y-cera-moldeadora-original", "original"], ["cera-moldeadora-envase", "detail"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-pasta-en-caja": [["ducha-intima-y-pasta-en-caja-original", "original"], ["pasta-moldeadora-caja", "pack"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-patillera-amarilla": [["ducha-intima-y-patillera-amarilla-original", "original"], ["patillera-amarilla-lateral", "side"], ["patillera-accesorios", "contents"]],
-  "ducha-intima-y-patillera-plateada": [["ducha-intima-y-patillera-plateada-original", "original"], ["patillera-plateada-lateral", "side"], ["patillera-accesorios", "contents"]],
-  "ducha-intima-y-pomada": [["ducha-intima-y-pomada-original", "original"], ["pomada-envase", "detail"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-pomada-en-caja": [["ducha-intima-y-pomada-en-caja-original", "original"], ["pomada-caja", "pack"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-shampoo-carbon": [["ducha-intima-y-shampoo-carbon-original", "original"], ["shampoo-carbon-caja", "pack"], ["ducha-intima-reverso", "rear"]],
-  "ducha-intima-y-shampoo-proteccion": [["ducha-intima-y-shampoo-proteccion-original", "original"], ["shampoo-proteccion-caja", "pack"], ["ducha-intima-reverso", "rear"]],
-  "shampoo-y-minoxidil-12-5": [["shampoo-y-minoxidil-12-5-original", "original"], ["shampoo-proteccion-caja", "pack"], ["minoxidil-12-5-caja", "detail"]],
 };
 
 const STUDIO_PRODUCT_COVERS = {
@@ -59,7 +38,7 @@ const STUDIO_BOXED_BOTTLES = new Set(["shampoo-proteccion", "shampoo-carbon", "s
 
 function studioCutoutCover(id) {
   if (Object.hasOwn(STUDIO_PRODUCT_COVERS, id)) return `assets/estudio/${STUDIO_PRODUCT_COVERS[id]}`;
-  if (Object.hasOwn(STUDIO_GALLERY_VIEWS, id)) return `assets/estudio/principales/${id}.webp`;
+  if (Object.hasOwn(STUDIO_GALLERY_VIEWS, id) || Object.hasOwn(BUNDLE_CONTENTS, id)) return `assets/estudio/principales/${id}.webp`;
   return "";
 }
 
@@ -85,29 +64,51 @@ function studioPhotographSlide(id, angle, label) {
   return studioSlide(studioPhotograph(id, angle), label, true, revised ? "?v=3" : "?v=2");
 }
 
-function studioCatalogShot(id, angle, label, quick = label) {
-  return { ...studioPhotographSlide(id, angle, label), framed: true, quickLabel: quick && t("gallery." + quick) };
+function studioCatalogShot(id, angle, label) {
+  return { ...studioPhotographSlide(id, angle, label), framed: true };
+}
+
+function studioBundlePhotos(id, cover) {
+  const photos = [
+    studioSlide(cover, "bundle"),
+    studioSlide(`assets/estudio/detalles/${id}-original.webp`, "bundleAlternate", true, "?v=2"),
+  ];
+  for (const item of BUNDLE_CONTENTS[id]) {
+    const [productId, , presentation] = item;
+    const label = bundleComponentName(item);
+    const crop = productId === "dermaroller" && BUNDLE_ROLLER_CROPS[id];
+    if (crop) {
+      photos.push({ ...photos[0], label, crop });
+      continue;
+    }
+    const angle = presentation === "box" ? "caja" : "envase-cerrado";
+    const photo = presentation === "box" || presentation === "jar" ?
+      studioPhotographSlide(productId, angle, "detail") : studioPhotoChoices(productId)[0];
+    if (photo) photos.push({ ...photo, label });
+  }
+  return photos;
 }
 
 function studioPhotoChoices(id) {
   const cover = studioCover(id);
   if (!cover) return [];
+  if (Object.hasOwn(BUNDLE_CONTENTS, id)) return studioBundlePhotos(id, cover);
   if (STUDIO_BOTTLE_PHOTOS.has(id)) {
     const photos = [studioCatalogShot(id, "frente", "front")];
-    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", STUDIO_SIDE_BY_SIDE_SHAMPOOS.has(id) ? "boxWithBottle" : "inBox", "box"));
-    photos.push(studioCatalogShot(id, "reverso", id === "serum-barba" ? "boxRear" : "rear", "rear"));
+    if (STUDIO_BOXED_BOTTLES.has(id)) photos.push(studioCatalogShot(id, "en-caja", STUDIO_SIDE_BY_SIDE_SHAMPOOS.has(id) ? "boxWithBottle" : "inBox"));
+    photos.push(studioCatalogShot(id, "reverso", id === "serum-barba" ? "boxRear" : "rear"));
     return photos;
   }
   if (id === "pasta-minoxidil") {
     return [studioPhotographSlide(id, "envase-cerrado", "closed"), studioPhotographSlide(id, "tres-cuartos", "angle")];
   }
   if (STUDIO_TRIANGULAR_PACKAGES.has(id)) {
-    return [studioCatalogShot(id, "conjunto", "openWithBox", "openShort"),
-      studioCatalogShot(id, "caja", "triangleBox", "box"), studioCatalogShot(id, "envase-cerrado", "closed", "closedShort"),
+    return [studioCatalogShot(id, "conjunto", "openWithBox"),
+      studioCatalogShot(id, "caja", "triangleBox"), studioCatalogShot(id, "envase-cerrado", "closed"),
       studioCatalogShot(id, "detalle-real", "contents")];
   }
   const photos = [id === "patillera-amarilla" ? studioCatalogShot(id, "frente", "front") : studioSlide(cover, "front")];
-  if (id === "patillera-amarilla") photos.push({ ...studioSlide(studioCutoutCover(id), "pack"), framed: true, quickLabel: t("gallery.box") });
+  if (id === "patillera-amarilla") photos.push({ ...studioSlide(studioCutoutCover(id), "pack"), framed: true });
   return photos.concat((STUDIO_GALLERY_VIEWS[id] || []).map(([file, label]) =>
     studioSlide(`assets/estudio/detalles/${file}.webp`, label, true, "?v=2")));
 }
@@ -117,11 +118,11 @@ function productPhotos(product) {
   const saved = Array.isArray(product.photos) ? product.photos : [];
   if (saved.length) {
     return saved.map((src, index) => {
-      const builtIn = studio.find((photo) => photo.src.split("?")[0] === src);
+      const builtIn = studio.find((photo) => !photo.crop && photo.src.split("?")[0] === src);
       if (builtIn) return builtIn;
       const small = src.startsWith("assets/product-uploads/") ? src.replace(/\.webp$/, "-480.webp") : src;
       return { src, small, cutout: false, label: t(index ? "gallery.detail" : "gallery.front") };
-    });
+    }).concat(studio.filter((photo) => photo.crop && saved.includes(photo.src.split("?")[0])));
   }
   if (studio.length) return studio;
   if (product.image && !product.image.startsWith("data:")) {
@@ -140,6 +141,23 @@ function studioGalleryPhotos(gallery) {
   return studioPhotoCache.get(gallery);
 }
 
+function studioCropStyle(crop) {
+  if (!crop) return "";
+  const [x, y, width, height] = crop;
+  return `--crop-ratio:${width}/${height};--crop-left:${-100 * x / width}%;--crop-top:${-100 * y / height}%;--crop-width:${160000 / width}%;--crop-height:${204800 / height}%`;
+}
+
+function studioPhotoFrame(image, crop) {
+  return `<span class="photo-image-frame${crop ? " photo-image-crop" : ""}"${crop ? ` style="${studioCropStyle(crop)}"` : ""}>${image}</span>`;
+}
+
+function updateStudioPhoto(image, photo, src, alt) {
+  image.src = src;
+  image.alt = alt;
+  image.parentElement.classList.toggle("photo-image-crop", Boolean(photo.crop));
+  image.parentElement.style.cssText = studioCropStyle(photo.crop);
+}
+
 function selectStudioPhoto(gallery, index, manual = false) {
   const playback = studioCatalogPlayback.get(gallery);
   if (manual) playback?.pause();
@@ -150,19 +168,16 @@ function selectStudioPhoto(gallery, index, manual = false) {
   gallery.dataset.photoIndex = current;
   const alt = gallery.dataset.photoName + " · " + photo.label;
   const image = gallery.querySelector("[data-photo-image]");
-  image.parentElement.classList.toggle("cutout", photo.cutout);
-  image.parentElement.classList.toggle("framed-photo", Boolean(photo.framed));
-  image.src = gallery.classList.contains("photo-carousel-card") ? photo.small : photo.src;
-  image.alt = alt;
+  const slide = image.closest(".catalog-photo");
+  slide.classList.toggle("cutout", Boolean(photo.cutout));
+  slide.classList.toggle("framed-photo", Boolean(photo.framed));
+  updateStudioPhoto(image, photo, gallery.classList.contains("photo-carousel-card") ? photo.small : photo.src, alt);
   gallery.querySelector("[data-photo-count]").textContent = `${current + 1} / ${photos.length}`;
   gallery.querySelectorAll("[data-photo-select]").forEach((button) => {
     button.setAttribute("aria-pressed", String(Number(button.dataset.photoSelect) === current));
   });
   const enlarged = gallery.querySelector("dialog[open] img");
-  if (enlarged) {
-    enlarged.src = photo.src;
-    enlarged.alt = alt;
-  }
+  if (enlarged) updateStudioPhoto(enlarged, photo, photo.src, alt);
 }
 
 const studioSwipes = new WeakMap();
@@ -191,7 +206,7 @@ function scheduleStudioPlayback() {
         state.reset();
       } else if (now >= state.next) {
         state.advance();
-        state.next = now + STUDIO_SLIDE_DURATION;
+        state.next = now + state.interval;
       }
     }
     scheduleStudioPlayback();
@@ -212,11 +227,11 @@ const studioPlaybackObserver = new IntersectionObserver((entries) => {
   scheduleStudioPlayback();
 }, { threshold: 0.55 });
 
-function startStudioPlayback(target, button, advance, busy = () => false, { pauseOnHover = true } = {}) {
+function startStudioPlayback(target, button, advance, busy = () => false, { pauseOnHover = true, interval = STUDIO_SLIDE_DURATION } = {}) {
   const state = {
-    target, advance, busy, pauseOnHover,
+    target, advance, busy, pauseOnHover, interval,
     paused: studioReducedMotion.matches,
-    reset() { state.next = performance.now() + STUDIO_SLIDE_DURATION; },
+    reset() { state.next = performance.now() + interval; },
   };
   const updateButton = () => {
     const label = t(state.paused ? "gallery.play" : "gallery.pause");
@@ -284,6 +299,7 @@ const studioGalleryMounts = new MutationObserver((records) => {
         () => selectStudioPhoto(gallery, Number(gallery.dataset.photoIndex) + 1),
         () => (gallery.matches(":focus-within") && !!gallery.querySelector(":focus-visible")) ||
           !!gallery.querySelector("dialog[open]") || studioSwipes.has(stage),
+        { interval: gallery.classList.contains("photo-carousel-card") ? 3000 : STUDIO_SLIDE_DURATION },
       ));
     });
   }
@@ -332,8 +348,7 @@ document.addEventListener("click", (event) => {
     const dialog = gallery.querySelector("dialog");
     const photo = studioGalleryPhotos(gallery)[current];
     const target = dialog.querySelector("img");
-    target.src = photo.src;
-    target.alt = gallery.querySelector("[data-photo-image]").alt;
+    updateStudioPhoto(target, photo, photo.src, gallery.querySelector("[data-photo-image]").alt);
     dialog.showModal();
   }
 }, true);

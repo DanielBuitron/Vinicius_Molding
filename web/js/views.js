@@ -348,19 +348,27 @@ function variantChoices(variants, current, compact = false) {
     <p>${esc(label)}</p><div class="variant-choices">${links}</div></nav>`;
 }
 
-function catalogCard(item, index, variants) {
+function bundleContentsList(contents) {
+  if (!contents.length) return "";
+  return `<div class="bundle-contents">
+    <p>${esc(t("catalog.includes"))}</p>
+    <ul>${contents.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
+  </div>`;
+}
+
+function catalogCard(item, variants) {
   const name = productField(item, "name") || item.name;
   const title = item.variantGroup === "tapete" ? t("product.barberMat") : productField(item, "title") || name;
   const summary = catalogSummary(item);
   const contents = catalogContents(item);
   const details = `#/producto/${esc(item.id)}`;
   return `
-    <article class="sku folio-sku" ${index >= 4 ? "data-catalog-overflow" : ""} style="--accent:${esc(item.accent)}">
-      <div class="sku-shot">${catalogPhoto(item, name, true, { quickViews: true })}</div>
+    <article class="sku folio-sku" style="--accent:${esc(item.accent)}">
+      <div class="sku-shot">${catalogPhoto(item, name, true)}</div>
       <div class="sku-body">
         <h3><a href="${details}">${esc(title)}</a></h3>
         ${summary ? `<p class="sku-sum">${esc(summary)}</p>` : ""}
-        ${contents ? `<p class="sku-sum sku-contents">${esc(contents)}</p>` : ""}
+        ${bundleContentsList(contents)}
         ${variants.length > 1 ? variantChoices(variants, item.id, true) : `<div class="sku-row">${catalogBuyRow(item, name)}</div>`}
       </div>
     </article>`;
@@ -403,7 +411,7 @@ function viewCatalog() {
       if (!q) return true;
       const blob = [item.id, item.name, item.summary, item.description, item.finish, item.line, item.sku,
         item.variantGroup === "tapete" ? t("product.barberMat") : "",
-        productField(item, "name"), productField(item, "finish"), catalogSummary(item), catalogContents(item)]
+        productField(item, "name"), productField(item, "finish"), catalogSummary(item), ...catalogContents(item)]
         .concat(item.ingredients || [])
         .join(" ");
       return searchText(blob).includes(q);
@@ -460,10 +468,8 @@ function viewCatalog() {
             <span class="catalog-head-count">${group.items.length}</span>
           </div>
           <div class="sku-grid" id="products-${esc(group.id)}">
-            ${group.items.map((item, index) => catalogCard(item, index, variantGroups.get(item.variantGroup) || [])).join("")}
+            ${group.items.map((item) => catalogCard(item, variantGroups.get(item.variantGroup) || [])).join("")}
           </div>
-          ${group.items.length > 4 ? `<button type="button" class="btn ghost catalog-expand" data-act="catalog-expand"
-            aria-controls="products-${esc(group.id)}" aria-expanded="false">${t("catalog.showMore", { n: group.items.length - 4 })}</button>` : ""}
           ${group.id === "kits" ? `<figure class="catalog-review">
             <span class="stars" aria-label="${t("voices.stars")}">★★★★★</span>
             <blockquote>“${esc(ensureTextTranslated(kitReview.text, getLang()))}”</blockquote>
@@ -545,9 +551,9 @@ function viewProduct() {
           <a class="btn ghost" href="${waHref(t(priced ? "wa.product" : "wa.price", { name }))}" target="_blank" rel="noopener">${t(priced ? "product.askWhatsapp" : "product.askPrice")}</a>
         </div>
         ${description && description !== summary ? `<p class="product-description">${esc(description)}</p>` : ""}
-        ${contents ? `<p class="product-description">${esc(contents)}</p>` : ""}
+        ${bundleContentsList(contents)}
         ${facts.length ? `<dl class="facts">${facts.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>` : ""}
-        <div class="meta">${(product.ingredients || []).map((item) => `<span class="tag">${esc(item)}</span>`).join("")}</div>
+        ${contents.length ? "" : `<div class="meta">${(product.ingredients || []).map((item) => `<span class="tag">${esc(item)}</span>`).join("")}</div>`}
       </div>
       ${productPackage(product, name)}
     </article>
