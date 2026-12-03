@@ -2012,7 +2012,14 @@ def wa_remember_bot_selection(chat, answer):
     if "variantFamily" in answer or selected != chat.get("lastProductId"):
         chat["lastVariantFamily"] = answer.get("variantFamily")
     if "adviceTopic" in answer or "variantFamily" in answer or selected != chat.get("lastProductId"):
-        chat["lastAdviceTopic"] = answer.get("adviceTopic")
+        topic = answer.get("adviceTopic")
+        if topic in whatsapp_advice.STYLE_ORDER:
+            shown = chat.get("lastAdviceProducts", []) if topic == chat.get("lastAdviceTopic") else []
+            mentioned = answer.get("adviceProducts", [selected] if selected else [])
+            chat["lastAdviceProducts"] = list(dict.fromkeys([*shown, *mentioned]))
+        else:
+            chat.pop("lastAdviceProducts", None)
+        chat["lastAdviceTopic"] = topic
     chat["lastProductId"] = selected
 
 
@@ -2028,7 +2035,7 @@ def wa_previous_advice_topic(chat):
 
 
 def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name="", last_variant_family=None,
-                  last_advice_topic=None):
+                  last_advice_topic=None, last_advice_products=()):
     q = wa_norm(text)
     greeting = r"^(hola|buenas tardes|buenas noches|buenos dias|buen dia|buenas|hey|hi)\b"
     remainder = re.sub(greeting, "", q, count=1).strip()
@@ -2062,7 +2069,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     q = wa_expand_variant_choice(q, family or remembered_family)
     category = wa_match_category(q)
     matches = wa_catalog_matches(q, products)
-    topic, asks_advice = whatsapp_advice.advice_context(q, matches, last_advice_topic)
+    previous_topic = last_advice_topic or ("peinado" if last_product_id in whatsapp_advice.STYLE_ORDER["peinado"] else None)
+    topic, asks_advice = whatsapp_advice.advice_context(q, matches, previous_topic)
     no_photo = bool(whatsapp_advice.NO_PHOTO.search(q))
     unboxed = bool(re.search(WA_UNBOXED_REQUEST, q))
     unboxed_followup = unboxed and not re.sub(
@@ -2221,7 +2229,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     followup = not matches and not group and bool(re.fullmatch(
         r"(?:(?:y|me|puedes|por favor|la|el|una|unas|las|otra|otras|manda|envia|pasa|muestra|ensena|"
         r"foto|fotos|imagen|imagenes|de|del|su|sus|ver|caja|reverso|contenido|cerrado|cerrada|otra vez|"
-        r"angulo|angulos|cuanto|cuesta|vale|precio|tiene|y de ese)\b\s*)+", q))
+        r"angulo|angulos|cuanto|cuesta|vale|precio|tiene|ese|esa|este|esta)\b\s*)+", q))
     if not target and (followup or ((retry_image or unboxed_followup) and not matches and not group)):
         target = last
     photo_request = not no_photo and (wants_image or retry_image or (browse_intent and (target or group)) or (
@@ -2233,6 +2241,20 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             result["reply"] = whatsapp_advice.compare_products(matches)
             result.update(productId=None, variantFamily=None)
             return result
+        if not matches and not professional:
+            shown = set(last_advice_products) if topic == last_advice_topic else set()
+            if topic == previous_topic and last_product_id:
+                shown.add(last_product_id)
+            recommendations = whatsapp_advice.styling_recommendations(q, products, topic, shown)
+            if recommendations:
+                reply, options = recommendations
+                result.update(reply=reply, adviceTopic=topic, adviceProducts=[item["id"] for item in options],
+                              productId=options[0]["id"] if len(options) == 1 else None)
+                if asks_price and options:
+                    result["reply"] += "\n\n" + "\n".join(f"{item['name']} · {wa_catalog_price(item)}" for item in options)
+                if wants_image:
+                    wa_attach_category_gallery(result, options)
+                return result
         result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None, topic)
         result.update(adviceTopic=topic, productId=selected["id"] if selected else None)
         if selected:
@@ -3930,6 +3952,7 @@ class Handler(BaseHTTPRequestHandler):
                     chat.get("name") or name,
                     chat.get("lastVariantFamily"),
                     wa_previous_advice_topic(chat),
+                    chat.get("lastAdviceProducts", ()),
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
@@ -4081,6 +4104,7 @@ class Handler(BaseHTTPRequestHandler):
                                 chat.get("name") or "",
                                 chat.get("lastVariantFamily"),
                                 wa_previous_advice_topic(chat),
+                                chat.get("lastAdviceProducts", ()),
                             )
                             wa_remember_bot_selection(chat, answer)
                             if "cart" in answer:

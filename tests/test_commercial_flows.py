@@ -434,6 +434,51 @@ class WhatsAppTests(unittest.TestCase):
             {"from": "in", "text": "Se me cae el cabello"}, {"from": "in", "text": "No tengo foto"},
         ]}), "caida")
 
+    def test_whatsapp_consultation_changes_topic_and_offers_different_styling_options(self):
+        phone = "573000000002"
+        cases = (
+            ("Que productos tienes para la caida", ("Shampoo protección capilar", "dermatología"), ()),
+            ("Quiero mi cabello firme y moldeado que me recomiendas", ("Pasta moldeadora", "cabello seco"),
+             ("¿Te refieres", "Shampoo")),
+            ("Quiero saber que productos me sirven para mi peinado", ("Pasta moldeadora", "Pomada"), ("Shampoo",)),
+            ("Que otros productos me sirven", ("Cera moldeadora", "Cera y fibra"), ("Pasta moldeadora", "Pomada")),
+            ("¿Y cuáles más?", ("Ya vimos las opciones disponibles",), ("Cera moldeadora",)),
+            ("Entonces prefiero sin brillo", ("Pomada", "acabado mate"), ("Cera",)),
+            ("¿Y cómo la uso?", ("Pomada", "cabello seco"), ("deja un acabado mate",)),
+            ("¿Y cuánto cuesta esa?", ("Pomada", "$36.000 COP"), ()),
+            ("Quiero comprar esa", ("Listo, agregué.",), ()),
+        )
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}):
+            handler = object.__new__(server.Handler)
+            handler.allow_bridge = lambda: True
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            for index, (message, desired, excluded) in enumerate(cases):
+                with self.subTest(message=message):
+                    handler.read_json = lambda: {"phone": phone, "messageId": f"style-{index}", "text": message}
+                    handler.whatsapp_bridge_inbound()
+                    status, payload = responses[-1]
+                    self.assertEqual(status, 200)
+                    for text in desired:
+                        self.assertIn(text, payload["reply"])
+                    for text in excluded:
+                        self.assertNotIn(text, payload["reply"])
+                    cart = server.load_store()["whatsappChats"][phone].get("cart", [])
+                    self.assertEqual([item["id"] for item in cart], ["pomada"] if index == len(cases) - 1 else [])
+
+    def test_styling_alternatives_use_available_products_and_existing_chat_context(self):
+        products = [{**item, "stock": 0} if item["id"] == "pasta" else item for item in server.SEED_PRODUCTS]
+        reply = server.wa_bot_answer("¿Qué más me sirve?", products, "0000000000", last_product_id="cera-brillo")
+        self.assertNotIn("Cera moldeadora", reply["reply"])
+        self.assertNotIn("Pasta moldeadora", reply["reply"])
+        self.assertIn("Pomada", reply["reply"])
+        self.assertIn("Cera y fibra", reply["reply"])
+        self.assertFalse(reply["cart"])
+        mistaken = server.wa_bot_answer("Agrega una cera moldedora", products, "0000000000")
+        self.assertIn("¿Te refieres", mistaken["reply"])
+        self.assertFalse(mistaken["cart"])
+
     def test_advice_gives_relevant_examples_from_available_products_and_handles_red_flags(self):
         products = server.SEED_PRODUCTS
         phone = "0000000000"
@@ -451,7 +496,7 @@ class WhatsAppTests(unittest.TestCase):
                 self.assertIn(first, result["reply"])
                 self.assertIn(second, result["reply"])
                 self.assertFalse(result["cart"])
-        styling = server.wa_bot_answer("¿Con qué lo combino y en qué orden?", products, phone, "pomada")
+        styling = server.wa_bot_answer("¿Con qué otro producto lo combino y en qué orden?", products, phone, "pomada")
         self.assertIn("primero lava con Shampoo protección capilar", styling["reply"])
         self.assertIn("Luego usa Pomada", styling["reply"])
         severe = server.wa_bot_answer("Tengo caída repentina y zonas calvas", products, phone)

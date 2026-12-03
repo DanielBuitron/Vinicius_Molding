@@ -14,12 +14,17 @@ HEALTH = re.compile(
     r"zonas calvas|huecos en (?:la cabeza|el cabello)|dolor en el cuero cabelludo)\b"
 )
 STYLING = {
-    "cera-brillo": "Sirve para moldear y dar definición con brillo medio. Trabaja una pequeña cantidad entre las palmas y distribúyela sobre el cabello seco o semiseco. Añade un poco más si necesitas fijación.",
-    "cera-fibra": "Da textura y un acabado húmedo. Distribuye una pequeña cantidad entre las manos y aplícala al cabello semiseco, definiendo con los dedos.",
-    "pasta": "Ayuda a marcar secciones y peinados con estructura. Trabaja poca cantidad entre las palmas y aplica de medios a puntas sobre cabello seco.",
-    "pomada": "Ayuda a controlar el peinado y deja un acabado mate. Empieza con poca cantidad, repártela entre las palmas y da forma al cabello seco.",
-    "gel-cubre-canas": "Ayuda a disimular visualmente las canas y deja un acabado húmedo. Sigue las instrucciones de la etiqueta para aplicar una cantidad pequeña en las zonas deseadas.",
-    "cera-kids": "Sirve para peinar con fijación suave. Sigue las indicaciones y la edad recomendada en la etiqueta.",
+    "cera-brillo": ("Da forma y definición con brillo medio.",
+                    "Trabaja una pequeña cantidad entre las palmas y distribúyela sobre el cabello seco o semiseco."),
+    "cera-fibra": ("Marca la textura con un acabado húmedo.",
+                   "Distribuye una pequeña cantidad entre las manos y aplícala al cabello semiseco, definiendo con los dedos."),
+    "pasta": ("Ayuda a marcar secciones y peinados con estructura. Su acabado es brillante.",
+              "Trabaja poca cantidad entre las palmas y aplica de medios a puntas sobre cabello seco."),
+    "pomada": ("Ayuda a controlar el peinado y deja un acabado mate.",
+               "Empieza con poca cantidad, repártela entre las palmas y da forma al cabello seco."),
+    "gel-cubre-canas": ("Ayuda a disimular visualmente las canas y deja un acabado húmedo.",
+                        "Sigue las instrucciones de la etiqueta para aplicar una cantidad pequeña en las zonas deseadas."),
+    "cera-kids": ("Sirve para peinar con fijación suave.", "Sigue las indicaciones y la edad recomendada en la etiqueta."),
 }
 COSMETIC_USE = {
     "shampoo-proteccion": "Está pensado para el cuidado del cabello que se debilita o se parte. Por ejemplo, durante el lavado distribúyelo suavemente con las yemas y enjuaga según la etiqueta.",
@@ -44,13 +49,29 @@ NEEDS = (
     ("canas", r"\b(canas|cubrecanas)\b", "gel-cubre-canas"),
     ("mate", r"\b(mate|sin brillo|acabado natural)\b", "pomada"),
     ("textura", r"\b(rizad[oa]s?|rizos?|ondulad[oa]s?|textura|acabado humedo|efecto mojado)\b", "cera-fibra"),
-    ("fijacion", r"\b(estructura|peinado marcado|fijacion fuerte|no me dura el peinado|mi peinado no dura)\b", "pasta"),
-    ("brillo", r"\b(brillo medio|moldear|dar forma|fijacion|definicion|peinarme|controlar el peinado)\b", "cera-brillo"),
+    ("fijacion", r"\b(estructura|peinado marcado|fijacion (?:fuerte|alta)|(?:cabello|pelo|peinado) firme|firme y moldead[oa]|"
+     r"no me dura el peinado|mi peinado no dura|que (?:me )?aguante el peinado|que el peinado dure)\b", "pasta"),
+    ("brillo", r"\b(brillo medio|con brillo|moldear|moldead[oa]|dar forma|fijacion|definicion|peinarme|controlar el peinado)\b", "cera-brillo"),
     ("mate", r"\b(cabello fino|pelo fino|cabello delgado)\b", "pomada"),
 )
 NO_PHOTO = re.compile(r"\b(?:no (?:tengo|quiero|puedo (?:mandar|enviar|tomar))|sin) (?:una |la )?(?:foto|fotos|imagen|imagenes)\b")
-COMBINE = re.compile(r"\b(?:combin[a-z]*|complement[a-z]*|(?:armar|quiero|una|que) rutina|usar juntos|en que orden|algo mas|que mas|otro producto)\b")
-CONTINUE = re.compile(r"\b(?:se (?:me )?(?:parte|quiebra|rompe)|sale de raiz|desde la raiz|tambien cae|y como lo uso|como lo aplico)\b")
+COMBINE = re.compile(r"\b(?:combin[a-z]*|complement[a-z]*|(?:armar|quiero|una|que) rutina|usar juntos|en que orden)\b")
+ALTERNATIVES = re.compile(
+    r"\b(?:otr[oa]s? (?:productos?|opcion(?:es)?|alternativas?|me sirve[n]?|me recomiendas?)|"
+    r"(?:que|cuales) mas|(?:que|cual(?:es)?) otr[ao]s? (?:tienen?|sirve[n]?|recomiendas?|hay|puedo usar)|"
+    r"(?:alguna|algun|hay) otr[oa]s?|algo distinto|algo diferente|alternativas?)\b|^(?:y )?otr[oa]s?$"
+)
+STYLE_CHOICES = re.compile(r"\b(?:que productos|cuales|varias opciones|opciones|alternativas|que mas)\b")
+STYLE_GOAL = re.compile(r"\b(?:peinado|peinar(?:me|lo|la)?|arreglar(?:me)? el cabello)\b")
+STYLE_ORDER = {
+    "peinado": ("cera-brillo", "pomada", "pasta", "cera-fibra"),
+    "fijacion": ("pasta", "pomada", "cera-brillo", "cera-fibra"),
+    "mate": ("pomada", "cera-brillo", "pasta", "cera-fibra"),
+    "brillo": ("cera-brillo", "pasta", "cera-fibra", "pomada"),
+    "textura": ("cera-fibra", "cera-brillo", "pasta", "pomada"),
+}
+CONTINUE = re.compile(r"\b(?:se (?:me )?(?:parte|quiebra|rompe)|sale de raiz|desde la raiz|tambien cae|"
+                      r"como (?:lo|la|se) (?:us[oa]|aplic[oa]))\b")
 PROBLEM = re.compile(r"\b(?:tengo|sufro|problemas?|busco|se me|me preocupa|necesito algo|que productos?)\b")
 GUIDED_PRODUCT = re.compile(r"\b(?:minoxidil|derm[ao]roller|microagujas)\b", re.I)
 PREVIOUS_USE = re.compile(r"\b(?:como|cuando|donde) (?:lo|la|se) (?:uso|usa|aplico|aplica)\b")
@@ -62,7 +83,10 @@ def advice_question(question):
 
 def advice_context(question, matched, previous=None):
     topic = next((key for key, pattern, _ in NEEDS if re.search(pattern, question)), None)
-    followup = bool(NO_PHOTO.search(question) or COMBINE.search(question) or (previous and CONTINUE.search(question)))
+    if not topic and not matched and STYLE_GOAL.search(question) and (advice_question(question) or STYLE_CHOICES.search(question)):
+        topic = previous if previous in STYLE_ORDER else "peinado"
+    followup = bool(NO_PHOTO.search(question) or COMBINE.search(question) or ALTERNATIVES.search(question)
+                    or (previous and CONTINUE.search(question)))
     if (topic and (not matched or PROBLEM.search(question))) or followup:
         return topic or previous, True
     return topic, advice_question(question) or bool(re.search(r"\bseda\b", question))
@@ -78,6 +102,29 @@ def guided_product(product):
 def available_product(by_id, pid):
     product = by_id.get(pid)
     return product if product and product.get("active", True) and product.get("stock") != 0 else None
+
+
+def styling_recommendations(question, products, topic, shown):
+    order = STYLE_ORDER.get(topic)
+    alternatives = ALTERNATIVES.search(question)
+    if not order or COMBINE.search(question):
+        return None
+    by_id = {item["id"]: item for item in products}
+    if not (alternatives or STYLE_CHOICES.search(question) or
+            (topic == "peinado" and STYLE_GOAL.search(question)) or
+            (topic != "peinado" and not available_product(by_id, order[0]))):
+        return None
+    options = [product for pid in order if (product := available_product(by_id, pid))]
+    if not options:
+        return "Por ahora no tengo un producto de peinado disponible. ¿Quieres que te comunique con un asesor?", []
+    if alternatives:
+        options = [product for product in options if product["id"] not in shown]
+        if not options:
+            return "Ya vimos las opciones disponibles. ¿Prefieres que te ayude a escoger según la fijación o el acabado?", []
+    options = options[:2]
+    lines = [f"• {product['name']}: {STYLING[product['id']][0]}" for product in options]
+    lead = "También te puede servir:" if len(options) == 1 else "Para tu peinado, te pueden servir:"
+    return lead + "\n" + "\n".join(lines) + "\n\n¿Cuál te gustaría probar?", options
 
 
 def store_answer(question):
@@ -110,7 +157,7 @@ def hair_advice(question, by_id):
     if kit and tonic and re.search(r"\b(?:kit|combo)\b", question):
         reply += f" Si quieres ambos pasos en un kit, el {kit['name']} incluye el shampoo y el {tonic['name']} para el cuidado cosmético del cuero cabelludo."
         selected = kit
-    elif tonic and COMBINE.search(question):
+    elif tonic and (COMBINE.search(question) or ALTERNATIVES.search(question)):
         reply += f" Puedes complementar el lavado con el {tonic['name']} como paso aparte de cuidado cosmético, según su etiqueta."
         selected = None
     reply += ("\n\nSi notas menos densidad, aparecen zonas despobladas o la caída persiste, consulta con dermatología. "
@@ -162,7 +209,8 @@ def product_answer(question, products, explicit, context, topic=None):
             reply = f"{explicit['name']} se usa para el peinado. " + reply
         return ("Con tu descripción basta. " + reply if NO_PHOTO.search(question) else reply), product
     primary = next((pid for key, _, pid in NEEDS if key == topic), None)
-    refers_back = not topic or PREVIOUS_USE.search(question) or (COMBINE.search(question) and (context or {}).get("id") == primary)
+    refers_back = (not topic or PREVIOUS_USE.search(question) or
+                   (COMBINE.search(question) and (topic == "peinado" or (context or {}).get("id") == primary)))
     target = explicit or (context if refers_back else None)
     target = target or available_product(by_id, primary)
     if not target:
@@ -170,12 +218,18 @@ def product_answer(question, products, explicit, context, topic=None):
             return "Con tu descripción basta. Cuéntame qué estás notando o qué resultado quieres lograr y te oriento.", None
         return "Cuéntame qué estás notando, qué tipo de cabello tienes o qué acabado buscas, y te ayudo a elegir.", None
     name = target["name"]
+    if ALTERNATIVES.search(question) and not COMBINE.search(question):
+        return f"Además de {name}, ¿qué otro resultado te gustaría lograr? Así te puedo orientar mejor.", None
     ingredients = target.get("ingredients") or []
     if re.search(r"\b(ingredientes|contiene)\b", question) and ingredients:
         return f"{name} incluye {', '.join(ingredients)}. Puedes revisar el listado completo en la etiqueta.", target
     if guided_product(target):
         return f"{name}. Para revisar si esa presentación es adecuada para ti, consulta con un profesional.", None
-    usage = STYLING.get(target["id"]) or COSMETIC_USE.get(target["id"]) or target.get("summary") or target.get("description")
+    styling = STYLING.get(target["id"])
+    if styling:
+        usage = styling[1] if PREVIOUS_USE.search(question) else " ".join(styling)
+    else:
+        usage = COSMETIC_USE.get(target["id"]) or target.get("summary") or target.get("description")
     if not usage:
         return f"Puedo ayudarte a identificar {name}. Para el modo de uso exacto, sigue las indicaciones de la etiqueta.", target
     if re.search(r"\b(fino|fina|delgado)\b", question) and target["id"] in STYLING:
@@ -190,7 +244,7 @@ def facts(products, selected_id=None):
     rows = [row for row in products if row.get("active", True) and not guided_product(row)]
     rows.sort(key=lambda row: row["id"] != selected_id)
     return [{"name": row.get("name"), "size": row.get("size"), "finish": row.get("finish"),
-             "summary": (STYLING.get(row["id"]) or COSMETIC_USE.get(row["id"]) or row.get("summary") or "")[:300], "price_cop": row.get("price"),
+             "summary": (" ".join(STYLING.get(row["id"], ())) or COSMETIC_USE.get(row["id"]) or row.get("summary") or "")[:300], "price_cop": row.get("price"),
              "available": bool(row.get("stock", 0))} for row in rows[:28]]
 
 
