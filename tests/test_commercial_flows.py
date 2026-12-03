@@ -479,6 +479,88 @@ class WhatsAppTests(unittest.TestCase):
         self.assertIn("¿Te refieres", mistaken["reply"])
         self.assertFalse(mistaken["cart"])
 
+    def test_spelling_and_shorthand_keep_the_intended_subject(self):
+        cases = (
+            ("ola q me recomndas pa la cayda", "Shampoo protección capilar"),
+            ("k presio kuesta el shampu blanco", "$49.000 COP"),
+            ("q diferencia ay entre la pomda y la cera moldeadora", "Pomada · Acabado mate"),
+            ("Cuantos ml trae el tonico organico", "65 ml"),
+            ("Quiero comprar la patillera amarila", "¿Te refieres a Patillera Amarilla?"),
+            ("q redes sociales manejas", "https://www.instagram.com/viniciusmolding/"),
+        )
+        for message, expected in cases:
+            with self.subTest(message=message):
+                reply = server.wa_bot_answer(message, server.SEED_PRODUCTS, "0000000000")
+                self.assertIn(expected, reply["reply"])
+                self.assertFalse(reply["cart"])
+        reply = server.wa_bot_answer("que sirbe pa la cara", server.SEED_PRODUCTS, "0000000000")
+        self.assertIsNone(reply["productId"])
+        self.assertNotIn("Cera moldeadora", reply["reply"])
+
+    def test_bot_reads_inventory_creation_edits_and_removal_without_restarting(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}):
+            handler = object.__new__(server.Handler)
+            handler.require_user = lambda *args: {"id": "demo", "role": "admin"}
+            handler.allow_bridge = lambda: True
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            created = {"name": "Bruma Térmica Andina", "id": "bruma-termica-andina", "price": 32000,
+                       "stock": 3, "size": "120 ml", "description": "Ayuda a proteger el cabello del calor de la plancha."}
+            handler.read_json = lambda: created
+            handler.create_product()
+            self.assertEqual(responses[-1][0], 200)
+
+            def reply(text, event):
+                handler.read_json = lambda: {"phone": "573000000002", "messageId": event, "text": text}
+                handler.whatsapp_bridge_inbound()
+                self.assertEqual(responses[-1][0], 200)
+                return responses[-1][1]["reply"]
+
+            self.assertIn("Bruma Térmica Andina", reply("q sirve para proteger del calor de la plancha", "new"))
+            self.assertIn("120 ml", reply("de cuantos ml es la Bruma Térmica Andina", "size"))
+            self.assertIn("¿Te refieres a Bruma Térmica Andina?", reply("quiero la bruma termica aninda", "typo"))
+            handler.read_json = lambda: {"description": "Brillo medio con aroma a cedro.", "price": 38000,
+                                         "ingredients": ["Keratina", "Cedro"]}
+            handler.update_product("cera-brillo")
+            self.assertEqual(responses[-1][0], 200)
+            answer = reply("para q sirbe la cera moldeadora", "edit")
+            self.assertIn("aroma a cedro", answer)
+            self.assertIn("$38.000 COP", reply("presio de la cera moldeadora", "price"))
+            self.assertIn("Cedro", reply("que ingredientes contiene la cera moldeadora", "ingredients"))
+            handler.delete_product("cera-brillo")
+            self.assertEqual(responses[-1][0], 200)
+            self.assertFalse(any(row["id"] == "cera-brillo" for row in server.load_store()["products"]))
+            self.assertNotIn("$38.000 COP", reply("presio de la cera moldeadora", "deleted"))
+
+    def test_bot_answers_from_current_public_shop_information(self):
+        cfg = {"company": {"email": "tienda@example.invalid", "city": "Cali, Valle del Cauca"}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value=cfg), patch.object(server, "write_config"):
+            handler = object.__new__(server.Handler)
+            handler.require_user = lambda *args: {"id": "demo", "role": "admin"}
+            handler.allow_bridge = lambda: True
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            handler.read_json = lambda: {"shopAnswers": {
+                "hours": "Atención de lunes a viernes de 9 a. m. a 4 p. m.",
+                "shipping": "Confirma la cobertura por municipio con un asesor."
+            }}
+            handler.whatsapp_admin_save()
+            self.assertEqual(responses[-1][0], 200)
+            for event, message, expected in (
+                ("hours", "a q ora abren?", "de 9 a. m. a 4 p. m."),
+                ("shipping", "enbian a tulua", "Confirma la cobertura por municipio"),
+                ("contact", "cual es el correo?", "tienda@example.invalid"),
+            ):
+                handler.read_json = lambda: {"phone": "573000000002", "messageId": event, "text": message}
+                handler.whatsapp_bridge_inbound()
+                self.assertIn(expected, responses[-1][1]["reply"])
+            handler.read_json = lambda: {"shopAnswers": {"internal": "dato privado"}}
+            handler.whatsapp_admin_save()
+            self.assertEqual(responses[-1][0], 400)
+            self.assertNotIn("internal", cfg["whatsappApi"]["shopAnswers"])
+
     def test_advice_gives_relevant_examples_from_available_products_and_handles_red_flags(self):
         products = server.SEED_PRODUCTS
         phone = "0000000000"

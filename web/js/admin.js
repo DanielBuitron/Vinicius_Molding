@@ -431,6 +431,10 @@ function viewWhatsapp(payload) {
       </section>
     </div>`;
 
+  const shopAnswers = [
+    ["shipping", "Envíos y cobertura"], ["payments", "Medios de pago"], ["hours", "Horarios"],
+    ["warranty", "Garantías y devoluciones"], ["wholesale", "Compras al por mayor"],
+  ];
   const settings = `
     <form class="wa-api-form" data-form="wa-api" ${VM.waSettings ? "" : "hidden"}>
       <h3>WhatsApp</h3>
@@ -441,6 +445,11 @@ function viewWhatsapp(payload) {
       <label>Verify token<input name="verifyToken" value="${esc(data.verifyToken || "vinicius-wa")}"></label>
       <label class="wa-check"><input type="checkbox" name="autoReply" value="1" ${data.autoReply !== false ? "checked" : ""}> Seguir respondiendo automáticamente (bot Vinicius)</label>
       <p class="fine">Si lo apagas, el bot deja de contestar y solo respondes tú desde el panel.</p>
+      <details>
+        <summary>Respuestas de la tienda</summary>
+        <p class="fine">Escribe información pública que el bot pueda compartir con clientes.</p>
+        ${shopAnswers.map(([key, label]) => `<label>${label}<textarea name="shop-${key}" rows="2" maxlength="500">${esc(data.shopAnswers?.[key] || "")}</textarea></label>`).join("")}
+      </details>
       <p class="fine">Webhook Meta: <code>${esc(data.webhookUrl || "")}</code></p>
       <div class="wa-api-actions">
         <button class="btn" type="submit">Guardar</button>

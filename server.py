@@ -640,7 +640,8 @@ SEED_PRODUCTS = [
     },
 ]
 
-PRESERVE = {"price", "stock", "minStock", "views", "active"}
+PRODUCT_TEXT_FIELDS = ("name", "line", "finish", "size", "summary", "description", "sku")
+PRESERVE = {"price", "stock", "minStock", "views", "active", "category", "ingredients", *PRODUCT_TEXT_FIELDS}
 LEGACY_STUDIO_COVERS = {"tonico-23": "assets/estudio/fotografias/tonico-23-frente.webp"}
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -779,10 +780,13 @@ def load_store():
     store.setdefault("analytics", {"days": {}, "events": []})
     store.setdefault("whatsappChats", {})
     by_id = {item["id"]: item for item in store["products"]}
+    removed = set(store.get("removedSeedProducts", ()))
     dirty = False
     for seed in SEED_PRODUCTS:
         current = by_id.get(seed["id"])
         if current is None:
+            if seed["id"] in removed:
+                continue
             store["products"].append(json.loads(json.dumps(seed)))
             dirty = True
             continue
@@ -1066,10 +1070,21 @@ def wa_norm(text):
     import unicodedata
     raw = unicodedata.normalize("NFD", str(text or "").lower())
     raw = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    raw = re.sub(r"\b(\d+)(?=[a-z])", r"\1 ", raw)
     raw = re.sub(r"[^a-z0-9\s]", " ", raw)
     raw = re.sub(r"\s+", " ", raw).strip()
-    # Tipazos frecuentes al escribir rápido en el celular
+    # Escritura frecuente en el chat y nombres que suelen abreviarse.
     fixes = {
+        "q": "que",
+        "k": "que",
+        "qe": "que",
+        "ke": "que",
+        "pa": "para",
+        "pal": "para el",
+        "d": "de",
+        "xfa": "por favor",
+        "xq": "por que",
+        "porfa": "por favor",
         "doro": "foto",
         "fotto": "foto",
         "fotito": "foto",
@@ -1082,14 +1097,38 @@ def wa_norm(text):
         "teneis": "tienen",
         "catalog": "catalogo",
         "katalogo": "catalogo",
-        "caras": "ceras",
-        "cara": "cera",
+        "catalago": "catalogo",
+        "catlogo": "catalogo",
         "zeras": "ceras",
-        "sera": "cera",
-        "seras": "ceras",
+        "shampu": "shampoo",
+        "shampo": "shampoo",
+        "champoo": "shampoo",
+        "cabeyo": "cabello",
+        "cavello": "cabello",
+        "kabeio": "cabello",
+        "kaida": "caida",
+        "cayda": "caida",
+        "recomenda": "recomienda",
+        "recomndas": "recomiendas",
+        "recomendas": "recomiendas",
+        "sirbe": "sirve",
+        "sirben": "sirven",
+        "presio": "precio",
+        "prezio": "precio",
+        "kuanto": "cuanto",
+        "kuesta": "cuesta",
+        "enbian": "envian",
+        "enbio": "envio",
+        "envioz": "envios",
+        "buenaz": "buenas",
+        "holaa": "hola",
+        "holi": "hola",
+        "wuenas": "buenas",
+        "ola": "hola",
+        "ay": "hay",
+        "ora": "hora",
         "pomda": "pomada",
         "minoxodil": "minoxidil",
-        "minoxidil": "minoxidil",
         "indicame": "indica",
         "indicas": "indica",
         "digame": "dime",
@@ -1100,10 +1139,7 @@ def wa_norm(text):
         "ensename": "ensena",
         "enseñame": "ensena",
     }
-    words = []
-    for word in raw.split():
-        words.append(fixes.get(word, word))
-    return " ".join(words)
+    return " ".join(fixes.get(word, word) for word in raw.split())
 
 
 def wa_money(value):
@@ -1295,6 +1331,13 @@ WA_LEGACY_VARIANTS = {"patillera", "cuadros", "tapete-iman", "tapete-sin-iman"}
 def wa_bot_products(inventory):
     known = {item["id"] for item in inventory}
     products = [item for item in inventory if item.get("active", True) and item["id"] not in WA_LEGACY_VARIANTS]
+    defaults = {item["id"]: item for item in SEED_PRODUCTS}
+    for index, product in enumerate(products):
+        seed = defaults.get(product["id"], {})
+        changed = [product[field] for field in ("description", "summary")
+                   if product.get(field) and product[field] != seed.get(field)]
+        if changed:
+            products[index] = {**product, "adviceDescription": changed[0]}
     # The storefront also lists these models before an inventory record is created.
     products.extend({"id": pid, "name": name, "category": "accesorios", "price": 0,
                      "image": f"assets/estudio/principales/{pid}.webp"}
@@ -1656,10 +1699,11 @@ def wa_update_cart(result, items, add=False, correcting=False, replace=False):
     wa_cart_options(result)
 
 
-def wa_suggest_product(q, products):
-    tokens = re.findall(r"\b[a-z0-9]+\b", q)
-    best, score = None, 0.0
+def wa_suggest_products(q, products):
+    tokens = re.findall(r"\b[a-z0-9]+\b", q)[:80]
+    candidates = []
     for product in products:
+        score = 0.0
         names = (product.get("name") or "", *WA_CATALOG_ALIASES.get(product["id"], ()))
         for name in names:
             normalized = wa_norm(name)
@@ -1668,10 +1712,23 @@ def wa_suggest_product(q, products):
                 continue
             for index in range(len(tokens) - len(words) + 1):
                 candidate = " ".join(tokens[index:index + len(words)])
+                if re.findall(r"\d+", candidate) != re.findall(r"\d+", normalized):
+                    continue
                 similarity = SequenceMatcher(None, normalized, candidate).ratio()
-                if .79 <= similarity < 1 and similarity > score:
-                    best, score = product, similarity
-    return best
+                if .79 <= similarity < 1:
+                    score = max(score, similarity)
+        if score:
+            candidates.append((score, product))
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [product for score, product in candidates[:3] if candidates[0][0] - score <= .025]
+
+
+def wa_suggest_reply(products):
+    if len(products) == 1:
+        return f"¿Te refieres a {products[0]['name']}?"
+    return "Encontré nombres parecidos. ¿Cuál buscas?\n" + "\n".join(f"• {item['name']}" for item in products)
 
 
 WA_CART_ACTIONS = [
@@ -2035,7 +2092,7 @@ def wa_previous_advice_topic(chat):
 
 
 def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name="", last_variant_family=None,
-                  last_advice_topic=None, last_advice_products=()):
+                  last_advice_topic=None, last_advice_products=(), shop=None):
     q = wa_norm(text)
     greeting = r"^(hola|buenas tardes|buenas noches|buenos dias|buen dia|buenas|hey|hi)\b"
     remainder = re.sub(greeting, "", q, count=1).strip()
@@ -2044,6 +2101,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     products = wa_bot_products(products)
     last = next((product for product in products if product["id"] == last_product_id), None)
     phone = phone or "573235835137"
+    shop = shop or whatsapp_advice.shop_facts({}, wa_site_url(), "")
     cart = wa_cart_clone(cart)
     result = {
         "reply": "",
@@ -2084,7 +2142,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     )) or any(k in q for k in ("quiero ver", "necesito ver", "me muestra", "me indica", "me ense"))
     wants_catalog = (
         "catalogo" in q
-        or "todo el catalogo" in q
+        or bool(re.fullmatch(r"(?:me (?:indica|dime) )?(?:que productos (?:tienen|manejan|venden)|que venden|ver los productos)", q))
         or (("ver todo" in q or "muestra todo" in q) and "cotiz" not in q)
     ) and "cotiz" not in q and not family
     wants_image = not no_photo and (unboxed or bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", browse_text)))
@@ -2112,7 +2170,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     buy = bool(re.search(r"\b(?:quiero|quisiera|queremos|necesito) (?:comprar|llevar|pedir)\b|^(?:comprar|compro|me (?:l[oa] )?llevo)\b", q))
     purchase_help = bool(re.search(r"\b(?:como|donde) (?:puedo |se puede )?(?:comprar|compro|agregar|agrego|pedir|pido)\b", q))
     asks_price = bool(re.search(r"\b(precio|precios|cuesta|cuestan|cuanto vale|cuanto valen)\b", q))
-    asks_details = bool(re.search(r"\b(saber|conocer|informacion|detalles)\b", q))
+    asks_details = bool(whatsapp_advice.DETAILS.search(q) or whatsapp_advice.PRESENTATION.search(q)
+                        or whatsapp_advice.AVAILABILITY.search(q) or whatsapp_advice.FEATURE.search(q))
     soft_add = bool(re.search(r"\b(quiero|quisiera|queremos|necesito|dame|regalame)\b", q))
     wants_add = (explicit_add or buy or soft_add) and not (asks_advice or asks_price or asks_details or browse_intent or wants_list or wants_image)
 
@@ -2153,8 +2212,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         if items:
             wa_update_cart(result, items, correcting=True, replace=not re.match(r"^(y|del|de la)\b", q))
             return result
-        suggestion = wa_suggest_product(only[1], products)
-        result["reply"] = f"¿Te refieres a {suggestion['name']}?" if suggestion else "Dime el nombre y la cantidad de cada producto que quieres dejar."
+        suggestions = wa_suggest_products(only[1], products)
+        result["reply"] = wa_suggest_reply(suggestions) if suggestions else "Dime el nombre y la cantidad de cada producto que quieres dejar."
         return result
 
     if wants_remove:
@@ -2201,28 +2260,28 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         result["actions"] = WA_ADVISOR_ACTION
         return result
 
-    store_reply = whatsapp_advice.store_answer(q)
+    store_reply = whatsapp_advice.store_answer(q, shop)
     if store_reply and not (wants_add or wants_image):
         result["reply"] = store_reply
         return result
-    if family and not matches:
-        options = wa_variant_options(q, products, family)
-        _, title, prompt, _ = WA_ACCESSORY_FAMILIES[family]
-        result.update(productId=None, variantFamily=family,
-                      reply=wa_list_products(options, title, prompt) if options else "Por ahora no hay opciones de ese producto.")
-        if not asks_price:
-            wa_attach_category_gallery(result, options)
-        return result
+    variants = wa_variant_options(q, products, family) if family else []
     group = wa_catalog_group(q, products, category)
     target = matches[0] if len(matches) == 1 else None
     if not matches and not group and re.search(r"\bl(?:as|os) caras\b", q):
         result["reply"] = "¿Te refieres a las ceras para peinar? Tenemos cera moldeadora, cera y fibra y cera Kids."
         return result
-    if not matches and not (unboxed or no_photo or (topic and asks_advice)) and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
-        proposal = wa_suggest_product(q, products)
-        if proposal:
-            result.update(reply=f"¿Te refieres a {proposal['name']}?", productId=proposal["id"])
+    if not matches and not (unboxed or no_photo or (topic and asks_advice)) and (wants_add or browse_intent or asks_advice or asks_price or asks_details):
+        suggestions = wa_suggest_products(q, variants or group or products) if not group or len(q.split()) > 3 else []
+        if suggestions:
+            result.update(reply=wa_suggest_reply(suggestions), productId=suggestions[0]["id"] if len(suggestions) == 1 else None)
             return result
+    if family and not matches:
+        _, title, prompt, _ = WA_ACCESSORY_FAMILIES[family]
+        result.update(productId=None, variantFamily=family,
+                      reply=wa_list_products(variants, title, prompt) if variants else "Por ahora no hay opciones de ese producto.")
+        if not asks_price:
+            wa_attach_category_gallery(result, variants)
+        return result
     if last and q in ("si", "correcto", "esa", "ese", "si esa", "si ese"):
         result["reply"], _ = whatsapp_advice.product_answer(q, products, last, None)
         return result
@@ -2236,7 +2295,20 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS)))
 
     professional = whatsapp_advice.HEALTH.search(q) or any(whatsapp_advice.guided_product(item) for item in matches)
-    if asks_advice and (not asks_price or not matches or topic == "caida" or professional):
+    if target and asks_details and not professional and not wants_image and not wants_add:
+        field_reply = whatsapp_advice.product_field_answer(q, target)
+        if field_reply:
+            result.update(reply=field_reply, productId=target["id"])
+            return result
+    if not (matches or target or topic or group or professional or wants_image or wants_add or family):
+        found = whatsapp_advice.catalog_answer(q, products)
+        if found:
+            reply, selected = found
+            if asks_price:
+                reply += f" {wa_catalog_price(selected)}."
+            result.update(reply=reply, productId=selected["id"])
+            return result
+    if (asks_advice or (asks_details and target)) and (not asks_price or asks_details or not matches or topic == "caida" or professional):
         if len(matches) > 1 and not (topic or professional):
             result["reply"] = whatsapp_advice.compare_products(matches)
             result.update(productId=None, variantFamily=None)
@@ -2262,6 +2334,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
                 result["reply"] += f"\n\n{selected['name']} · {wa_catalog_price(selected)}."
             if wants_image or retry_image:
                 wa_attach_product_image(result, selected, reply=result["reply"], question=q)
+        elif not (target or topic or professional) and os.environ.get("VM_OPENAI_API_KEY"):
+            result["modelFacts"] = {"products": whatsapp_advice.facts(products, last_product_id, q), "shop": shop}
         return result
 
     if asks_price or photo_request or wants_list:
@@ -2321,12 +2395,12 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     result["reply"] = "Con gusto te ayudo. Dime qué producto estás mirando o qué acabado buscas. Si prefieres hablar con el equipo, escribe «asesor»."
     result["actions"] = WA_ADVISOR_ACTION
     if os.environ.get("VM_OPENAI_API_KEY"):
-        result["modelFacts"] = whatsapp_advice.facts(products, last_product_id)
+        result["modelFacts"] = {"products": whatsapp_advice.facts(products, last_product_id, q), "shop": shop}
     return result
 
 
 def wa_model_reply(phone, message_id, question, facts, fallback):
-    reply = whatsapp_advice.model_reply(question, facts, fallback)
+    reply = whatsapp_advice.model_reply(question, facts["products"], fallback, facts["shop"])
     if reply != fallback:
         with LOCK:
             store = load_store()
@@ -3953,6 +4027,7 @@ class Handler(BaseHTTPRequestHandler):
                     chat.get("lastVariantFamily"),
                     wa_previous_advice_topic(chat),
                     chat.get("lastAdviceProducts", ()),
+                    whatsapp_advice.shop_facts(cfg, wa_site_url(), api["phone"]),
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
@@ -4105,6 +4180,7 @@ class Handler(BaseHTTPRequestHandler):
                                 chat.get("lastVariantFamily"),
                                 wa_previous_advice_topic(chat),
                                 chat.get("lastAdviceProducts", ()),
+                                whatsapp_advice.shop_facts(cfg, wa_site_url(), api["phone"]),
                             )
                             wa_remember_bot_selection(chat, answer)
                             if "cart" in answer:
@@ -4199,6 +4275,7 @@ class Handler(BaseHTTPRequestHandler):
             "phoneNumberId": api["phoneNumberId"],
             "verifyToken": api["verifyToken"],
             "autoReply": api["autoReply"],
+            "shopAnswers": whatsapp_advice.shop_facts(cfg, wa_site_url(), api["phone"])["answers"],
             "hasToken": bool(api["token"]),
             "webhookUrl": self.base_url() + "/api/whatsapp/webhook",
             "qrUrl": qr_url,
@@ -4290,6 +4367,16 @@ class Handler(BaseHTTPRequestHandler):
             cfg = read_config()
             company = cfg.setdefault("company", {})
             wa = cfg.setdefault("whatsappApi", {})
+            if "shopAnswers" in body:
+                answers = body["shopAnswers"]
+                if not isinstance(answers, dict) or any(
+                    key not in whatsapp_advice.SHOP_FIELDS or not isinstance(value, str) or len(value) > 500
+                    for key, value in answers.items()
+                ):
+                    self.send_json(400, {"error": "Revisa las respuestas de la tienda. Usa hasta 500 caracteres por tema."})
+                    return
+                current = wa.setdefault("shopAnswers", {})
+                current.update({key: value.strip() for key, value in answers.items()})
             if "phone" in body:
                 company["whatsapp"] = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())[:15]
             if "token" in body:
@@ -4654,6 +4741,8 @@ class Handler(BaseHTTPRequestHandler):
                 product["photos"] = photos
                 product["image"] = photos[0]
             products.append(product)
+            if product_id in store.get("removedSeedProducts", ()):
+                store["removedSeedProducts"].remove(product_id)
             store["movements"].append({
                 "id": "mov_" + secrets.token_hex(4),
                 "productId": product["id"],
@@ -4680,6 +4769,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "Producto no encontrado."})
                 return
             store["products"] = [item for item in products if item.get("id") != product_id]
+            if any(seed["id"] == product_id for seed in SEED_PRODUCTS):
+                store["removedSeedProducts"] = sorted({*store.get("removedSeedProducts", ()), product_id})
             store["movements"].append({
                 "id": "mov_" + secrets.token_hex(4),
                 "productId": product_id,
@@ -4717,7 +4808,7 @@ class Handler(BaseHTTPRequestHandler):
                 product["minStock"] = max(0, int(body.get("minStock") or 0))
             if "category" in body:
                 product["category"] = str(body.get("category") or product.get("category") or "molding").strip()[:40]
-            for key in ("name", "line", "finish", "size", "summary", "description", "sku"):
+            for key in PRODUCT_TEXT_FIELDS:
                 if key in body:
                     product[key] = str(body.get(key) or "").strip()[:800]
             if "ingredients" in body:

@@ -28,7 +28,7 @@ function loadStoreAsset(file) {
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=288",
+    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=289",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -1661,10 +1661,13 @@ function bind() {
         };
         localStorage.setItem("vm_wa_api", JSON.stringify(body));
         try {
+          body.shopAnswers = Object.fromEntries(Object.entries(data)
+            .filter(([key]) => key.startsWith("shop-")).map(([key, value]) => [key.slice(5), String(value).trim()]));
           await api("/api/admin/whatsapp", { method: "POST", body });
-          toast("WhatsApp API guardada");
+          toast("Configuración de WhatsApp guardada");
         } catch (err) {
-          toast(err.message || "API guardada en este navegador");
+          toast(err.message || "No se pudo guardar la configuración de WhatsApp");
+          return;
         }
         VM.waSettings = false;
         VM.waLinked = true;

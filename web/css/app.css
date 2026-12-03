@@ -2081,6 +2081,9 @@ body.admin-body .wa-fab { display: none; }
 .wa-api-form h3 { margin: 0 0 12px; }
 .wa-api-form label { display: grid; gap: 6px; margin-bottom: 10px; font-size: 13px; color: #aebac1; }
 .wa-api-form input[type=text], .wa-api-form input:not([type]), .wa-api-form input[type=password] { width: 100%; border: 0; border-radius: 8px; background: #111b21; color: #e9edef; padding: 10px 12px; }
+.wa-api-form { max-height: calc(100dvh - 36px); overflow-y: auto; }
+.wa-api-form summary { cursor: pointer; padding: 10px 0; }
+.wa-api-form textarea { width: 100%; resize: vertical; border-radius: 8px; background: #111b21; color: #e9edef; padding: 8px 10px; }
 .wa-check { display: flex !important; align-items: center; gap: 8px; grid-template-columns: none; }
 .wa-api-actions { display: flex; gap: 8px; margin-top: 8px; }
 .wa-auto-mini {
