@@ -973,10 +973,18 @@ def wa_merge_history(chats, previous):
         current["needsAdvisor"] = bool(old.get("needsAdvisor"))
         older = old.get("messages") or []
         latest = current.get("messages") or []
-        ids = {msg.get("id") for msg in latest}
+        ids = {msg.get("id"): msg for msg in latest}
         first_live = min((msg.get("at", "") for msg in latest), default="")
-        entries = [msg for msg in older if msg.get("id") not in ids and
-                   (not first_live or msg.get("at", "") < first_live)] + latest
+        entries = list(latest)
+        for message in older:
+            match = ids.get(message.get("waMessageId") or message.get("id"))
+            if match:
+                if message.get("bot"):
+                    match["bot"] = True
+                    if not match.get("delivery"):
+                        match["delivery"] = message.get("delivery", "")
+            elif message.get("delivery") or not first_live or message.get("at", "") < first_live:
+                entries.append(message)
         current["messages"] = sorted(entries, key=lambda msg: msg.get("at", ""))[-80:]
         current["updatedAt"] = max(current.get("updatedAt") or "", old.get("updatedAt") or "")
     return sorted(live.values(), key=lambda row: row.get("updatedAt") or "", reverse=True)
@@ -1783,10 +1791,6 @@ def wa_record_quote(store, chat, ref, source="chat"):
                          f"{ref} · {quote['name'] or quote['phone']} · {wa_money(quote['total'])}",
                          "#/panel/cotizaciones/" + ref, {"phone": quote["phone"], "ref": ref})
     return quote
-
-
-def wa_checkout_choice(text):
-    return text.startswith("vm_cart_") or wa_norm(text) in ("confirmar", "confirmar pedido", "cancelar", "cancelar pedido", "corregir")
 
 
 def wa_revoke_campaign_consent(store, phone):
@@ -2643,6 +2647,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/whatsapp/bridge/inbound" and method == "POST":
             self.whatsapp_bridge_inbound()
             return
+        if path == "/api/whatsapp/bridge/delivery" and method == "POST":
+            self.whatsapp_bridge_delivery()
+            return
 
         if path.startswith("/api/whatsapp/shop/") and path.endswith("/cart") and method == "POST":
             self.whatsapp_shop_cart(path.split("/")[4])
@@ -3221,6 +3228,10 @@ class Handler(BaseHTTPRequestHandler):
             if not shop:
                 self.send_json(404, {"error": "Este catálogo ya no está disponible. Pide “catálogo” otra vez por WhatsApp."})
                 return
+            cart = shop.get("cart") or []
+            if shop.get("status") != "confirmed":
+                chat = store.get("whatsappChats", {}).get(shop["phone"], {})
+                cart = chat.get("cart", cart)
             products = [
                 {
                     "id": item.get("id"),
@@ -3243,7 +3254,9 @@ class Handler(BaseHTTPRequestHandler):
             "token": token,
             "status": shop.get("status") or "open",
             "name": shop.get("name") or "",
-            "cart": shop.get("cart") or [],
+            "cart": cart,
+            "cartRevision": wa_cart_signature(cart),
+            "chatPhone": wa_cfg()["phone"],
             "products": products,
             "city": "Cali, Valle del Cauca",
         })
@@ -3346,6 +3359,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             catalog = {item.get("id"): item for item in (store.get("products") or [])}
             source = cart_in if cart_in is not None else shop.get("cart") or []
+            if body.get("review"):
+                source = store.get("whatsappChats", {}).get(shop["phone"], {}).get("cart", [])
+                if body.get("cartRevision") != wa_cart_signature(source):
+                    self.send_json(409, {"error": "El carrito cambió. Recarga esta página antes de confirmar."})
+                    return
             cart = []
             for row in source:
                 product = catalog.get((row or {}).get("id"))
@@ -3432,16 +3450,50 @@ class Handler(BaseHTTPRequestHandler):
             "message": "Listo. Revisá tu WhatsApp: ya te llegó la cotización.",
         })
 
-    def whatsapp_bridge_inbound(self):
+    def allow_bridge(self):
         expected = os.environ.get("VM_BRIDGE_SECRET") or ""
         given = self.headers.get("X-VM-Bridge-Secret") or ""
         peer = self.client_address[0] if self.client_address else ""
         if expected:
             if not given or not hmac_compare(given, expected):
                 self.send_json(403, {"error": "No autorizado."})
-                return
-        elif peer not in ("127.0.0.1", "::1"):
+                return False
+        elif peer not in ("127.0.0.1", "::1") or self.headers.get("X-Forwarded-For"):
             self.send_json(403, {"error": "Solo local."})
+            return False
+        return True
+
+    def whatsapp_bridge_delivery(self):
+        if not self.allow_bridge():
+            return
+        body = self.read_json()
+        state = body.get("state")
+        wa_id = str(body.get("messageId") or "")[:80]
+        account = str(body.get("account") or "")
+        ranks = {"pending": 1, "failed": 1, "sent": 2, "delivered": 3, "read": 4}
+        if not wa_id or state not in ranks:
+            self.send_json(400, {"error": "Falta un estado del mensaje."})
+            return
+        with LOCK:
+            store = load_store()
+            if store.get("whatsappHistoryOwner") == account:
+                chats = store.get("whatsappChats", {})
+                candidate = chats.get(body.get("phone")) if body.get("replyId") else None
+                rows = [candidate] if candidate else chats.values()
+                for chat in rows:
+                    message = next((row for row in chat.get("messages", []) if row.get("bot") and
+                                    (row.get("waMessageId") == wa_id or (body.get("replyId") and row["id"] == body["replyId"]))), None)
+                    if message:
+                        current = message.get("delivery")
+                        if ranks[state] >= ranks.get(current, 0) or (state == "failed" and current == "sent"):
+                            message.update(waMessageId=wa_id, delivery=state)
+                            store["whatsappHistoryRevision"] = int(store.get("whatsappHistoryRevision", 0)) + 1
+                            save_store(store)
+                        break
+        self.send_json(200, {"ok": True})
+
+    def whatsapp_bridge_inbound(self):
+        if not self.allow_bridge():
             return
         body = self.read_json()
         phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())
@@ -3506,7 +3558,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"phone": phone},
                 )
             chat_auto = chat.get("autoReply", True)
-            if unsubscribe or wa_checkout_choice(text) or (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or (api["autoReply"] and chat_auto):
+            if unsubscribe or (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or (api["autoReply"] and chat_auto):
                 answer = wa_bot_answer(
                     text,
                     store.get("products") or [],
@@ -3554,6 +3606,7 @@ class Handler(BaseHTTPRequestHandler):
                     "text": reply,
                     "at": now_iso(),
                     "bot": True,
+                    "delivery": "pending",
                     "hasFile": bool(media),
                 })
             elif not api["autoReply"] or not chat_auto:
@@ -3567,12 +3620,17 @@ class Handler(BaseHTTPRequestHandler):
                 )
             chat["updatedAt"] = now_iso()
             chat["messages"] = chat["messages"][-80:]
+            fallback = ""
+            if len(actions) == 3:
+                token, _ = wa_open_shop(store, phone, chat.get("jid") or jid, chat.get("name") or name)
+                fallback = wa_site_url() + "/#/tienda/" + token + "?revisar=1"
+            elif actions:
+                fallback = "Hablar con un asesor: https://wa.me/" + wa_cfg(cfg)["phone"] + "?text=Asesor"
             save_store(store)
         if model_facts:
             reply = wa_model_reply(phone, bot_id, text, model_facts, reply)
-        fallback = ("Puedes responder «Confirmar», «Cancelar» o «Corregir»." if len(actions) == 3 else
-                    "Puedes escribir «asesor» para hablar con nuestro equipo." if actions else "")
-        self.send_json(200, {"ok": True, "reply": reply, "media": media, "actions": actions, "fallback": fallback})
+        self.send_json(200, {"ok": True, "reply": reply, "replyId": bot_id if reply else "", "media": media,
+                             "actions": actions, "fallback": fallback})
 
     def whatsapp_webhook_verify(self, query):
         mode = (query.get("hub.mode") or [""])[0]
@@ -3639,7 +3697,7 @@ class Handler(BaseHTTPRequestHandler):
                         })
                         chat["updatedAt"] = now_iso()
                         chat["messages"] = chat["messages"][-80:]
-                        if (unsubscribe or wa_checkout_choice(text) or
+                        if (unsubscribe or
                                 (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or
                                 (api["autoReply"] and chat.get("autoReply", True))):
                             answer = wa_bot_answer(
@@ -3700,6 +3758,10 @@ class Handler(BaseHTTPRequestHandler):
         session = bridge_status()
         session_ready = bool(session.get("connected"))
         since = (query.get("since") or [""])[0][:20]
+        history_since = (query.get("historySince") or [""])[0][:20]
+        history_revision = str(store.get("whatsappHistoryRevision", 0))
+        if history_since != history_revision:
+            since = ""
         workspace = linked_workspace(since=since, include_chats=True) if session_ready else {}
         if workspace:
             with LOCK:
@@ -3707,6 +3769,7 @@ class Handler(BaseHTTPRequestHandler):
                 if wa_use_linked_history(store, workspace["account"]):
                     save_store(store)
                 chats = list(store.get("whatsappChats", {}).values())
+                history_revision = str(store.get("whatsappHistoryRevision", 0))
         if workspace and not workspace.get("unchanged"):
             live = workspace.get("chats", [])
             jid = (query.get("conversation") or [""])[0][:80]
@@ -3746,6 +3809,7 @@ class Handler(BaseHTTPRequestHandler):
             "statuses": workspace.get("statuses", []),
             "account": workspace.get("account", ""),
             "workspaceRevision": workspace.get("revision", 0),
+            "historyRevision": history_revision,
             "workspaceUnchanged": bool(workspace.get("unchanged")),
         })
 

@@ -388,6 +388,27 @@ class WhatsAppTests(unittest.TestCase):
             self.assertTrue(server.wa_use_linked_history(store, owner))
             self.assertEqual(store["whatsappChats"][previous["id"]]["messages"], previous["messages"])
 
+    def test_bot_reply_only_reaches_delivered_when_whatsapp_reports_it(self):
+        account = "573000000001@s.whatsapp.net"
+        phone = "573000000002"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}):
+            store = server.fresh_store()
+            store["whatsappHistoryOwner"] = account
+            store["whatsappChats"] = {phone: {"id": phone, "phone": phone, "messages": [
+                {"id": "bot-draft", "from": "out", "bot": True, "delivery": "pending", "text": "Hola"}]}}
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            handler.allow_bridge = lambda: True
+            handler.send_json = lambda status, response: self.assertEqual(status, 200)
+            payload = {"messageId": "provider-id", "replyId": "bot-draft", "phone": phone, "account": account}
+            for assigned, expected in (("pending", "pending"), ("sent", "sent"), ("delivered", "delivered"),
+                                       ("sent", "delivered"), ("failed", "delivered")):
+                handler.read_json = lambda: {**payload, "state": assigned}
+                handler.whatsapp_bridge_delivery()
+                saved = server.load_store()["whatsappChats"][phone]["messages"][0]
+                self.assertEqual(saved["delivery"], expected)
+
     def test_keyless_and_provider_error_fallback(self):
         with patch.dict(os.environ, {"VM_OPENAI_API_KEY": ""}):
             self.assertEqual(whatsapp_advice.model_reply("Hola", [], "Alternativa"), "Alternativa")

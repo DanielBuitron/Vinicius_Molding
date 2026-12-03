@@ -28,7 +28,7 @@ function loadStoreAsset(file) {
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=15", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=3", "js/operations.js?v=18", "js/admin.js?v=284",
+    "js/receivables.js?v=3", "js/operations.js?v=18", "js/admin.js?v=285",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -149,7 +149,7 @@ function waChatsFingerprint(data) {
   return chats.map((chat) => {
     const msgs = chat.messages || [];
     const last = msgs[msgs.length - 1] || {};
-    return [chat.id, chat.updatedAt || "", msgs.length, last.id || "", last.text || ""].join(":");
+    return [chat.id, chat.updatedAt || "", msgs.length, last.id || "", last.text || "", last.delivery || ""].join(":");
   }).join("|");
 }
 
@@ -157,6 +157,7 @@ function waAdminPath(poll = false) {
   const query = new URLSearchParams();
   if (VM.waJid) query.set("conversation", VM.waJid);
   if (poll && VM.waData?.workspaceRevision) query.set("since", VM.waData.workspaceRevision);
+  if (poll && VM.waData?.historyRevision) query.set("historySince", VM.waData.historyRevision);
   return "/api/admin/whatsapp" + (query.size ? "?" + query : "");
 }
 
@@ -1214,7 +1215,7 @@ function bind() {
       try {
         const result = await api("/api/whatsapp/shop/" + encodeURIComponent(VM.shopToken) + "/confirm", {
           method: "POST",
-          body: { cart: VM.shopCart },
+          body: { cart: VM.shopCart, review: VM.qs?.get("revisar") === "1", cartRevision: VM.shopData?.cartRevision },
         });
         VM.shopDone = true;
         VM.shopData = Object.assign({}, VM.shopData || {}, {

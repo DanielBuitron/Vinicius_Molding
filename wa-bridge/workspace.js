@@ -3,6 +3,7 @@ import path from "node:path";
 import { BufferJSON, jidNormalizedUser, normalizeMessageContent } from "@whiskeysockets/baileys";
 
 const DAY = 86400000;
+const DELIVERY_LEVEL = { pending: 1, failed: 1, sent: 2, delivered: 3, read: 4 };
 export const personalJid = (value) => /^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(value || "") ? jidNormalizedUser(value) : "";
 const chatJid = (value) => personalJid(value) || (/^\d+(?:-\d+)?@g\.us$/.test(value || "") ? value : "");
 export const phoneFor = (jid) => jid.endsWith("@s.whatsapp.net") ? jid.split("@")[0] : "";
@@ -28,6 +29,7 @@ export function createWorkspace(authDir) {
   let statuses = new Map();
   let aliases = new Map();
   let privacy;
+  let receipts = new Map();
   let revision = 0;
   let timer;
   let filename;
@@ -64,6 +66,7 @@ export function createWorkspace(authDir) {
     statuses = new Map();
     aliases = new Map();
     privacy = undefined;
+    receipts = new Map();
     if (filename && fs.existsSync(filename)) {
       const data = JSON.parse(fs.readFileSync(filename, "utf8"), BufferJSON.reviver);
       contacts = new Map(data.contacts);
@@ -144,7 +147,7 @@ export function createWorkspace(authDir) {
         const media = ["image", "video", "audio"].includes(kind) ? msg : undefined;
         thread.messages.push({ id, from: msg.key.fromMe ? "out" : "in",
           text: text || ({ image: "Foto", video: "Video", audio: "Audio", document: "Documento" })[kind],
-          at, kind: media ? kind : "", media });
+          at, kind: media ? kind : "", media, delivery: receipts.get(id) });
         thread.messages.sort((a, b) => a.at.localeCompare(b.at));
         thread.messages = thread.messages.slice(-80);
       }
@@ -197,6 +200,23 @@ export function createWorkspace(authDir) {
 
   return {
     use, upsertContacts, upsertChats, ingest, snapshot, flush,
+    acknowledge(id, state) {
+      if (!account) return;
+      const previous = receipts.get(id);
+      if (DELIVERY_LEVEL[previous] > DELIVERY_LEVEL[state] && !(state === "failed" && previous === "sent")) return;
+      receipts.set(id, state);
+      if (receipts.size > 1000) receipts.delete(receipts.keys().next().value);
+      for (const thread of threads.values()) {
+        const row = thread.messages.find(message => message.id === id);
+        if (row && row.delivery !== state) {
+          if (DELIVERY_LEVEL[row.delivery] > DELIVERY_LEVEL[state] &&
+              !(state === "failed" && row.delivery === "sent")) return;
+          row.delivery = state;
+          changed();
+          break;
+        }
+      }
+    },
     setPrivacy(value) {
       if (!account) return;
       privacy = { mode: value.mode, users: (value.userJid || []).map(personalJid).filter(Boolean) };

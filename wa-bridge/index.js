@@ -9,11 +9,10 @@ import makeWASocket, {
   Browsers,
   makeCacheableSignalKeyStore,
   downloadMediaMessage,
-  generateWAMessageFromContent,
+  generateMessageIDV2,
   normalizeMessageContent,
-  proto,
 } from "@whiskeysockets/baileys";
-import { createWorkspace, messageContent, personalJid } from "./workspace.js";
+import { createWorkspace, messageContent, personalJid, phoneFor } from "./workspace.js";
 
 const PORT = Number(process.env.WA_BRIDGE_PORT || 3100);
 const API = (process.env.VM_API || "http://127.0.0.1:8080").replace(/\/$/, "");
@@ -40,14 +39,19 @@ function jidPhone(jid) {
   return String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
 }
 
-function contactFromMessage(msg) {
+async function contactFromMessage(msg, active) {
   const key = msg.key || {};
-  const jid = key.remoteJid || "";
-  const alt = key.remoteJidAlt || key.participantAlt || key.senderPn || "";
-  const phone = jidPhone(alt) || jidPhone(jid);
+  const from = personalJid(key.remoteJid);
+  const alternate = personalJid(key.remoteJidAlt || key.senderPn);
+  let phone = phoneFor(from) || phoneFor(alternate);
+  if (!phone && from.endsWith("@lid")) {
+    const mapped = await active.signalRepository.lidMapping.getPNForLID(from).catch(() => "");
+    phone = phoneFor(personalJid(mapped));
+  }
+  const jid = phone ? phone + "@s.whatsapp.net" : from;
   return {
     jid,
-    phone,
+    phone: phone || jidPhone(from),
     name: msg.pushName || phone,
   };
 }
@@ -72,21 +76,8 @@ function msgText(msg) {
   ).trim();
 }
 
-async function sendBotText(active, jid, text, actions, fallback) {
-  if (!actions?.length) return active.sendMessage(jid, { text });
-  try {
-    const interactive = proto.Message.fromObject({ interactiveMessage: {
-      body: { text },
-      nativeFlowMessage: { buttons: actions.map(action => ({
-        name: "quick_reply", buttonParamsJson: JSON.stringify({ id: action.id, display_text: action.title }),
-      })) },
-    } });
-    const message = generateWAMessageFromContent(jid, interactive, { userJid: active.user.id });
-    await active.relayMessage(jid, message.message, { messageId: message.key.id });
-    return message;
-  } catch (_) {
-    return active.sendMessage(jid, { text: fallback ? text + "\n" + fallback : text });
-  }
+function deliveryReport(body) {
+  return postJson(API + "/api/whatsapp/bridge/delivery", body, 3500).catch(() => {});
 }
 
 function sleep(ms) {
@@ -329,11 +320,12 @@ async function startSock() {
         if (!jid || jid.endsWith("@g.us") || jid === "status@broadcast") continue;
         const text = msgText(msg);
         if (!text) continue;
-        const contact = contactFromMessage(msg);
+        const contact = await contactFromMessage(msg, next);
+        if (!contact.jid || !contact.phone || gen !== sockGen) continue;
         let answer = "";
         let media = [];
-        let actions = [];
         let fallback = "";
+        let replyId = "";
         try {
           const res = await postJson(API + "/api/whatsapp/bridge/inbound", {
             phone: contact.phone,
@@ -345,15 +337,15 @@ async function startSock() {
           });
           answer = (res && res.reply) || "";
           media = (res && res.media) || [];
-          actions = (res && res.actions) || [];
           fallback = (res && res.fallback) || "";
+          replyId = (res && res.replyId) || "";
         } catch (_) {}
         // Primero archivos (foto/PDF), luego texto: si falla la foto el usuario no cree que ya llegó.
         const mediaItems = Array.isArray(media) ? media : [];
         let mediaOk = 0;
         for (const item of mediaItems) {
           try {
-            await sendMediaItem(jid, item, next);
+            await sendMediaItem(contact.jid, item, next);
             mediaOk += 1;
             await sleep(400);
           } catch (mediaErr) {
@@ -362,17 +354,37 @@ async function startSock() {
         }
         if (mediaItems.length && !mediaOk) {
           try {
-            await next.sendMessage(jid, {
+            await next.sendMessage(contact.jid, {
               text: "No pude adjuntar la foto ahora. ¿Me la pides otra vez en un momento?",
             });
           } catch (_) {}
         }
         if (answer) {
-          const response = await sendBotText(next, jid, String(answer).slice(0, 3500), actions, fallback);
-          if (sock === next) workspace.ingest([response]);
+          if (sock !== next || session.status !== "connected") continue;
+          const messageId = generateMessageIDV2(next.user.id);
+          const record = { messageId, replyId, phone: contact.phone, account: personalJid(next.user.id) };
+          await deliveryReport({ ...record, state: "pending" });
+          try {
+            const response = await next.sendMessage(contact.jid,
+              { text: (answer + (fallback ? "\n" + fallback : "")).slice(0, 3500) }, { messageId });
+            if (sock === next) workspace.ingest([response]);
+          } catch (error) {
+            await deliveryReport({ ...record, state: "failed" });
+            throw error;
+          }
         }
       } catch (err) {
         session.lastError = String(err && err.message ? err.message : err);
+      }
+    }
+  });
+  next.ev.on("messages.update", updates => {
+    if (gen !== sockGen) return;
+    for (const { key, update } of updates) {
+      const state = ({ 0: "failed", 2: "sent", 3: "delivered", 4: "read", 5: "read" })[update.status];
+      if (key.fromMe && key.id && state) {
+        workspace.acknowledge(key.id, state);
+        void deliveryReport({ messageId: key.id, account: personalJid(next.user?.id), state });
       }
     }
   });

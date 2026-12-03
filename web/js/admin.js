@@ -317,13 +317,15 @@ function viewWhatsapp(payload) {
   const messages = ((active && active.messages) || []).map((msg) => {
     const url = msg.kind && data.account ? apiUrl("/api/admin/whatsapp/message-media?" +
       new URLSearchParams({ id: msg.id, jid: active.jid, account: data.account })) : "";
+    const delivery = { pending: "Sin confirmar por WhatsApp", failed: "No enviado", sent: "Aceptado por WhatsApp",
+      delivered: "Entregado", read: "Leído" }[msg.delivery] || "";
     return `
     <div class="wa-bubble ${msg.from === "out" ? "out" : "in"}">
       ${url && msg.kind === "image" ? `<img src="${esc(url)}" alt="Imagen adjunta" loading="lazy">` : ""}
       ${url && msg.kind === "video" ? `<video controls preload="none" src="${esc(url)}"></video>` : ""}
       ${url && msg.kind === "audio" ? `<audio controls preload="none" src="${esc(url)}"></audio>` : ""}
       <p>${esc(msg.text)}</p>
-      <span>${esc(waTime(msg.at))}${msg.bot ? " · bot" : ""}</span>
+      <span>${esc(waTime(msg.at))}${msg.bot ? " · bot" : ""}${delivery ? " · " + esc(delivery) : ""}</span>
     </div>`;
   }).join("");
 

@@ -685,6 +685,22 @@ function viewShop() {
   const products = data.products || VM.products || [];
   const confirmed = data.status === "confirmed" || VM.shopDone;
   const cart = VM.shopCart || [];
+  if (VM.qs?.get("revisar") === "1" && !confirmed) {
+    const phone = /^\d{10,15}$/.test(data.chatPhone || "") ? data.chatPhone : "";
+    const action = (message) => "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
+    return `<section class="page">
+      <p class="kicker">Vinicius Molding · WhatsApp</p><h1 class="block-title">Revisa tu carrito</h1>
+      <div class="stack">${cart.map(row => `<div class="line-item">
+        <strong>${esc(row.name)}</strong><span>${row.qty} × ${money(row.price)}</span></div>`).join("") ||
+        '<p>Tu carrito está vacío.</p>'}
+      <strong>Total · ${money(cart.reduce((sum, row) => sum + row.price * row.qty, 0))}</strong></div>
+      <div class="buy-row">
+        <button class="btn" type="button" data-act="shop-confirm" ${cart.length ? "" : "disabled"}>Confirmar</button>
+        ${phone ? `<a class="btn ghost" href="${esc(action("Cancelar pedido"))}">Cancelar</a>
+        <a class="btn ghost" href="${esc(action("Corregir"))}">Corregir</a>` : ""}
+      </div>
+    </section>`;
+  }
   if (confirmed) {
     return `
       <section class="shop-app">
