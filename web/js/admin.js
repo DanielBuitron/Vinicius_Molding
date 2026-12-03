@@ -462,6 +462,8 @@ function viewWhatsapp(payload) {
     </div>`, { whatsapp: true });
 }
 
+const quoteChannel = quote => quote.source === "web" ? "Página web" : "WhatsApp";
+
 function viewWhatsappQuotes(data) {
   const quote = data.quote;
   const phone = quote?.phone || "";
@@ -469,16 +471,16 @@ function viewWhatsappQuotes(data) {
   if (quote) {
     const pdf = apiUrl("/api/staff/quotes?" + new URLSearchParams({ ref: quote.id, pdf: "1" }));
     return adminShell(quote.id, `<section class="panel-card"><h2>${esc(quote.name || "Cliente de WhatsApp")}</h2>
-      <p class="panel-meta">${fieldDate(quote.at)} ${phone ? "· +" + esc(phone) : ""}</p>
+      <p class="panel-meta">${quoteChannel(quote)} · ${fieldDate(quote.at)}${quote.city ? " · " + esc(quote.city) : ""}${phone ? " · +" + esc(phone) : ""}</p>
       <div class="table-wrap"><table class="panel-order-table"><thead><tr><th>Producto</th><th>Cantidad</th><th>Unitario</th><th>Subtotal</th></tr></thead>
       <tbody>${quote.cart.map(row => `<tr><td data-label="Producto">${esc(row.name)}</td><td data-label="Cantidad">${row.qty}</td>
         <td data-label="Unitario">${money(row.price)}</td><td data-label="Subtotal">${money(row.qty * row.price)}</td></tr>`).join("")}
       <tr><th colspan="3">Total</th><td>${money(quote.total)}</td></tr></tbody></table></div>
       <div class="panel-form-actions"><a class="btn" href="${esc(pdf)}" download>Descargar PDF</a>
       ${contact ? `<a class="btn ghost" href="${esc(contact)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}</div>
-    </section>`, { back: { href: "#/panel/cotizaciones", label: "Cotizaciones WhatsApp" } });
+    </section>`, { back: { href: "#/panel/cotizaciones", label: "Cotizaciones" } });
   }
-  return adminShell("Cotizaciones WhatsApp", `<section class="panel-card"><div class="panel-list">
+  return adminShell("Cotizaciones", `<section class="panel-card"><div class="panel-list">
     ${(data.quotes || []).map(inboxQuote).join("") ||
       fieldEmpty("Las cotizaciones confirmadas aparecerán aquí.")}</div></section>`);
 }
@@ -490,7 +492,7 @@ function inboxQuote(quote) {
   const id = esc(quote.id);
   return `<article class="panel-row inbox-row ${quote.read ? "" : "inbox-unread"}">
     <a class="panel-row-main" href="#/panel/cotizaciones/${id}"><strong>${id} · ${esc(quote.name || quote.phone || "Cliente")}</strong>
-      <small>${money(quote.total)} · ${fieldDate(quote.at)}${quote.read ? "" : " · Sin leer"}</small></a>
+      <small>${quoteChannel(quote)} · ${money(quote.total)} · ${fieldDate(quote.at)}${quote.read ? "" : " · Sin leer"}</small></a>
     <div class="inbox-actions">
       ${quote.read ? "" : `<button type="button" class="btn ghost small" data-act="notif-quote-read" data-id="${id}">Marcar leída</button>`}
       <button type="button" class="btn ghost small" data-act="notif-quote-remove" data-id="${id}">Quitar de la lista</button>

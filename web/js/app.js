@@ -28,12 +28,13 @@ function loadStoreAsset(file) {
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=287",
+    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=288",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
 let advisorDone = false;
 let checkoutOrder = null;
+let webCheckoutQuote;
 let disposeProductPackage;
 
 function loadStoreVolume() {
@@ -1082,7 +1083,8 @@ async function addToCart(id, qty) {
 }
 window.addToCart = addToCart;
 
-function sendOrderWhatsapp(data) {
+async function sendOrderWhatsapp(form, data) {
+  if (form.dataset.pending) return;
   const name = String(data.name || "").trim().replace(/\s+/g, " ");
   const city = String(data.city || "").trim().replace(/\s+/g, " ");
   if (!name || !city) {
@@ -1094,22 +1096,23 @@ function sendOrderWhatsapp(data) {
     toast(t("cart.empty"));
     return;
   }
-  const cop = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
-  const lines = items.map((item) => {
-    const sku = item.sku ? ` (${item.sku})` : "";
-    return `${item.qty} × ${item.name}${sku} · ${cop.format(item.price * item.qty)}`;
-  });
-  const message = [
-    "Hola, quiero hacer un pedido a Vinicius Molding.",
-    `Nombre: ${name}`,
-    `Ciudad: ${city}`,
-    "",
-    ...lines,
-    "",
-    `Total de productos: ${cop.format(cartTotal())} COP`,
-    "¿Me pueden confirmar el envío?",
-  ].join("\n");
-  location.assign(waHref(message));
+  const cart = items.map(({ id, qty }) => ({ id, qty }));
+  const signature = JSON.stringify([name, city, cart]);
+  if (webCheckoutQuote?.signature !== signature) webCheckoutQuote = { signature, requestId: crypto.randomUUID() };
+  const button = form.querySelector('button[type="submit"]');
+  form.dataset.pending = "true";
+  button.disabled = true;
+  try {
+    const quote = await api("/api/checkout/quote", {
+      method: "POST", body: { name, city, cart, requestId: webCheckoutQuote.requestId },
+    });
+    if (form.isConnected) location.assign(quote.chatUrl);
+  } catch (err) {
+    toast(err.message || "No se pudo preparar la cotización.");
+  } finally {
+    delete form.dataset.pending;
+    button.disabled = false;
+  }
 }
 
 function bind() {
@@ -1645,7 +1648,7 @@ function bind() {
         return;
       }
       if (kind === "checkout") {
-        sendOrderWhatsapp(data);
+        await sendOrderWhatsapp(form, data);
         return;
       }
       if (kind === "wa-api") {

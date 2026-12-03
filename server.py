@@ -1927,16 +1927,75 @@ def wa_marketing_optout(q):
         r"\b(no quiero|dejar de recibir|no mas|no me (?:mandes|envies))\b.*\b(promociones|publicidad|campanas)\b", q))
 
 
-def wa_record_quote(store, chat, ref, source="chat"):
-    cart = wa_cart_clone(chat.get("cart"))
-    quote = {"id": ref, "phone": chat["phone"], "name": chat.get("name", ""), "cart": cart,
+def wa_record_quote(store, chat, ref, source="chat", *, web_draft=None):
+    cart = wa_cart_clone(web_draft["cart"] if web_draft else chat.get("cart"))
+    name = web_draft["name"] if web_draft else chat.get("name", "")
+    quote = {"id": ref, "phone": chat["phone"], "name": name, "cart": cart,
              "total": wa_cart_total(cart), "source": source, "at": now_iso()}
+    if web_draft:
+        quote.update(city=web_draft["city"], at=web_draft["at"])
     store.setdefault("whatsappQuotes", []).insert(0, quote)
-    chat.update(lastQuoteRef=ref, needsAdvisor=True, autoReply=False, cart=[])
-    wa_push_notification(store, "quote", "Nueva cotización de WhatsApp",
+    chat.update(lastQuoteRef=ref, needsAdvisor=True, autoReply=False)
+    if source != "web":
+        chat["cart"] = []
+    store["whatsappHistoryRevision"] = int(store.get("whatsappHistoryRevision", 0)) + 1
+    label = "la página web" if source == "web" else "WhatsApp"
+    wa_push_notification(store, "quote", f"Nueva cotización de {label}",
                          f"{ref} · {quote['name'] or quote['phone']} · {wa_money(quote['total'])}",
                          "#/panel/cotizaciones/" + ref, {"phone": quote["phone"], "ref": ref})
     return quote
+
+
+WA_WEB_QUOTE_REF = r"VM-WEB-[0-9A-F]{16}"
+WA_WEB_QUOTE_LIFETIME = 7 * 24 * 60 * 60
+
+
+def wa_web_quote_cart(products, rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        raise operations.OperationError(400, "Agrega al menos un producto a la cotización.")
+    catalog = {item["id"]: item for item in products if item.get("active", True) and item.get("price", 0) > 0}
+    counts = {}
+    for item in rows:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise operations.OperationError(400, "Revisa los productos de tu carrito.")
+        qty = operations.integer(item, "qty", 1, 99)
+        counts[item["id"]] = counts.get(item["id"], 0) + qty
+    cart = []
+    for pid, qty in counts.items():
+        product = catalog.get(pid)
+        if not product:
+            raise operations.OperationError(409, "Uno de los productos ya no está disponible. Revisa tu carrito.")
+        if qty > min(99, int(product.get("stock") or 0)):
+            raise operations.OperationError(409, f"Revisa la cantidad disponible de {product['name']}.")
+        cart = wa_cart_add(cart, product, qty)
+    return cart
+
+
+def wa_web_quote_handoff(store, chat, text):
+    match = re.search(r"\b" + WA_WEB_QUOTE_REF + r"\b", text, re.I)
+    if match:
+        ref = match[0].upper()
+        prior = next((row for row in store.get("whatsappQuotes", []) if row.get("id") == ref), None)
+        if prior and operations.phone_key(prior["phone"]) == operations.phone_key(chat["phone"]):
+            return ""
+        draft = next((row for row in store.get("webQuoteDrafts", {}).values() if row["id"] == ref), None)
+        if prior or not draft or time.time() - draft["created"] > WA_WEB_QUOTE_LIFETIME:
+            return "Esta referencia de la página no está disponible. Escríbenos «asesor» si necesitas ayuda."
+        wa_record_quote(store, chat, ref, "web", web_draft=draft)
+        return f"Tu cotización de la página ya está lista ({ref}).\n\n{WA_QUOTE_NEXT}"
+
+    q = wa_norm(text)
+    if not (q.startswith("hola quiero hacer un pedido a vinicius molding nombre ") and
+            all(label in q for label in (" ciudad ", " total de productos ", " confirmar el envio"))):
+        return None
+    signature = hashlib.sha256(q.encode("utf-8")).hexdigest()
+    if chat.get("lastWebSummary") == signature:
+        return ""
+    chat.update(lastWebSummary=signature, autoReply=False, needsAdvisor=True)
+    store["whatsappHistoryRevision"] = int(store.get("whatsappHistoryRevision", 0)) + 1
+    wa_push_notification(store, "advisor", "Pedido recibido desde la página", chat.get("name") or chat["phone"],
+                         "#/panel/whatsapp?chat=" + chat["phone"], {"phone": chat["phone"]})
+    return f"Recibimos el pedido que preparaste en la página. {WA_QUOTE_NEXT}"
 
 
 def wa_revoke_campaign_consent(store, phone):
@@ -2790,6 +2849,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/checkout" and method == "POST":
             self.checkout()
+            return
+
+        if path == "/api/checkout/quote" and method == "POST":
+            self.web_checkout_quote()
             return
 
         if path == "/api/checkout/simulate" and method == "POST":
@@ -3737,6 +3800,54 @@ class Handler(BaseHTTPRequestHandler):
                         break
         self.send_json(200, {"ok": True})
 
+    def web_checkout_quote(self):
+        if self.headers.get("Origin") and not self.allowed_origin():
+            self.send_json(403, {"error": "Origen no autorizado."})
+            return
+        if rate_limited(_PUBLIC_HITS, "web-quote:" + _client_ip(self), 24, 3600):
+            self.send_json(429, {"error": "Espera un momento antes de solicitar otra cotización."})
+            return
+        try:
+            body = self.read_json()
+            if not isinstance(body, dict):
+                raise operations.OperationError(400, "Revisa los datos de la cotización.")
+            request_id = operations.text(body, "requestId", 36, required=True)
+            if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", request_id):
+                raise operations.OperationError(400, "Vuelve a intentar crear la cotización desde el carrito.")
+            name = " ".join(operations.text(body, "name", 80, required=True).split())
+            city = " ".join(operations.text(body, "city", 80, required=True).split())
+            rows = body.get("cart")
+            fingerprint = hashlib.sha256(json.dumps([name, city, rows], sort_keys=True).encode()).hexdigest()
+            with LOCK:
+                store = load_store()
+                now = time.time()
+                drafts = store.setdefault("webQuoteDrafts", {})
+                draft = drafts.get(request_id)
+                if draft and now - draft["created"] <= WA_WEB_QUOTE_LIFETIME:
+                    if draft["fingerprint"] != fingerprint:
+                        raise operations.OperationError(409, "El carrito cambió. Vuelve a preparar la cotización.")
+                else:
+                    cart = wa_web_quote_cart(store.get("products", []), rows)
+                    draft = {"id": "VM-WEB-" + secrets.token_hex(8).upper(), "name": name, "city": city, "cart": cart,
+                             "at": now_iso(), "created": now, "fingerprint": fingerprint}
+                    recent = [(key, row) for key, row in drafts.items() if key != request_id
+                              and now - row["created"] <= WA_WEB_QUOTE_LIFETIME][-499:]
+                    store["webQuoteDrafts"] = {**dict(recent), request_id: draft}
+                    save_store(store)
+            cart = draft["cart"]
+            items = [f"{row['qty']} × {row['name']} ({row['sku']})" for row in cart[:8]]
+            if len(cart) > 8:
+                items.append(f"Y {len(cart) - 8} productos más en la cotización.")
+            text = "\n".join([f"Hola, preparé esta cotización en la página de Vinicius Molding: {draft['id']}.",
+                              f"Nombre: {name}", f"Ciudad: {city}", "", *items, "",
+                              f"Total de productos: {wa_money(wa_cart_total(cart))} COP.", "¿Me pueden confirmar el envío?"])
+            self.send_json(200, {"quoteRef": draft["id"], "chatUrl": wa_send_link(wa_cfg()["phone"], text)},
+                           {"Cache-Control": "no-store"})
+        except operations.OperationError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+        except (ValueError, UnicodeError):
+            self.send_json(400, {"error": "Revisa los datos de la cotización."})
+
     def whatsapp_bridge_inbound(self):
         if not self.allow_bridge():
             return
@@ -3803,7 +3914,13 @@ class Handler(BaseHTTPRequestHandler):
                     {"phone": phone},
                 )
             chat_auto = chat.get("autoReply", True)
-            if unsubscribe or (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or (api["autoReply"] and chat_auto):
+            web_reply = None if unsubscribe else wa_web_quote_handoff(store, chat, text)
+            if web_reply is not None:
+                reply = web_reply if api["autoReply"] and chat_auto else ""
+                if reply:
+                    chat["messages"].append({"id": bot_id, "from": "out", "text": reply, "at": now_iso(),
+                                             "bot": True, "delivery": "pending"})
+            elif unsubscribe or (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or (api["autoReply"] and chat_auto):
                 answer = wa_bot_answer(
                     text,
                     store.get("products") or [],
@@ -3943,9 +4060,18 @@ class Handler(BaseHTTPRequestHandler):
                         })
                         chat["updatedAt"] = now_iso()
                         chat["messages"] = chat["messages"][-80:]
+                        chat_auto = chat.get("autoReply", True)
+                        web_reply = None if unsubscribe else wa_web_quote_handoff(store, chat, text)
+                        if web_reply is not None:
+                            if web_reply and api["autoReply"] and chat_auto:
+                                bot_id = "b_" + secrets.token_hex(6)
+                                chat["messages"].append({"id": bot_id, "from": "out", "text": web_reply,
+                                                         "at": now_iso(), "bot": True})
+                                replies.append((sender, bot_id, text, web_reply, None, [], []))
+                            continue
                         if (unsubscribe or
                                 (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or
-                                (api["autoReply"] and chat.get("autoReply", True))):
+                                (api["autoReply"] and chat_auto)):
                             answer = wa_bot_answer(
                                 text,
                                 store.get("products") or [],
@@ -4266,7 +4392,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 if actor["id"] not in row.get("dismissedBy", [])]})
                 return
             quote = next((staff_quote_view(row, actor, detail=True) for row in rows if row["id"] == reference), None)
-        if not quote or not re.fullmatch(r"VM-COT-[A-F0-9]{6}", reference):
+        if not quote or not re.fullmatch(r"(?:VM-COT-[A-F0-9]{6}|" + WA_WEB_QUOTE_REF + r")", reference):
             self.send_json(404, {"error": "Cotización no encontrada."})
             return
         if (query.get("pdf") or [""])[0] == "1":

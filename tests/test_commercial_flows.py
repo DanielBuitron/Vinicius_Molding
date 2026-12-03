@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from PIL import Image
@@ -514,6 +515,132 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual([status for status, _ in calls], [200, 200])
             self.assertTrue(calls[0][1]["chatUrl"].startswith("https://wa.me/"))
             self.assertEqual(server.load_store()["whatsappChats"][phone]["cart"][0]["qty"], 1)
+
+    def test_checkout_handoff_preserves_cart_and_records_the_same_quote_once(self):
+        phone = "573000000002"
+        company_phone = "573000000001"
+        config = {"company": {"whatsapp": company_phone}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value=config), patch.object(server, "_PUBLIC_HITS", {}):
+            store = server.fresh_store()
+            existing = server.wa_web_quote_cart(store["products"], [{"id": "cera-brillo", "qty": 1}])
+            store["whatsappChats"] = {phone: {"id": phone, "phone": phone, "messages": [], "cart": existing}}
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            handler.headers = {}
+            handler.client_address = ("127.0.0.1", 12345)
+            handler.allow_bridge = lambda: True
+            handler.require_user = lambda *args: {"id": "demo-admin", "role": "admin"}
+            responses = []
+            handler.send_json = lambda status, payload, *args: responses.append((status, payload))
+            order = {"name": "Cliente Web", "city": "Tuluá", "requestId": str(uuid4()),
+                     "cart": [{"id": "cera-fibra", "qty": 1, "price": 1}]}
+            handler.read_json = lambda: order
+            handler.web_checkout_quote()
+            self.assertEqual(responses[-1][0], 200)
+            checkout = responses[-1][1]
+            ref = checkout["quoteRef"]
+            params = parse_qs(urlsplit(checkout["chatUrl"]).query)
+            self.assertEqual(params["phone"], [company_phone])
+            self.assertIn(ref, params["text"][0])
+            self.assertIn("$36.000 COP", params["text"][0])
+            handler.web_checkout_quote()
+            self.assertEqual(responses[-1], (200, checkout))
+            self.assertFalse(server.load_store().get("whatsappQuotes"))
+
+            inbound = {"phone": phone, "name": "Perfil WhatsApp", "messageId": "web-1", "text": params["text"][0]}
+            handler.read_json = lambda: inbound
+            handler.whatsapp_bridge_inbound()
+            ack = responses[-1][1]
+            self.assertIn("Tu cotización de la página ya está lista", ack["reply"])
+            self.assertIn(ref, ack["reply"])
+            self.assertIn("Un asesor", ack["reply"])
+            self.assertFalse(ack["media"])
+            self.assertFalse(ack["actions"])
+            handler.whatsapp_bridge_inbound()
+            self.assertEqual(responses[-1][1]["reply"], "")
+            inbound["messageId"] = "web-2"
+            handler.whatsapp_bridge_inbound()
+            self.assertEqual(responses[-1][1]["reply"], "")
+            saved = server.load_store()
+            self.assertEqual(len(saved["whatsappQuotes"]), 1)
+            chat = saved["whatsappChats"][phone]
+            self.assertEqual(chat["cart"], existing)
+            self.assertFalse(chat["autoReply"])
+            self.assertTrue(chat["needsAdvisor"])
+            self.assertEqual(chat["lastQuoteRef"], ref)
+            self.assertEqual(len([msg for msg in chat["messages"] if msg["from"] == "out"]), 1)
+            self.assertEqual(len([note for note in saved["notifications"] if note["type"] == "quote"]), 1)
+            handler.staff_quotes({"ref": [ref]})
+            self.assertEqual(responses[-1][0], 200)
+            quote = responses[-1][1]["quote"]
+            self.assertEqual((quote["source"], quote["name"], quote["city"], quote["total"]),
+                             ("web", "Cliente Web", "Tuluá", 36000))
+            files = []
+            handler.send_bytes = lambda status, data, mime, headers: files.append((status, data, mime, headers))
+            handler.staff_quotes({"ref": [ref], "pdf": ["1"]})
+            status, content, mime, headers = files[0]
+            self.assertEqual((status, mime), (200, "application/pdf"))
+            self.assertTrue(content.startswith(b"%PDF-"))
+            self.assertIn(ref, headers["Content-Disposition"])
+
+            inbound.update(phone="573000000003", messageId="forwarded")
+            handler.whatsapp_bridge_inbound()
+            self.assertIn("referencia de la página no está disponible", responses[-1][1]["reply"])
+            self.assertEqual(len(server.load_store()["whatsappQuotes"]), 1)
+            inbound.update(messageId="chat-1", text="Quiero una cera moldeadora")
+            handler.whatsapp_bridge_inbound()
+            self.assertEqual(responses[-1][1]["reply"], "Listo, agregué.")
+            action = responses[-1][1]["actions"][0]["id"]
+            inbound.update(messageId="chat-2", text=action)
+            doc = (Path(folder) / "cotizacion.pdf", "VM-COT-ABCD12")
+            with patch.object(server, "wa_quote_pdf", return_value=doc):
+                handler.whatsapp_bridge_inbound()
+            self.assertEqual([row["source"] for row in server.load_store()["whatsappQuotes"]], ["chat", "web"])
+
+    def test_older_checkout_message_is_a_handoff_even_without_an_automatic_reply(self):
+        legacy = ("Hola, quiero hacer un pedido a Vinicius Molding.\n"
+                  "Nombre: Cliente demo\nCiudad: Tuluá\n\n1 × Cera y fibra (VM-CF-150) · $ 36.000\n\n"
+                  "Total de productos: $ 36.000 COP\n¿Me pueden confirmar el envío?")
+        phone = "573000000002"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={"whatsappApi": {"autoReply": False}}):
+            handler = object.__new__(server.Handler)
+            handler.allow_bridge = lambda: True
+            handler.read_json = lambda: {"phone": phone, "name": "Cliente demo", "text": legacy, "messageId": "legacy"}
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            handler.whatsapp_bridge_inbound()
+            self.assertEqual(responses[-1][1]["reply"], "")
+            store = server.load_store()
+            self.assertFalse(store.get("whatsappQuotes"))
+            self.assertTrue(store["whatsappChats"][phone]["needsAdvisor"])
+            self.assertIn("Pedido recibido desde la página", [note["title"] for note in store["notifications"]])
+
+    def test_cloud_webhook_uses_the_web_quote_instead_of_rebuilding_it(self):
+        phone = "573000000002"
+        ref = "VM-WEB-0123456789ABCDEF"
+        config = {"whatsappApi": {"appSecret": "demo", "token": "demo", "phoneNumberId": "demo"}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value=config), patch.object(server, "wa_graph_reply") as send:
+            store = server.fresh_store()
+            cart = server.wa_web_quote_cart(store["products"], [{"id": "cera-fibra", "qty": 1}])
+            store["webQuoteDrafts"] = {"checkout": {"id": ref, "name": "Cliente demo", "city": "Tuluá",
+                                                    "at": server.now_iso(), "created": server.time.time(), "cart": cart}}
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            msg = {"id": "cloud-1", "from": phone, "text": {"body": "Cotización de la página: " + ref}}
+            handler.read_json = lambda secret: {"entry": [{"changes": [{"value": {"messages": [msg]}}]}]}
+            handler.send_json = lambda status, payload: self.assertEqual(status, 200)
+            handler.whatsapp_webhook_event()
+            msg["id"] = "cloud-2"
+            handler.whatsapp_webhook_event()
+            send.assert_called_once()
+            self.assertIn(ref, send.call_args.args[2])
+            self.assertEqual(send.call_args.args[3:], ([], []))
+            saved = server.load_store()
+            self.assertEqual([(row["id"], row["source"]) for row in saved["whatsappQuotes"]], [(ref, "web")])
+            self.assertFalse(saved["whatsappChats"][phone]["autoReply"])
 
     def test_staff_notices_include_shared_handoffs_and_only_the_advisors_own_routes(self):
         store = {"notifications": [
