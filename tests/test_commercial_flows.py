@@ -403,6 +403,63 @@ class WhatsAppTests(unittest.TestCase):
                 self.assertIn(expected.casefold(), answer["reply"].casefold())
                 self.assertEqual(answer["cart"], [])
 
+    def test_hair_loss_consultation_keeps_context_and_does_not_require_photos(self):
+        phone = "0000000000"
+        products = server.SEED_PRODUCTS
+        chat = {"lastProductId": "cera-brillo"}
+        for text in ("Tengo problemas con la caída del pelo", "Que productos tiene para la caída", "No tengo foto"):
+            result = server.wa_bot_answer(text, products, phone, chat.get("lastProductId"),
+                                          last_advice_topic=server.wa_previous_advice_topic(chat))
+            self.assertIn("Shampoo protección capilar", result["reply"])
+            self.assertIn("dermatología", result["reply"])
+            self.assertIn("Por ejemplo", result["reply"])
+            self.assertEqual(result["adviceTopic"], "caida")
+            self.assertFalse(result["media"])
+            self.assertFalse(result["cart"])
+            server.wa_remember_bot_selection(chat, result)
+        self.assertIn("Con tu descripción basta", result["reply"])
+        complement = server.wa_bot_answer("¿Con qué más lo puedo complementar?", products, phone,
+                                          chat["lastProductId"], last_advice_topic=chat["lastAdviceTopic"])
+        self.assertIn("Tónico orgánico", complement["reply"])
+        self.assertIn("paso aparte de cuidado cosmético", complement["reply"])
+        self.assertIsNone(complement["productId"])
+        loss = server.wa_bot_answer("Siento que sale de raíz y tengo menos densidad", products, phone,
+                                    last_advice_topic=chat["lastAdviceTopic"])
+        self.assertIn("dermatología revise la causa", loss["reply"])
+        self.assertIsNone(loss["productId"])
+        alternatives = server.wa_bot_answer("Tengo caída y no quiero minoxidil", products, phone)
+        self.assertIn("Shampoo protección capilar", alternatives["reply"])
+        self.assertEqual(server.wa_previous_advice_topic({"messages": [
+            {"from": "in", "text": "Se me cae el cabello"}, {"from": "in", "text": "No tengo foto"},
+        ]}), "caida")
+
+    def test_advice_gives_relevant_examples_from_available_products_and_handles_red_flags(self):
+        products = server.SEED_PRODUCTS
+        phone = "0000000000"
+        cases = (
+            ("Tengo el cabello grasoso y caspa", "Shampoo anticaspa carbón activo", "durante el lavado"),
+            ("Mi peinado no dura, ¿qué me recomiendas?", "Pasta moldeadora", "cabello seco"),
+            ("Necesito suavizar mi barba", "Serum barba y crecimiento", "péinala"),
+            ("¿Qué diferencia hay entre la cera y fibra y la cera moldeadora?", "Acabado húmedo", "Brillo medio"),
+            ("¿Qué tienen para la caída y cuál es el precio?", "Shampoo protección capilar", "$49.000 COP"),
+            ("¿Cuál minoxidil me recomiendas?", "consulta con un profesional", "presentación"),
+        )
+        for question, first, second in cases:
+            with self.subTest(question=question):
+                result = server.wa_bot_answer(question, products, phone, "cera-brillo")
+                self.assertIn(first, result["reply"])
+                self.assertIn(second, result["reply"])
+                self.assertFalse(result["cart"])
+        styling = server.wa_bot_answer("¿Con qué lo combino y en qué orden?", products, phone, "pomada")
+        self.assertIn("primero lava con Shampoo protección capilar", styling["reply"])
+        self.assertIn("Luego usa Pomada", styling["reply"])
+        severe = server.wa_bot_answer("Tengo caída repentina y zonas calvas", products, phone)
+        self.assertIn("dermatología", severe["reply"])
+        self.assertIsNone(severe["productId"])
+        self.assertNotIn("Shampoo", severe["reply"])
+        out_of_stock = [{**item, "stock": 0} if item["id"] == "shampoo-proteccion" else item for item in products]
+        self.assertIsNone(server.wa_bot_answer("Se me cae el pelo", out_of_stock, phone)["productId"])
+
     def test_actions_and_handoff_remain_separate(self):
         products = server.SEED_PRODUCTS
         answer = server.wa_bot_answer("Hola, agrega 2 cera moldeadora", products, "0000000000")

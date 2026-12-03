@@ -1952,10 +1952,24 @@ def wa_remember_bot_selection(chat, answer):
     selected = answer["productId"]
     if "variantFamily" in answer or selected != chat.get("lastProductId"):
         chat["lastVariantFamily"] = answer.get("variantFamily")
+    if "adviceTopic" in answer or "variantFamily" in answer or selected != chat.get("lastProductId"):
+        chat["lastAdviceTopic"] = answer.get("adviceTopic")
     chat["lastProductId"] = selected
 
 
-def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name="", last_variant_family=None):
+def wa_previous_advice_topic(chat):
+    if "lastAdviceTopic" in chat:
+        return chat["lastAdviceTopic"]
+    for item in reversed(chat.get("messages", [])[-8:]):
+        if item.get("from") == "in":
+            topic, _ = whatsapp_advice.advice_context(wa_norm(item.get("text")), ())
+            if topic:
+                return topic
+    return None
+
+
+def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name="", last_variant_family=None,
+                  last_advice_topic=None):
     q = wa_norm(text)
     greeting = r"^(hola|buenas tardes|buenas noches|buenos dias|buen dia|buenas|hey|hi)\b"
     remainder = re.sub(greeting, "", q, count=1).strip()
@@ -1988,6 +2002,9 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         family = remembered_family
     q = wa_expand_variant_choice(q, family or remembered_family)
     category = wa_match_category(q)
+    matches = wa_catalog_matches(q, products)
+    topic, asks_advice = whatsapp_advice.advice_context(q, matches, last_advice_topic)
+    no_photo = bool(whatsapp_advice.NO_PHOTO.search(q))
     unboxed = bool(re.search(WA_UNBOXED_REQUEST, q))
     unboxed_followup = unboxed and not re.sub(
         r"\b(quiero|quisiera|ver|me|puedes|por favor|foto|fotos|la|el|del|producto|muestra|manda|envia)\b",
@@ -2003,8 +2020,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         or "todo el catalogo" in q
         or (("ver todo" in q or "muestra todo" in q) and "cotiz" not in q)
     ) and "cotiz" not in q and not family
-    wants_image = unboxed or bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", browse_text))
-    retry_image = any(k in q for k in (
+    wants_image = not no_photo and (unboxed or bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", browse_text)))
+    retry_image = not no_photo and any(k in q for k in (
         "no veo", "no me llega", "no llego", "no llega", "sin foto",
         "no aparece", "no salio", "otra vez la foto", "reenvia", "reenviar",
     ))
@@ -2020,12 +2037,13 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     wants_pdf = any(k in q for k in ("pdf", "documento", "archivo")) and ("catalogo" in q or "cotiz" in q or wants_quote)
     wants_cart_view = any(k in q for k in ("carrito", "que llevo", "mi pedido", "resumen"))
     wants_clear = q == "cancelar" or any(k in q for k in ("vaciar", "limpiar carrito", "borra todo", "borrar todo", "cancelar pedido"))
-    wants_remove = not unboxed and bool(re.search(r"\b(quita|quitar|elimina|eliminar|sacar|no quiero|no agregues|sin el|sin la)\b", q))
+    wants_remove = not (unboxed or no_photo) and bool(
+        re.search(r"\b(quita|quitar|elimina|eliminar|sacar|no agregues)\b", q)
+        or (not asks_advice and re.search(r"\b(no quiero|sin el|sin la)\b", q)))
     wants_human = wa_requests_advisor(text)
     explicit_add = bool(re.search(r"\b(?:agrega(?:r|me|lo|la)?|anad(?:e|ir|eme|elo|ela)|suma|sumar|ponme|metel[oa]|meteme|llevame)\b|^\d+(?:x| de)\s+", q))
     buy = bool(re.search(r"\b(?:quiero|quisiera|queremos|necesito) (?:comprar|llevar|pedir)\b|^(?:comprar|compro|me (?:l[oa] )?llevo)\b", q))
     purchase_help = bool(re.search(r"\b(?:como|donde) (?:puedo |se puede )?(?:comprar|compro|agregar|agrego|pedir|pido)\b", q))
-    asks_advice = whatsapp_advice.advice_question(q) or bool(re.search(r"\bseda\b", q))
     asks_price = bool(re.search(r"\b(precio|precios|cuesta|cuestan|cuanto vale|cuanto valen)\b", q))
     asks_details = bool(re.search(r"\b(saber|conocer|informacion|detalles)\b", q))
     soft_add = bool(re.search(r"\b(quiero|quisiera|queremos|necesito|dame|regalame)\b", q))
@@ -2108,7 +2126,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             wa_cart_options(result)
         return result
 
-    if wants_catalog or (wants_pdf and "catalogo" in q):
+    if (wants_catalog or (wants_pdf and "catalogo" in q)) and not asks_advice:
         result["openShop"] = True
         result["productId"] = None
         result["variantFamily"] = None
@@ -2120,7 +2138,6 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if store_reply and not (wants_add or wants_image):
         result["reply"] = store_reply
         return result
-    matches = wa_catalog_matches(q, products)
     if family and not matches:
         options = wa_variant_options(q, products, family)
         _, title, prompt, _ = WA_ACCESSORY_FAMILIES[family]
@@ -2134,7 +2151,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if not matches and not group and re.search(r"\bl(?:as|os) caras\b", q):
         result["reply"] = "¿Te refieres a las ceras para peinar? Tenemos cera moldeadora, cera y fibra y cera Kids."
         return result
-    if not matches and not unboxed and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
+    if not matches and not (unboxed or no_photo or (topic and asks_advice)) and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
         proposal = wa_suggest_product(q, products)
         if proposal:
             result.update(reply=f"¿Te refieres a {proposal['name']}?", productId=proposal["id"])
@@ -2148,18 +2165,21 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         r"angulo|angulos|cuanto|cuesta|vale|precio|tiene|y de ese)\b\s*)+", q))
     if not target and (followup or ((retry_image or unboxed_followup) and not matches and not group)):
         target = last
-    photo_request = wants_image or retry_image or (browse_intent and (target or group)) or (
-        target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS))
+    photo_request = not no_photo and (wants_image or retry_image or (browse_intent and (target or group)) or (
+        target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS)))
 
-    if asks_advice and not asks_price:
-        if len(matches) > 1:
-            result["reply"] = wa_list_products(matches, "Hay varias presentaciones")
+    professional = whatsapp_advice.HEALTH.search(q) or any(whatsapp_advice.guided_product(item) for item in matches)
+    if asks_advice and (not asks_price or not matches or topic == "caida" or professional):
+        if len(matches) > 1 and not (topic or professional):
+            result["reply"] = whatsapp_advice.compare_products(matches)
             result.update(productId=None, variantFamily=None)
             return result
-        result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None)
+        result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None, topic)
+        result.update(adviceTopic=topic, productId=selected["id"] if selected else None)
         if selected:
-            result["productId"] = selected["id"]
-            if photo_request:
+            if asks_price:
+                result["reply"] += f"\n\n{selected['name']} · {wa_catalog_price(selected)}."
+            if wants_image or retry_image:
                 wa_attach_product_image(result, selected, reply=result["reply"], question=q)
         return result
 
@@ -2182,7 +2202,10 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         elif asks_price and wants_list:
             result["reply"] = wa_list_products(products[:18], "Precios del catálogo")
         else:
-            result["reply"] = "Claro. ¿De cuál producto necesitas " + ("el precio?" if asks_price else "la foto?")
+            if asks_price or photo_request:
+                result["reply"] = "Claro. ¿De cuál producto necesitas " + ("el precio?" if asks_price else "la foto?")
+            else:
+                result["reply"] = "Cuéntame qué quieres lograr con tu cabello o qué producto quieres conocer."
         return result
 
     if wants_add:
@@ -3789,6 +3812,7 @@ class Handler(BaseHTTPRequestHandler):
                     chat.get("cart") or [],
                     chat.get("name") or name,
                     chat.get("lastVariantFamily"),
+                    wa_previous_advice_topic(chat),
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
@@ -3930,6 +3954,7 @@ class Handler(BaseHTTPRequestHandler):
                                 chat.get("cart") or [],
                                 chat.get("name") or "",
                                 chat.get("lastVariantFamily"),
+                                wa_previous_advice_topic(chat),
                             )
                             wa_remember_bot_selection(chat, answer)
                             if "cart" in answer:
