@@ -238,6 +238,41 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual([item["siteId"] for item in again["stops"]], [site["id"]] * 2)
         self.assertEqual([item["name"] for item in again["mapStops"]], [site["name"]] * 2)
 
+    def test_stop_saves_delivery_once_and_can_attach_a_balance_after_closing(self):
+        customer = self.create_customer()
+        route_path = "/api/operations/routes"
+        proposal = {"kind": "pueblo", "locality": "Dagua", "estimateMinutes": 25}
+        route = self.request("POST", route_path, self.advisor, proposal, 201)[0]["route"]
+        endpoint = route_path + "/" + route["id"]
+        client_path = "/api/operations/customers/" + customer["id"]
+        stop = {"action": "marcar-parada", "kind": "entrega", "siteId": customer["sites"][0]["id"], "requestId": "entrega-1",
+                "position": {"lat": 3.44, "lng": -76.53, "accuracy": 8}}
+        finance = {"terms": "credito", "total": 500000, "frequency": "mensual"}
+        self.request("PATCH", endpoint, self.admin, {"action": "aprobar"})
+        self.request("PATCH", endpoint, self.advisor, {"action": "iniciar"})
+        self.request("PATCH", endpoint, self.advisor, {**stop, "delivery": {"terms": "credito", "total": 500000}}, 400)
+        self.assertEqual(self.request("GET", endpoint, self.advisor)[0]["route"]["stops"], [])
+        self.assertEqual(self.request("GET", client_path, self.advisor)[0]["orders"], [])
+        for _ in range(2):
+            data = self.request("PATCH", endpoint, self.advisor, {**stop, "delivery": finance})[0]["route"]
+            self.assertEqual(len(data["stops"]), 1)
+        entry = data["stops"][0]["delivery"]
+        self.assertEqual((entry["customerId"], entry["total"], entry["terms"]), (customer["id"], 500000, "credito"))
+        finance["total"] = 499999
+        self.request("PATCH", endpoint, self.advisor, {**stop, "delivery": finance}, 409)
+        self.assertEqual([row["id"] for row in self.request("GET", client_path, self.advisor)[0]["orders"]], [entry["id"]])
+        self.request("PATCH", endpoint, self.advisor, {**stop, "kind": "cliente", "requestId": "visita-2"})
+        self.request("PATCH", endpoint, self.advisor, {"action": "finalizar"})
+        balance = {"action": "registrar-valor-parada", "stopId": "visita-2", "delivery": {"terms": "saldo", "total": 100000}}
+        self.request("PATCH", endpoint, self.admin, balance, 403)
+        updated = self.request("PATCH", endpoint, self.advisor, balance)[0]["route"]
+        self.assertEqual(updated["status"], "finalizada")
+        self.assertEqual(len(updated["points"]), 2)
+        orders = self.request("GET", client_path, self.advisor)[0]["orders"]
+        self.assertEqual(sorted(order["total"] for order in orders), [100000, 500000])
+        due = self.request("GET", "/api/operations/receivables", self.advisor)[0]["dues"]
+        self.assertEqual(sorted(row["balance"] for row in due), [100000, 500000])
+
     def test_excel_preview_import_export_and_email_search(self):
         from openpyxl import Workbook, load_workbook
         book = Workbook()

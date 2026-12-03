@@ -4,7 +4,8 @@ const FIELD_ROLES = { admin: "Administrador", asesor: "Asesor comercial" };
 const FIELD_STATES = { propuesta: "Por revisar", observada: "Con observaciones", aprobada: "Aprobada", en_curso: "En curso", finalizada: "Finalizada" };
 const FIELD_ACTIONS = {
   proponer: "Propuso la ruta", aprobar: "Aprobó la ruta", observar: "Dejó observaciones", reenviar: "Reenvió la propuesta",
-  "agregar-parada": "Agregó una parada", "marcar-parada": "Registró una parada", iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
+  "agregar-parada": "Agregó una parada", "marcar-parada": "Registró una parada", "registrar-valor-parada": "Registró el valor de una parada",
+  iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
   salida: "Registró la salida", finalizar: "Finalizó la ruta",
 };
 const FIELD_ZONES = ["Norte", "Sur", "Oriente", "Occidente"];
@@ -223,6 +224,22 @@ const fieldRouteTrack = (route) => ({ path: fieldCoordinates(route.points), stop
 const fieldRouteStopCount = (route) => route.stops.filter((stop) => stop.registeredAt || stop.arrivedAt).length;
 const fieldRouteDeliveryCount = (route) => route.stops.filter((stop) => stop.deliveredAt).length;
 
+function fieldStopDelivery(route, stop, advisor) {
+  const entry = stop.delivery;
+  if (entry) {
+    const labels = { contado: "Contado", credito: "Crédito", consignacion: "Consignación", saldo: "Saldo por cobrar" };
+    return `<div class="field-actions"><strong>${esc(labels[entry.terms])} · ${fieldMoney(entry.total)}</strong>
+      <a class="panel-crumb" href="${fieldLink("clientes", entry.customerId)}">Ver en la ficha del cliente</a></div>`;
+  }
+  if (!advisor || (!stop.siteId && !(stop.deliveredAt && !stop.registeredAt))) return "";
+  return `<details class="panel-subform panel-disclosure"><summary>Registrar entrega o saldo</summary>
+    <form class="form" data-form="field-route-stop-delivery" data-id="${esc(route.id)}">
+      <input type="hidden" name="stopId" value="${esc(stop.id)}">
+      <div class="field-form">${fieldDeliveryFields()}</div>
+      <div class="panel-form-actions"><button class="btn" type="submit">Guardar en la parada</button></div>
+    </form></details>`;
+}
+
 function fieldStopRecords(route, advisor, active) {
   const open = route.stops.some((stop) => stop.arrivedAt && !stop.departedAt);
   return route.stops.map((stop) => {
@@ -231,7 +248,8 @@ function fieldStopRecords(route, advisor, active) {
       const label = { normal: "Registrada", cliente: "Visita", entrega: "Entrega" }[stop.kind];
       return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong>
         <p class="panel-meta">${fieldDate(stop.registeredAt)}${location ? " · " + esc(location) : ""}</p></div>
-        ${fieldPill(label, stop.deliveredAt ? "finalizada" : "en_curso")}</div></article>`;
+        ${fieldPill(label, stop.deliveredAt ? "finalizada" : "en_curso")}</div>
+        ${fieldStopDelivery(route, stop, advisor)}</article>`;
     }
     const status = stop.deliveredAt ? fieldPill("Entregada", "finalizada") : stop.departedAt ? fieldPill("Sin entrega", "observada") :
       stop.arrivedAt ? fieldPill("En visita", "en_curso") : fieldPill("Pendiente");
@@ -242,7 +260,7 @@ function fieldStopRecords(route, advisor, active) {
     }
     return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(location)}</p></div>${status}</div>
       ${stop.arrivedAt ? `<p class="panel-meta">Llegada ${fieldDate(stop.arrivedAt)}${stop.departedAt ? ` · Salida ${fieldDate(stop.departedAt)} · ${fieldDuration(stop.durationSeconds)}` : ""}</p>` : ""}
-      ${actions ? `<div class="field-actions">${actions}</div>` : ""}</article>`;
+      ${actions ? `<div class="field-actions">${actions}</div>` : ""}${fieldStopDelivery(route, stop, advisor)}</article>`;
   }).join("") || fieldEmpty("Aún no hay paradas registradas en esta ruta.");
 }
 
@@ -257,6 +275,10 @@ function fieldStopForm(route, customers) {
     <label data-stop-site ${selected ? "" : "hidden"}>Cliente y sede<select name="siteId" ${selected ? "required" : "disabled"}>
       <option value="">Selecciona una sede</option>${sites.map((site) => fieldOption(site.id,
         [site.customerName, site.name, site.address].filter(Boolean).join(" · "), selected?.id)).join("")}</select></label>
+    <details class="field-stop-delivery panel-subform panel-disclosure" data-stop-delivery ${selected ? "" : "hidden"}>
+      <summary>Registrar entrega o saldo (opcional)</summary>
+      <fieldset class="field-form" ${selected ? "" : "disabled"}>${fieldDeliveryFields(true)}</fieldset>
+    </details>
     <div class="panel-form-actions"><button class="btn" type="submit">Guardar parada con GPS</button>
       <a class="btn ghost" href="#/panel/clientes/nuevo?ruta=${esc(route.id)}">Registrar cliente nuevo</a></div></form>`;
 }
@@ -418,6 +440,22 @@ function fieldOrder(order, admin) {
   </details>`;
 }
 
+function fieldDeliveryFields(optional = false) {
+  return `<label>Tipo de registro<select name="terms" data-delivery-terms ${optional ? "" : "required"}>
+          <option value="">${optional ? "Solo guardar parada" : "Selecciona"}</option><option value="contado">Contado</option>
+          <option value="credito">Crédito</option><option value="consignacion">Consignación</option><option value="saldo">Saldo por cobrar</option></select></label>
+        <label data-delivery-total ${optional ? "hidden" : ""}><span data-delivery-amount>Valor entregado (COP)</span>
+          <input name="total" type="number" min="1" max="999999999" step="1" inputmode="numeric" required ${optional ? "disabled" : ""}></label>
+        <label data-field-frequency hidden>Plazo<select name="frequency" disabled><option value="">Selecciona</option>
+          <option data-credit-only value="semanal">Semanal · 7 días</option><option data-credit-only value="quincenal">Quincenal · 15 días</option>
+          <option value="mensual">1 mes</option><option value="bimestral">2 meses</option>
+        </select></label>`;
+}
+
+function fieldDeliveryData({ total, terms, frequency }) {
+  return { total: Number(total), terms, frequency };
+}
+
 function fieldCustomer({ customer, orders }) {
   const admin = fieldIsAdmin();
   const balance = orders.reduce((total, order) => total + order.balance, 0);
@@ -425,13 +463,7 @@ function fieldCustomer({ customer, orders }) {
   const register = `<form class="form" data-form="field-delivery" data-id="${esc(customer.id)}">
       <div class="field-form">${customer.sites.length > 1 ? `<label>Sede<select name="siteId">${customer.sites.map((site) =>
         fieldOption(site.id, site.name + " · " + fieldLocationLabel(site))).join("")}</select></label>` : ""}
-        <label><span data-delivery-amount>Valor entregado (COP)</span><input name="total" type="number" min="1" max="999999999" step="1" inputmode="numeric" required></label>
-        <label>Tipo de registro<select name="terms" required><option value="">Selecciona</option><option value="contado">Contado</option>
-          <option value="credito">Crédito</option><option value="consignacion">Consignación</option><option value="saldo">Saldo por cobrar</option></select></label>
-        <label data-field-frequency hidden>Plazo<select name="frequency" disabled><option value="">Selecciona</option>
-          <option data-credit-only value="semanal">Semanal · 7 días</option><option data-credit-only value="quincenal">Quincenal · 15 días</option>
-          <option value="mensual">1 mes</option><option value="bimestral">2 meses</option>
-        </select></label></div>
+      ${fieldDeliveryFields()}</div>
       <p class="panel-meta" data-delivery-hint>El registro quedará con la fecha de hoy.</p>
       <div class="panel-form-actions"><button class="btn" type="submit">Guardar registro</button></div></form>`;
   const channel = customer.collectionChannel || "panel";
@@ -822,7 +854,7 @@ async function submitFieldForm(form, data, submitter) {
   } else if (kind === "field-password") {
     endpoint = "/api/auth/password";
     data = { current: form.elements.current.value, next: form.elements.next.value };
-  } else if (kind === "field-route-proposal" || kind === "field-route-action" || kind === "field-route-stop") {
+  } else if (kind === "field-route-proposal" || kind === "field-route-action" || kind === "field-route-stop" || kind === "field-route-stop-delivery") {
     endpoint = id ? fieldEndpoint("routes", id) : FIELD_API + "/routes";
     if (id) method = "PATCH";
     if (kind === "field-route-proposal") {
@@ -839,7 +871,11 @@ async function submitFieldForm(form, data, submitter) {
           button.textContent = "Guardar parada con GPS";
         }
       }
-      data = { ...data, action: "marcar-parada", requestId: form.fieldStopKey.id, position: form.fieldStopKey.position };
+      data = { action: "marcar-parada", kind: data.kind, siteId: data.siteId,
+        requestId: form.fieldStopKey.id, position: form.fieldStopKey.position,
+        ...(data.terms ? { delivery: fieldDeliveryData(data) } : {}) };
+    } else if (kind === "field-route-stop-delivery") {
+      data = { action: "registrar-valor-parada", stopId: data.stopId, delivery: fieldDeliveryData(data) };
     } else {
       data.action ||= submitter?.value;
       if (data.action === "entrega") data.position = await fieldRoutePosition(id).catch(() => null);
@@ -869,7 +905,7 @@ async function submitFieldForm(form, data, submitter) {
     data.previous = Number(data.previous);
   } else if (kind === "field-delivery") {
     endpoint = fieldEndpoint("customers", id) + "/deliveries";
-    data.total = Number(data.total);
+    Object.assign(data, fieldDeliveryData(data));
     const signature = JSON.stringify(data);
     if (form.fieldSaleKey?.signature !== signature) form.fieldSaleKey = { signature, id: crypto.randomUUID() };
     data.requestId = form.fieldSaleKey.id;
@@ -894,7 +930,7 @@ async function submitFieldForm(form, data, submitter) {
   if (kind === "field-route-stop" && VM.qs.has("sede")) {
     history.replaceState(null, "", fieldLink("rutas", id));
   }
-  toast("Cambios guardados");
+  toast(data.delivery && kind === "field-route-stop" ? "Parada y registro guardados" : "Cambios guardados");
   if (destination) location.hash = destination;
   else render();
 }
@@ -917,6 +953,9 @@ document.addEventListener("change", (event) => {
     const site = form.elements.siteId;
     site.closest("[data-stop-site]").hidden = site.disabled = control.value === "normal";
     site.required = !site.disabled;
+    const record = form.querySelector("[data-stop-delivery]");
+    record.hidden = record.querySelector("fieldset").disabled = site.disabled;
+    record.open = control.value === "entrega";
   }
   if (control.matches("[data-location-kind]")) {
     const zoned = control.value === "ciudad-zona";
@@ -925,9 +964,11 @@ document.addEventListener("change", (event) => {
     zone.required = zoned;
     if (!zoned) zone.value = "";
   }
-  if (form.dataset.form === "field-delivery" && control.name === "terms") {
+  if (control.matches("[data-delivery-terms]")) {
     const frequency = form.elements.frequency;
     const terms = control.value;
+    const total = form.elements.total;
+    if (!control.required) total.closest("[data-delivery-total]").hidden = total.disabled = !terms;
     const scheduled = terms === "credito" || terms === "consignacion";
     frequency.closest("[data-field-frequency]").hidden = frequency.disabled = !scheduled;
     frequency.required = scheduled;
@@ -940,7 +981,8 @@ document.addEventListener("change", (event) => {
       consignacion: "El valor se suma a la mercancía en consignación. La fecha de revisión se agenda al guardar.",
       saldo: "Escribe el importe que sigue pendiente. Se recordará cada dos días hasta que se pague.",
     };
-    form.querySelector("[data-delivery-hint]").textContent = hints[terms] || "El registro quedará con la fecha de hoy.";
+    const hint = form.querySelector("[data-delivery-hint]");
+    if (hint) hint.textContent = hints[terms] || "El registro quedará con la fecha de hoy.";
   }
 });
 

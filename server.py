@@ -2749,6 +2749,10 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
                 if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
                     collection_changed = resource in ("orders", "deliveries", "payments", "schedule", "collection", "consignment")
+                    if section == "routes":
+                        action = body.get("action")
+                        collection_changed = collection_changed or action == "registrar-valor-parada" or (
+                            action == "marcar-parada" and "delivery" in body)
                     if collection_changed:
                         receivables.plan_notices(store)
                     save_store(store)

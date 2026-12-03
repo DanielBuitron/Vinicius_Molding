@@ -244,6 +244,7 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .field-map-menu a { padding: 9px 8px; border-radius: 6px; }
 .field-map-menu a:hover, .field-map-menu a:focus-visible { background: var(--panel-deep); }
 .field-map-menu small { padding: 5px 8px 1px; line-height: 1.4; }
+.field-stop-delivery { grid-column: 1 / -1; min-width: 0; }
 .panel-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 0; }
 .panel-metric {
   --metric: var(--teal);

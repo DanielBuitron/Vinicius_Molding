@@ -197,7 +197,27 @@ def route_position(value, at):
     return point
 
 
-def record_route_stop(store, route, body, at):
+def record_stop_delivery(store, actor, route, stop, data):
+    if not isinstance(data, dict):
+        raise OperationError(400, "Revisa los datos de la entrega o el saldo.")
+    at = stop.get("deliveredAt") or stop.get("registeredAt")
+    site_id = stop.get("siteId") or (stop["id"] if stop.get("deliveredAt") else "")
+    if not at or not site_id:
+        raise OperationError(409, "Registra una visita o entrega a un cliente para agregar el valor.")
+    customer = next((row for row in store.get("fieldCustomers", [])
+                     if any(site["id"] == site_id for site in row["sites"])), None)
+    if customer is None:
+        raise OperationError(404, "No se encontró el cliente de la parada.")
+    request_id = hashlib.sha256((route["id"] + ":" + stop["id"]).encode("utf-8")).hexdigest()[:32]
+    delivered = datetime.fromisoformat(at).astimezone(timezone(timedelta(hours=-5))).date()
+    order = record_delivery(store, actor, customer, {**data, "siteId": site_id, "requestId": request_id}, delivered)
+    if stop.get("delivery"):
+        return False
+    stop["delivery"] = {key: order[key] for key in ("id", "customerId", "total", "terms")}
+    return True
+
+
+def record_route_stop(store, actor, route, body, at):
     request_id = text(body, "requestId", 55, required=True)
     kind = body.get("kind")
     if kind not in ("normal", "cliente", "entrega"):
@@ -207,6 +227,8 @@ def record_route_stop(store, route, body, at):
     if prior:
         if prior.get("kind") != kind or prior.get("siteId", "") != site_id:
             raise OperationError(409, "Ese identificador pertenece a otra parada.")
+        if "delivery" in body and record_stop_delivery(store, actor, route, prior, body["delivery"]):
+            return prior["name"]
         return None
     position = route_position(body.get("position"), at)
     stop = {"name": "Parada normal"}
@@ -216,6 +238,8 @@ def record_route_stop(store, route, body, at):
     stop.update(id=request_id, kind=kind, registeredAt=at, position=position)
     if kind == "entrega":
         stop["deliveredAt"] = at
+    if "delivery" in body:
+        record_stop_delivery(store, actor, route, stop, body["delivery"])
     route["stops"].append(stop)
     return stop["name"]
 
@@ -266,9 +290,14 @@ def change_route(store, actor, route, body):
         elif action == "iniciar" and state == "aprobada":
             route.update(status="en_curso", startedAt=at)
         elif action == "marcar-parada" and state == "en_curso":
-            note = record_route_stop(store, route, body, at)
+            note = record_route_stop(store, actor, route, body, at)
             if note is None:
                 return route_detail(route)
+        elif action == "registrar-valor-parada" and state in ("en_curso", "finalizada"):
+            stop = find(route["stops"], body.get("stopId"), "Parada no encontrada.")
+            if not record_stop_delivery(store, actor, route, stop, body.get("delivery")):
+                return route_detail(route)
+            note = stop["name"]
         elif action == "finalizar" and state == "en_curso":
             if any(stop.get("arrivedAt") and not stop.get("departedAt") for stop in route["stops"]):
                 raise OperationError(409, "Registra la salida de la visita abierta antes de finalizar.")
