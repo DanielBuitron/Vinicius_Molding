@@ -14,6 +14,7 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import { createWorkspace, messageContent, personalJid, phoneFor } from "./workspace.js";
 import { createProfilePhotos } from "./profile-photos.js";
+import { incomingMessages, watchIncomingSync } from "./receive.js";
 
 const PORT = Number(process.env.WA_BRIDGE_PORT || 3100);
 const API = (process.env.VM_API || "http://127.0.0.1:8080").replace(/\/$/, "");
@@ -31,6 +32,7 @@ const session = {
   qrAt: 0,
   me: null,
   lastError: null,
+  incoming: {},
 };
 
 let sock = null;
@@ -108,6 +110,10 @@ function postJson(url, body, timeoutMs) {
         res.on("data", (chunk) => (data += chunk));
         res.on("end", () => {
           try {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              reject(new Error(`El panel respondió ${res.statusCode} al conector de WhatsApp.`));
+              return;
+            }
             resolve(JSON.parse(data || "{}"));
           } catch (err) {
             resolve({ raw: data });
@@ -217,6 +223,9 @@ async function startSock() {
     connectTimeoutMs: 20000,
   });
   sock = next;
+  const incoming = { completedSync: false, extraBatches: 0 };
+  session.incoming = incoming;
+  watchIncomingSync(next, () => sock === next, incoming);
   workspace.use(state.creds.me?.id);
   const withWorkspace = (handler) => (event) => {
     if (gen !== sockGen) return;
@@ -310,38 +319,29 @@ async function startSock() {
     }
   });
 
-  next.ev.on("messages.upsert", async ({ messages, type }) => {
+  next.ev.on("messages.upsert", async (event) => {
     if (gen !== sockGen) return;
     workspace.use(next.user?.id || state.creds.me?.id);
-    workspace.ingest(messages);
-    if (type !== "notify") return;
-    for (const msg of messages || []) {
+    workspace.ingest(event.messages);
+    for (const msg of incomingMessages(event)) {
       try {
-        if (!msg || !msg.message || msg.key.fromMe) continue;
-        const jid = msg.key.remoteJid || "";
-        if (!jid || jid.endsWith("@g.us") || jid === "status@broadcast") continue;
         const text = msgText(msg);
         if (!text) continue;
+        incoming.lastReceivedAt = Date.now();
+        incoming.lastType = event.type;
         const contact = await contactFromMessage(msg, next);
         if (!contact.jid || !contact.phone || gen !== sockGen) continue;
-        let answer = "";
-        let media = [];
-        let fallback = "";
-        let replyId = "";
-        try {
-          const res = await postJson(API + "/api/whatsapp/bridge/inbound", {
-            phone: contact.phone,
-            name: contact.name,
-            jid: contact.jid,
-            account: personalJid(next.user?.id),
-            text,
-            messageId: msg.key.id || "",
-          });
-          answer = (res && res.reply) || "";
-          media = (res && res.media) || [];
-          fallback = (res && res.fallback) || "";
-          replyId = (res && res.replyId) || "";
-        } catch (_) {}
+        const res = await postJson(API + "/api/whatsapp/bridge/inbound", {
+          phone: contact.phone,
+          name: contact.name,
+          jid: contact.jid,
+          account: personalJid(next.user?.id),
+          text,
+          messageId: msg.key.id,
+        });
+        if (!res.ok) throw new Error("El panel no confirmó la recepción del mensaje de WhatsApp.");
+        incoming.lastProcessedAt = Date.now();
+        const { reply: answer = "", media, fallback = "", replyId = "" } = res;
         // Primero archivos (foto/PDF), luego texto: si falla la foto el usuario no cree que ya llegó.
         const mediaItems = Array.isArray(media) ? media : [];
         let mediaOk = 0;
@@ -524,6 +524,7 @@ const server = http.createServer(async (req, res) => {
         qrAt: session.qrAt,
         me: session.me,
         lastError: session.lastError,
+        incoming: session.incoming,
       });
     }
     if (req.method === "GET" && u.pathname === "/qr.png") {

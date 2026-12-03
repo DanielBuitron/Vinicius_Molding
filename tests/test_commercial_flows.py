@@ -489,6 +489,27 @@ class WhatsAppTests(unittest.TestCase):
             self.assertTrue(server.wa_use_linked_history(store, owner))
             self.assertEqual(store["whatsappChats"][previous["id"]]["messages"], previous["messages"])
 
+    def test_bridge_answers_buenas_tardes_once_for_the_same_received_message(self):
+        account = "573000000001@s.whatsapp.net"
+        phone = "573000000002"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}):
+            store = server.fresh_store()
+            store["whatsappHistoryOwner"] = account
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            handler.allow_bridge = lambda: True
+            handler.read_json = lambda: {"account": account, "phone": phone, "jid": phone + "@s.whatsapp.net",
+                                         "name": "Prueba", "messageId": "saludo-1", "text": "Buenas tardes"}
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            handler.whatsapp_bridge_inbound()
+            handler.whatsapp_bridge_inbound()
+            self.assertEqual([status for status, _ in responses], [200, 200])
+            self.assertIn("Vinicius Molding", responses[0][1]["reply"])
+            self.assertEqual(responses[1][1]["reply"], "")
+            self.assertEqual(len(server.load_store()["whatsappChats"][phone]["messages"]), 2)
+
     def test_bot_reply_only_reaches_delivered_when_whatsapp_reports_it(self):
         account = "573000000001@s.whatsapp.net"
         phone = "573000000002"
