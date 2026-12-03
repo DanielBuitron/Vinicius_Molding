@@ -173,6 +173,8 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .panel-filter button { min-height: 40px; border: 1px solid var(--panel-edge); padding: 6px 10px; border-radius: 7px; color: var(--panel-quiet); background: var(--panel-deep); font-size: 12px; }
 .panel-filter button[aria-pressed=true] { color: var(--panel-text); border-color: var(--panel-red-line); background: color-mix(in srgb, var(--red) 18%, var(--card)); }
 .panel-filter small { color: inherit; margin-inline-start: 2px; font-variant-numeric: tabular-nums; }
+.route-advisor-filter { display: grid; gap: 5px; width: min(100%, 272px); }
+.route-advisor-filter select { min-width: 0; width: 100%; }
 .admin .field-facts { margin: 0; gap: 9px; }
 .admin .field-facts div { background: var(--panel-deep); border-color: var(--panel-edge); }
 .admin .field-facts dd { overflow-wrap: anywhere; }

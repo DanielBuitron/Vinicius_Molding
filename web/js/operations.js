@@ -114,29 +114,74 @@ function fieldProposal(route = {}, sites = []) {
   </form>`;
 }
 
+const fieldRouteGroup = (status) => status === "en_curso" || status === "finalizada" ? status : "pendientes";
+
+function fieldRouteCounts(routes) {
+  return routes.reduce((result, route) => {
+    result[fieldRouteGroup(route.status)] += 1;
+    result.toReview += Number(route.status === "propuesta");
+    result.delivered += route.deliveredCount;
+    return result;
+  }, { todas: routes.length, pendientes: 0, en_curso: 0, finalizada: 0, toReview: 0, delivered: 0 });
+}
+
+function fieldRouteMetrics(counts) {
+  return panelMetrics([
+    { label: "Por revisar", value: counts.toReview, tone: "gold" },
+    { label: "Rutas en curso", value: counts.en_curso },
+    { label: "Entregas registradas", value: counts.delivered, detail: fieldCount(counts.finalizada, "ruta finalizada", "rutas finalizadas"), tone: "red" },
+  ], "Indicadores de rutas");
+}
+
+function updateFieldRouteFilters(list, group, updateCounts = false) {
+  const advisorId = list.querySelector("[data-route-advisor]")?.value || "";
+  const advisorRoutes = [];
+  let visible = 0;
+  for (const row of list.querySelectorAll("[data-route-row]")) {
+    const matches = !advisorId || row.dataset.routeAdvisorId === advisorId;
+    row.hidden = !matches || (group !== "todas" && row.dataset.routeRow !== group);
+    if (!row.hidden) visible += 1;
+    if (matches && updateCounts) {
+      advisorRoutes.push({ status: row.dataset.routeStatus, deliveredCount: Number(row.dataset.routeDelivered) });
+    }
+  }
+  list.querySelector("[data-route-empty]").hidden = visible > 0;
+  if (updateCounts) {
+    const counts = fieldRouteCounts(advisorRoutes);
+    list.querySelectorAll("[data-route-filter]").forEach((button) => {
+      button.querySelector("small").textContent = counts[button.dataset.routeFilter];
+    });
+    list.parentElement.querySelector("[data-route-metrics]").innerHTML = fieldRouteMetrics(counts);
+  }
+}
+
 function fieldRoutes(routes, sites) {
   const advisor = VM.user.role === "asesor";
   const filters = [["todas", "Todas"], ["pendientes", "Pendientes"], ["en_curso", "En curso"], ["finalizada", "Finalizadas"]];
-  const routeGroup = (status) => status === "en_curso" || status === "finalizada" ? status : "pendientes";
-  const counts = routes.reduce((result, route) => {
-    result[routeGroup(route.status)] += 1;
-    return result;
-  }, { todas: routes.length, pendientes: 0, en_curso: 0, finalizada: 0 });
-  const delivered = routes.reduce((total, route) => total + route.deliveredCount, 0);
+  const counts = fieldRouteCounts(routes);
+  const advisors = new Map();
+  if (!advisor) {
+    for (const route of routes) {
+      if (route.advisorId && !advisors.has(route.advisorId)) {
+        advisors.set(route.advisorId, route.advisorName || "Asesor comercial");
+      }
+    }
+  }
+  const advisorSelector = !advisor ? `<label class="route-advisor-filter">Asesor comercial<select data-route-advisor>
+    <option value="">Todos los asesores</option>
+    ${[...advisors].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => fieldOption(id, name)).join("")}
+    </select></label>` : "";
   const body = `<div class="panel-stack">${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal({}, sites)) : ""}
-    ${panelMetrics([
-      { label: "Por revisar", value: routes.filter((route) => route.status === "propuesta").length, tone: "gold" },
-      { label: "Rutas en curso", value: counts.en_curso },
-      { label: "Entregas registradas", value: delivered, detail: fieldCount(counts.finalizada, "ruta finalizada", "rutas finalizadas"), tone: "red" },
-    ], "Indicadores de rutas")}
-    <section class="panel-card"><header class="panel-panel-heading"><h2>${advisor ? "Mis rutas" : "Rutas del equipo"}</h2></header>
+    <div data-route-metrics>${fieldRouteMetrics(counts)}</div>
+    <section class="panel-card" data-route-list><header class="panel-panel-heading"><h2>${advisor ? "Mis rutas" : "Rutas del equipo"}</h2>${advisorSelector}</header>
       <div class="panel-filter" role="group" aria-label="Filtrar rutas por estado">${filters.map(([id, label]) =>
         `<button type="button" data-route-filter="${id}" aria-pressed="${id === "todas"}">${label} <small>${counts[id]}</small></button>`).join("")}</div>
-      <div class="panel-list">${routes.map((route) => `<a class="panel-row" data-route-row="${routeGroup(route.status)}" href="${fieldLink("rutas", route.id)}">
+      <div class="panel-list">${routes.map((route) => `<a class="panel-row" data-route-row="${fieldRouteGroup(route.status)}"
+        data-route-advisor-id="${esc(route.advisorId)}" data-route-status="${esc(route.status)}" data-route-delivered="${esc(route.deliveredCount)}" href="${fieldLink("rutas", route.id)}">
         <div class="panel-row-main"><strong class="panel-row-title">${esc(fieldLocationLabel(route))}</strong>
           <small>${advisor ? (route.kind === "ciudad" ? "Ciudad" : "Municipio") : esc(route.advisorName)} · ${fieldDate(route.createdAt)}</small></div>
         <div class="panel-row-end">${fieldPill(FIELD_STATES[route.status], route.status)}<small>${fieldDuration(route.estimateMinutes * 60)} de recorrido estimado · ${fieldCount(route.deliveredCount, "sede con entrega", "sedes con entrega")}</small></div></a>`).join("")}</div>
-      <p class="panel-empty" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas en este estado." : "Todavía no hay rutas registradas."}</p></section></div>`;
+      <p class="panel-empty" role="status" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas con estos filtros." : "Todavía no hay rutas registradas."}</p></section></div>`;
   return adminShell("Rutas de entrega", body, {
     description: advisor ? "Propón recorridos y registra tus entregas." : "Revisa propuestas y consulta las entregas del equipo.",
     actions: advisor ? fieldCreateButton("new-route", "Proponer ruta") : "",
@@ -752,6 +797,12 @@ async function submitFieldForm(form, data, submitter) {
 
 document.addEventListener("change", (event) => {
   const control = event.target;
+  if (control.matches("[data-route-advisor]")) {
+    const list = control.closest("[data-route-list]");
+    const active = list.querySelector('[data-route-filter][aria-pressed="true"]');
+    updateFieldRouteFilters(list, active.dataset.routeFilter, true);
+    return;
+  }
   const form = control.closest("[data-form^='field-']");
   if (!form) return;
   if (form.dataset.form === "field-import") {
@@ -821,14 +872,9 @@ document.addEventListener("click", (event) => {
   const filter = event.target.closest("[data-route-filter]");
   if (filter) {
     const group = filter.dataset.routeFilter;
-    const list = filter.closest(".panel-card");
+    const list = filter.closest("[data-route-list]");
     list.querySelectorAll("[data-route-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button === filter)));
-    let visible = 0;
-    list.querySelectorAll("[data-route-row]").forEach((row) => {
-      row.hidden = group !== "todas" && row.dataset.routeRow !== group;
-      if (!row.hidden) visible += 1;
-    });
-    list.querySelector("[data-route-empty]").hidden = visible !== 0;
+    updateFieldRouteFilters(list, group);
     return;
   }
 
