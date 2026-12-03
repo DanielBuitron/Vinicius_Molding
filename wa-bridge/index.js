@@ -1,23 +1,18 @@
-"use strict";
-
-const http = require("http");
-const path = require("path");
-const fs = require("fs");
-const qrcode = require("qrcode");
-const pino = require("pino");
-const {
-  default: makeWASocket,
+import http from "node:http";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import qrcode from "qrcode";
+import pino from "pino";
+import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   Browsers,
-  fetchLatestBaileysVersion,
-  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
-} = require("@whiskeysockets/baileys");
+} from "@whiskeysockets/baileys";
 
 const PORT = Number(process.env.WA_BRIDGE_PORT || 3100);
 const API = (process.env.VM_API || "http://127.0.0.1:8080").replace(/\/$/, "");
-const AUTH = path.join(__dirname, "auth");
+const AUTH = fileURLToPath(new URL("./auth", import.meta.url));
 const log = pino({ level: "silent" });
 
 fs.mkdirSync(AUTH, { recursive: true });
@@ -34,8 +29,6 @@ const session = {
 let sock = null;
 let sockGen = 0;
 let restartTimer = null;
-let versionCache = null;
-let versionCacheAt = 0;
 
 function jidPhone(jid) {
   return String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
@@ -113,7 +106,7 @@ async function sendMediaItem(dest, item) {
     throw new Error("Archivo no encontrado: " + filePath);
   }
   const stat = fs.statSync(filePath);
-  if (!stat.size) throw new Error("Archivo vacío: " + filePath);
+  if (!stat.size) throw new Error("Archivo vacÃ­o: " + filePath);
   // Buffer local: en Windows las rutas con espacios fallan con { url: path }.
   const buffer = fs.readFileSync(filePath);
   await sleep(350);
@@ -136,41 +129,22 @@ async function sendMediaItem(dest, item) {
   throw new Error("Tipo de media no soportado");
 }
 
-async function resolveVersion(force) {
-  if (!force && versionCache && Date.now() - versionCacheAt < 10 * 60 * 1000) {
-    return versionCache;
-  }
-  try {
-    const live = await fetchLatestWaWebVersion();
-    if (live && Array.isArray(live.version) && live.version.length) {
-      versionCache = live.version;
-      versionCacheAt = Date.now();
-      return versionCache;
-    }
-  } catch (_) {}
-  try {
-    const bundled = await fetchLatestBaileysVersion();
-    if (bundled && Array.isArray(bundled.version) && bundled.version.length) {
-      versionCache = bundled.version;
-      versionCacheAt = Date.now();
-      return versionCache;
-    }
-  } catch (_) {}
-  return versionCache;
-}
-
-async function setQr(text) {
+async function setQr(text, gen) {
+  clearQr();
   session.qr = text;
-  session.status = "qr";
-  session.lastError = null;
-  session.qrAt = Date.now();
-  session.qrPng = await qrcode.toBuffer(text, {
+  const at = Date.now();
+  const png = await qrcode.toBuffer(text, {
     type: "png",
     width: 512,
     margin: 2,
     errorCorrectionLevel: "M",
     color: { dark: "#111b21", light: "#ffffff" },
   });
+  if (gen !== sockGen || session.qr !== text) return;
+  session.qrPng = png;
+  session.qrAt = at;
+  session.status = "qr";
+  session.lastError = null;
 }
 
 function clearQr() {
@@ -197,44 +171,44 @@ async function startSock() {
   if (previous) {
     try { previous.end(undefined); } catch (_) {}
   }
-  if (!session.qr) session.status = "starting";
-  const version = await resolveVersion(false);
-  if (gen !== sockGen) return;
-  if (!version) {
-    session.status = "reconnecting";
-    session.lastError = "No pude leer la versión de WhatsApp Web.";
-    scheduleRestart(4000);
-    return;
-  }
+  clearQr();
+  session.status = "starting";
   const { state, saveCreds } = await useMultiFileAuthState(AUTH);
   if (gen !== sockGen) return;
   const next = makeWASocket({
-    version,
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, log),
     },
     logger: log,
-    printQRInTerminal: false,
     syncFullHistory: false,
     markOnlineOnConnect: false,
     browser: Browsers.windows("Chrome"),
-    qrTimeout: 60000,
     connectTimeoutMs: 20000,
   });
   sock = next;
 
-  next.ev.on("creds.update", saveCreds);
+  let credsSaved = Promise.resolve();
+  next.ev.on("creds.update", () => {
+    credsSaved = credsSaved.then(saveCreds).catch(() => {
+      session.lastError = "No pudimos guardar la sesiÃ³n de WhatsApp.";
+    });
+  });
 
   next.ev.on("connection.update", async (update) => {
     if (gen !== sockGen) return;
-    const { connection, lastDisconnect, qr } = update;
+    const { connection, lastDisconnect, qr, isNewLogin } = update;
     if (qr) {
       try {
-        await setQr(qr);
+        await setQr(qr, gen);
       } catch (err) {
         session.lastError = String(err && err.message ? err.message : err);
       }
+    }
+    if (gen !== sockGen) return;
+    if (isNewLogin) {
+      clearQr();
+      session.status = "linking";
     }
     if (connection === "open") {
       clearQr();
@@ -256,9 +230,10 @@ async function startSock() {
       const loggedOut = code === DisconnectReason.loggedOut;
       clearQr();
       session.me = null;
-      if (code === 405) versionCache = null;
+      session.status = loggedOut ? "logged_out" : "reconnecting";
+      await credsSaved;
+      if (gen !== sockGen) return;
       if (loggedOut) {
-        session.status = "logged_out";
         session.lastError = null;
         try {
           fs.rmSync(AUTH, { recursive: true, force: true });
@@ -266,15 +241,14 @@ async function startSock() {
         } catch (_) {}
         scheduleRestart(1200);
       } else {
-        session.status = "reconnecting";
         const expected = !code
           || code === DisconnectReason.restartRequired
           || code === DisconnectReason.timedOut
           || code === DisconnectReason.connectionLost
           || code === DisconnectReason.connectionClosed;
         session.lastError = code === 405
-          ? "WhatsApp rechazó el cliente. Pidiendo un código nuevo..."
-          : (expected ? null : "Conexión cerrada (" + code + "). Pidiendo un código nuevo...");
+          ? "WhatsApp rechazÃ³ el cliente. Pidiendo un cÃ³digo nuevo..."
+          : (expected ? null : "ConexiÃ³n cerrada (" + code + "). Pidiendo un cÃ³digo nuevo...");
         scheduleRestart(code === 405 ? 1200 : 2500);
       }
     }
@@ -303,7 +277,7 @@ async function startSock() {
           answer = (res && res.reply) || "";
           media = (res && res.media) || [];
         } catch (_) {}
-        // Primero archivos (foto/PDF), luego texto: si falla la foto el usuario no cree que ya llegó.
+        // Primero archivos (foto/PDF), luego texto: si falla la foto el usuario no cree que ya llegÃ³.
         const mediaItems = Array.isArray(media) ? media : [];
         let mediaOk = 0;
         for (const item of mediaItems) {
@@ -318,7 +292,7 @@ async function startSock() {
         if (mediaItems.length && !mediaOk) {
           try {
             await next.sendMessage(jid, {
-              text: "No pude adjuntar la foto ahora. ¿Me la pides otra vez en un momento?",
+              text: "No pude adjuntar la foto ahora. Â¿Me la pides otra vez en un momento?",
             });
           } catch (_) {}
         }
@@ -338,14 +312,14 @@ function resolveDest(to, jid) {
   if (target.includes("@")) return target;
   const digits = target.replace(/\D/g, "");
   if (!digits) throw new Error("Falta destino.");
-  // LIDs de WhatsApp suelen ser largos; celulares reales <= 13 dígitos (con país).
+  // LIDs de WhatsApp suelen ser largos; celulares reales <= 13 dÃ­gitos (con paÃ­s).
   if (digits.length >= 14) return digits + "@lid";
   return digits + "@s.whatsapp.net";
 }
 
 async function sendText(to, text, jid) {
   if (!sock || session.status !== "connected") {
-    throw new Error("WhatsApp no está vinculado.");
+    throw new Error("WhatsApp no estÃ¡ vinculado.");
   }
   if (!text) throw new Error("Falta texto.");
   const dest = resolveDest(to, jid);
@@ -355,7 +329,7 @@ async function sendText(to, text, jid) {
 
 async function deliverOutbound(body) {
   if (!sock || session.status !== "connected") {
-    throw new Error("WhatsApp no está vinculado.");
+    throw new Error("WhatsApp no estÃ¡ vinculado.");
   }
   const dest = resolveDest(body.to, body.jid);
   if (body.text) {
@@ -424,7 +398,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         status: session.status,
         connected: session.status === "connected",
-        hasQr: Boolean(session.qr),
+        hasQr: Boolean(session.qrPng),
         qrAt: session.qrAt,
         me: session.me,
         lastError: session.lastError,
@@ -433,7 +407,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && u.pathname === "/qr.png") {
       if (!session.qrPng) {
         res.writeHead(404, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        return res.end(JSON.stringify({ error: "Sin QR todavía." }));
+        return res.end(JSON.stringify({ error: "Sin QR todavÃ­a." }));
       }
       res.writeHead(200, {
         "Content-Type": "image/png",
