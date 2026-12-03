@@ -1708,7 +1708,7 @@ def wa_push_notification(store, kind, title, body, href="#/panel/whatsapp", meta
 
 
 def staff_notices(store, actor):
-    notes = receivables.visible_notices(store, actor)
+    notes = list(receivables.visible_notices(store, actor))
     for note in store.get("notifications", []):
         meta = note.get("meta") or {}
         if actor["role"] == "asesor" and not (note["type"] in ("advisor", "quote") or meta.get("advisorId") == actor["id"]):
