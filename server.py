@@ -2,6 +2,7 @@
 """Sitio comercial Vinicius Molding. Sirve la web y la API local."""
 
 import base64
+from difflib import SequenceMatcher
 import hashlib
 import hmac
 import io
@@ -25,6 +26,7 @@ import campaigns
 import client_workbook
 import product_photos
 import receivables
+import staff_push
 import whatsapp_advice
 
 import operations
@@ -907,7 +909,7 @@ def bridge_request(path, method="GET", body=None, timeout=3):
     with urllib.request.urlopen(req, timeout=timeout) as response:
         raw = response.read()
         ctype = response.headers.get("Content-Type") or ""
-        if "image/" in ctype:
+        if ctype.startswith(("image/", "video/", "audio/")):
             return raw
         if not raw:
             return {}
@@ -922,6 +924,20 @@ def bridge_status():
     except Exception:
         pass
     return {"ok": False, "status": "offline", "connected": False, "hasQr": False}
+
+
+def linked_workspace(*, since="", include_chats=False):
+    try:
+        query = urllib.parse.urlencode({"since": since, "directory": "0" if include_chats else "1"})
+        data = bridge_request("/workspace?" + query, timeout=4)
+        return data if isinstance(data, dict) and data.get("account") else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def linked_media(folder, item, caption=""):
+    return {"path": str(campaign_media.media_file(folder, item["id"]).resolve()),
+            "type": item["mime"].split("/")[0], "mimetype": item["mime"], "caption": caption}
 
 
 def bridge_qr_png():
@@ -1172,6 +1188,7 @@ WA_CATALOG_ALIASES = {
     "serum-barba": ("serum", "serum barba", "serum para barba"),
     "splash": ("splash", "body splash"),
     "shaving-gel": ("shaving gel", "gel de afeitar"),
+    "ducha-intima": ("baño íntimo", "bano intimo", "jabon intimo", "ducha intima"),
 }
 
 
@@ -1397,8 +1414,6 @@ def wa_cart_text(cart, final=False):
         sub = int(row["price"]) * int(row["qty"])
         lines.append("• %sx %s = %s" % (row["qty"], row["name"], wa_money(sub)))
     lines.append("Total: " + wa_money(wa_cart_total(rows)))
-    if not final:
-        lines.append("Cuando quieras el PDF, escribe “cotización”.")
     return "\n".join(lines)
 
 
@@ -1440,9 +1455,9 @@ def wa_parse_qty_segment(segment):
     return 1, raw
 
 
-def wa_extract_cart_items(q, products, last_product_id=None):
+def wa_extract_cart_items(q, products):
     cleaned = re.sub(
-        r"\b(quiero|queremos|necesito|pedido|pedirme|agrega|agregar|añade|anade|añadir|anadir|suma|sumar|mete|meter|pon|ponme|dame|regalame|me regalas|al carrito|en el carrito|carrito|cotiza|cotizar|por favor|please)\b",
+        r"\b(quiero|queremos|necesito|pedido|pedir|pedirme|agrega|agregar|anade|anadir|suma|sumar|mete|meter|pon|ponme|ponga|deja|dejar|dejame|dame|regalame|me regalas|al carrito|en el carrito|carrito|cotiza|cotizar|por favor)\b",
         " ",
         q,
     )
@@ -1455,144 +1470,91 @@ def wa_extract_cart_items(q, products, last_product_id=None):
         qty, name_q = wa_parse_qty_segment(part)
         if not name_q:
             continue
-        product, score = wa_find_product(name_q, products, last_product_id)
-        if product and score >= 3:
-            found.append((product, qty))
-        elif product and score >= 2 and len(parts) == 1:
-            found.append((product, qty))
+        matches = wa_catalog_matches(name_q, products)
+        if len(matches) != 1:
+            return []
+        found.append((matches[0], qty))
     return found
 
 
-def wa_quote_pdf(cart, customer_name="", customer_phone="", ref=""):
-    from reportlab.lib.colors import HexColor
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.units import mm
-    from reportlab.pdfgen import canvas
-    from reportlab.lib.utils import ImageReader
+def wa_suggest_product(q, products):
+    tokens = re.findall(r"\b[a-z0-9]+\b", q)
+    best, score = None, 0.0
+    for product in products:
+        names = (product.get("name") or "", *WA_CATALOG_ALIASES.get(product["id"], ()))
+        for name in names:
+            normalized = wa_norm(name)
+            words = normalized.split()
+            if len(normalized) < 5 or not words:
+                continue
+            for index in range(len(tokens) - len(words) + 1):
+                candidate = " ".join(tokens[index:index + len(words)])
+                similarity = SequenceMatcher(None, normalized, candidate).ratio()
+                if .79 <= similarity < 1 and similarity > score:
+                    best, score = product, similarity
+    return best
 
+
+WA_CART_ACTIONS = [
+    {"id": "vm_cart_confirm", "title": "Confirmar"},
+    {"id": "vm_cart_cancel", "title": "Cancelar"},
+    {"id": "vm_cart_correct", "title": "Corregir"},
+]
+WA_ADVISOR_ACTION = [{"id": "vm_advisor", "title": "Hablar con un asesor"}]
+WA_QUOTE_NEXT = "Un asesor se comunicará contigo para confirmar los datos de contacto y de envío."
+
+
+def wa_cart_signature(cart):
+    identity = sorted((str(row["id"]), row["qty"]) for row in wa_cart_clone(cart))
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
+
+
+def wa_cart_options(result):
+    suffix = "_" + wa_cart_signature(result["cart"])
+    result["actions"] = [{**button, "id": button["id"] + suffix} for button in WA_CART_ACTIONS]
+
+
+def wa_requests_advisor(text):
+    return bool(re.search(r"\b(asesor[a]?|humano|persona real|agente|atencion humana|hablar con alguien|no bot)\b",
+                          wa_norm(text))) or text == "vm_advisor"
+
+
+def wa_quote_pdf(cart, customer_name="", customer_phone="", ref="", issued_at=None):
+    from quote_pdf import render_quote, thumbnail
     rows = wa_cart_clone(cart)
     ref = ref or ("VM-COT-" + secrets.token_hex(3).upper())
-    out = ROOT / "data" / ("cotizacion-%s.pdf" % ref.lower())
-    out.parent.mkdir(parents=True, exist_ok=True)
-    width, height = A4
-    black = HexColor("#000000")
-    red = HexColor("#E52C3B")
-    cyan = HexColor("#00C8C2")
-    yellow = HexColor("#FFD300")
-    gray = HexColor("#585E65")
-    lime = HexColor("#A4D800")
-    white = HexColor("#FFFFFF")
-    soft = HexColor("#141414")
+    output = DATA.parent / ("cotizacion-%s.pdf" % ref.lower())
+    temp = output.with_name(output.name + "." + secrets.token_hex(4) + ".tmp")
+    output.parent.mkdir(parents=True, exist_ok=True)
 
-    c = canvas.Canvas(str(out), pagesize=A4)
-    c.setFillColor(black)
-    c.rect(0, 0, width, height, fill=1, stroke=0)
-    c.setFillColor(red)
-    c.rect(0, height - 8, width, 8, fill=1, stroke=0)
-    c.setFillColor(cyan)
-    c.rect(0, height - 11, width * 0.34, 3, fill=1, stroke=0)
-    c.setFillColor(yellow)
-    c.rect(width * 0.34, height - 11, width * 0.22, 3, fill=1, stroke=0)
-    c.setFillColor(lime)
-    c.rect(width * 0.56, height - 11, width * 0.44, 3, fill=1, stroke=0)
-
-    logo = WEB / "assets" / "logo-white.png"
-    if not logo.exists():
-        logo = WEB / "assets" / "logo.png"
-    if logo.exists():
-        try:
-            c.drawImage(ImageReader(str(logo)), 22 * mm, height - 52, width=42 * mm, height=14 * mm, mask="auto", preserveAspectRatio=True, anchor="sw")
-        except Exception:
-            pass
-
-    c.setFillColor(white)
-    c.setFont("Helvetica-Bold", 18)
-    c.drawRightString(width - 18 * mm, height - 28, "COTIZACIÓN")
-    c.setFillColor(gray)
-    c.setFont("Helvetica", 9)
-    c.drawRightString(width - 18 * mm, height - 40, "Vinicius Molding · Somos la solución, no el problema.")
-    c.setFillColor(cyan)
-    c.setFont("Helvetica-Bold", 10)
-    c.drawString(18 * mm, height - 66, ref)
-    c.setFillColor(gray)
-    c.setFont("Helvetica", 9)
-    c.drawString(18 * mm, height - 78, now_iso().replace("T", " ")[:16])
-    if customer_name:
-        c.setFillColor(white)
-        c.setFont("Helvetica", 10)
-        c.drawString(18 * mm, height - 92, "Cliente: " + str(customer_name)[:48])
-    if customer_phone:
-        c.setFillColor(gray)
-        c.setFont("Helvetica", 9)
-        c.drawString(18 * mm, height - 104, "WhatsApp: +" + str(customer_phone))
-
-    y = height - 122
-    c.setFillColor(soft)
-    c.roundRect(18 * mm, y - 8, width - 36 * mm, 12 * mm, 4, fill=1, stroke=0)
-    c.setFillColor(gray)
-    c.setFont("Helvetica-Bold", 8)
-    c.drawString(22 * mm, y - 2, "PRODUCTO")
-    c.drawString(110 * mm, y - 2, "CANT.")
-    c.drawString(130 * mm, y - 2, "VR. UNIT.")
-    c.drawRightString(width - 22 * mm, y - 2, "SUBTOTAL")
-    y -= 18
-
-    for row in rows:
-        c.setFillColor(soft)
-        c.roundRect(18 * mm, y - 16, width - 36 * mm, 22 * mm, 6, fill=1, stroke=0)
-        fallback = next((item.get("image") for item in SEED_PRODUCTS if item["id"] == row.get("id")), "")
-        img_path = wa_product_file({"id": row.get("id"), "image": row.get("image") or fallback})
-        if img_path is not None:
+    def image(row):
+        path = wa_product_file(row)
+        if not path:
+            seed = next((item for item in SEED_PRODUCTS if item["id"] == row["id"]), None)
+            path = wa_product_file(seed) if seed else None
+        if path:
             try:
-                c.drawImage(wa_image_reader(img_path, max_side=140, quality=55), 22 * mm, y - 12, width=14 * mm, height=14 * mm, preserveAspectRatio=True, mask="auto", anchor="c")
-            except Exception:
+                return thumbnail(path, io.BytesIO())
+            except (OSError, ValueError):
                 pass
-        text_x = 40 * mm if img_path is not None else 22 * mm
-        c.setFillColor(white)
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(text_x, y, str(row.get("name") or "")[:36])
-        c.setFillColor(gray)
-        c.setFont("Helvetica", 8)
-        meta = " · ".join([part for part in [row.get("size") or "", row.get("sku") or ""] if part])
-        if meta:
-            c.drawString(text_x, y - 10, meta)
-        c.setFillColor(white)
-        c.setFont("Helvetica", 10)
-        c.drawString(110 * mm, y - 2, str(row.get("qty") or 0))
-        c.drawString(130 * mm, y - 2, wa_money(row.get("price")))
-        c.setFillColor(yellow)
-        c.setFont("Helvetica-Bold", 10)
-        c.drawRightString(width - 22 * mm, y - 2, wa_money(int(row.get("price") or 0) * int(row.get("qty") or 0)))
-        y -= 28
-        if y < 50 * mm:
-            c.showPage()
-            c.setFillColor(black)
-            c.rect(0, 0, width, height, fill=1, stroke=0)
-            y = height - 30 * mm
+        return None
 
-    c.setFillColor(red)
-    c.roundRect(18 * mm, y - 18, width - 36 * mm, 20 * mm, 8, fill=1, stroke=0)
-    c.setFillColor(white)
-    c.setFont("Helvetica-Bold", 12)
-    c.drawString(24 * mm, y - 6, "TOTAL")
-    c.setFillColor(yellow)
-    c.setFont("Helvetica-Bold", 14)
-    c.drawRightString(width - 24 * mm, y - 6, wa_money(wa_cart_total(rows)))
-    c.setFillColor(gray)
-    c.setFont("Helvetica", 8)
-    c.drawString(18 * mm, 28 * mm, "Somos la solución, no el problema.")
-    c.drawString(18 * mm, 18 * mm, "Cotización Vinicius Molding · validez según disponibilidad · Cali, Valle del Cauca")
-    c.save()
-    return out, ref
+    date = datetime.fromisoformat(issued_at or now_iso())
+    try:
+        render_quote(temp, rows, ref, customer_name, customer_phone, date, WEB / "assets/logo-white.png",
+                     image, wa_money, wa_cart_total(rows))
+        temp.replace(output)
+    finally:
+        temp.unlink(missing_ok=True)
+    return output, ref
 
 
 def wa_site_url():
-    cfg = read_config()
-    return (cfg.get("publicSiteUrl") or "https://viniciusmolding.com").rstrip("/")
+    return "https://viniciusmolding.com"
 
 
 def wa_shop_url(token):
-    return "%s/#/tienda/%s" % (wa_site_url(), token)
+    return "%s/#/catalogo?wa=%s" % (wa_site_url(), urllib.parse.quote(token, safe=""))
 
 
 def wa_open_shop(store, phone, jid="", name=""):
@@ -1612,7 +1574,7 @@ def wa_open_shop(store, phone, jid="", name=""):
         "phone": phone,
         "jid": resolved_jid,
         "name": name or phone,
-        "cart": [],
+        "cart": wa_cart_clone(chat.get("cart")),
         "status": "open",
         "createdAt": now_iso(),
         "updatedAt": now_iso(),
@@ -1745,13 +1707,45 @@ def wa_push_notification(store, kind, title, body, href="#/panel/whatsapp", meta
     return note
 
 
+def staff_notices(store, actor):
+    notes = receivables.visible_notices(store, actor)
+    for note in store.get("notifications", []):
+        meta = note.get("meta") or {}
+        if actor["role"] == "asesor" and not (note["type"] in ("advisor", "quote") or meta.get("advisorId") == actor["id"]):
+            continue
+        visible = {**note, "read": actor["id"] in note.get("readBy", []) or
+                   (actor["role"] == "admin" and note.get("read", False))}
+        if actor["role"] == "asesor" and visible["href"].startswith("#/panel/whatsapp"):
+            visible["href"] = "#/panel/notificaciones"
+        notes.append(visible)
+    return sorted(notes, key=lambda note: note.get("at", ""), reverse=True)
+
+
 def wa_marketing_optout(q):
     return bool(re.fullmatch(r"(baja|stop|unsubscribe|salir)", q) or re.search(
         r"\b(no quiero|dejar de recibir|no mas|no me (?:mandes|envies))\b.*\b(promociones|publicidad|campanas)\b", q))
 
 
+def wa_record_quote(store, chat, ref, source="chat"):
+    cart = wa_cart_clone(chat.get("cart"))
+    quote = {"id": ref, "phone": chat["phone"], "name": chat.get("name", ""), "cart": cart,
+             "total": wa_cart_total(cart), "source": source, "at": now_iso()}
+    store.setdefault("whatsappQuotes", []).insert(0, quote)
+    chat.update(lastQuoteRef=ref, needsAdvisor=True, autoReply=False, cart=[])
+    wa_push_notification(store, "quote", "Nueva cotización de WhatsApp",
+                         f"{ref} · {quote['name'] or quote['phone']} · {wa_money(quote['total'])}",
+                         "#/panel/cotizaciones/" + ref, {"phone": quote["phone"], "ref": ref})
+    return quote
+
+
+def wa_checkout_choice(text):
+    return text.startswith("vm_cart_") or wa_norm(text) in ("confirmar", "confirmar pedido", "cancelar", "cancelar pedido", "corregir")
+
+
 def wa_revoke_campaign_consent(store, phone):
     key = operations.phone_key(phone)
+    if key:
+        store.setdefault("whatsappCampaignOptOut", {})[key] = True
     for customer in store.get("fieldCustomers", []):
         if operations.phone_key(customer.get("phone", "")) == key:
             customer["allowWhatsAppCampaigns"] = False
@@ -1775,6 +1769,14 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "needsAdvisor": False,
         "pauseBot": False,
     }
+    action = re.fullmatch(r"vm_cart_(confirm|cancel|correct)_([a-f0-9]{16})", text.strip())
+    if action:
+        if action[2] != wa_cart_signature(cart):
+            result["reply"] = "El carrito cambió. Revisa el carrito actual antes de continuar."
+            if cart:
+                wa_cart_options(result)
+            return result
+        q = {"confirm": "confirmar pedido", "cancel": "cancelar pedido", "correct": "corregir"}[action[1]]
     category = wa_match_category(q)
     browse_intent = bool(re.search(
         r"\b(ver|mira|mirar|muestra|ensena|indica|mostrar|mostrarles|pasa|manda|envia|fotos?|imagen|imagenes|picture)\b",
@@ -1795,18 +1797,15 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "hay", "opciones", "variedades", "lineas", "indica", "diga", "dime que",
         "que venden", "que productos", "lista",
     ))
-    wants_quote = any(k in q for k in (
+    wants_quote = q == "confirmar" or any(k in q for k in (
         "cotizacion", "cotizar", "cotiza", "presupuesto", "confirmar pedido",
         "confirma pedido", "cerrar pedido", "enviar cotizacion", "pdf cotizacion", "manda pdf", "envia pdf", "el pdf",
     ))
     wants_pdf = any(k in q for k in ("pdf", "documento", "archivo")) and ("catalogo" in q or "cotiz" in q or wants_quote)
     wants_cart_view = any(k in q for k in ("carrito", "que llevo", "mi pedido", "resumen"))
-    wants_clear = any(k in q for k in ("vaciar", "limpiar carrito", "borra todo", "borrar todo", "cancelar pedido"))
-    wants_remove = any(k in q for k in ("quita", "quitar", "elimina", "eliminar", "sacar"))
-    wants_human = any(k in q for k in (
-        "asesor", "humano", "persona real", "agente", "atencion humana", "hablar con alguien",
-        "quiero hablar", "habla conmigo un", "no bot", "no automatico",
-    ))
+    wants_clear = q == "cancelar" or any(k in q for k in ("vaciar", "limpiar carrito", "borra todo", "borrar todo", "cancelar pedido"))
+    wants_remove = bool(re.search(r"\b(quita|quitar|elimina|eliminar|sacar|no quiero|no agregues|sin el|sin la)\b", q))
+    wants_human = wa_requests_advisor(text)
     explicit_add = any(k in q for k in (
         "agrega", "agregar", "añade", "anade", "añadir", "anadir", "suma", "ponme",
         "al carrito", "en el carrito", "meteme", "llevame",
@@ -1818,6 +1817,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
 
     if not q or (re.match(greeting, q) and not remainder):
         result["reply"] = "¡Hola! Soy el asistente de Vinicius Molding. ¿Qué te gustaría lograr con tu peinado o qué producto quieres conocer?"
+        result["actions"] = WA_ADVISOR_ACTION
         return result
     if re.match(r"^(gracias|perfecto|listo|ok|dale)\b", q) and len(q) < 40 and not wants_quote and not cart:
         result["reply"] = "Con gusto. Cuando quieras seguimos."
@@ -1835,17 +1835,38 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
 
     if wants_clear:
         result["cart"] = []
-        result["reply"] = "Listo, carrito vacío. ¿Qué te agrego?"
+        result["reply"] = "Cancelé el carrito. Puedes empezar de nuevo cuando quieras."
+        return result
+
+    if q == "corregir":
+        result["reply"] = wa_cart_text(cart) + "\nDime qué producto quieres quitar o cuántas unidades quieres dejar."
+        return result
+
+    only = re.search(r"\b(?:solo|solamente|unicamente)\s+(.+)$", q)
+    if only and not (asks_advice or asks_price or browse_intent or wants_image or wants_catalog or wants_quote):
+        items = wa_extract_cart_items(only[1], products)
+        if items:
+            updated = cart if re.match(r"^(y|del|de la)\b", q) else []
+            for item, qty in items:
+                updated = wa_cart_add(wa_cart_remove(updated, item), item, qty)
+            result.update(cart=updated, productId=items[-1][0]["id"], reply="Listo, corregí el carrito.")
+            wa_cart_options(result)
+            return result
+        suggestion = wa_suggest_product(only[1], products)
+        result["reply"] = f"¿Te refieres a {suggestion['name']}?" if suggestion else "Dime el nombre y la cantidad de cada producto que quieres dejar."
         return result
 
     if wants_remove:
-        best, score = wa_find_product(q, products, last_product_id)
-        if best and score >= 2:
-            result["cart"] = wa_cart_remove(cart, best)
-            result["productId"] = best.get("id")
-            result["reply"] = "Listo, quité %s.\n%s" % (best.get("name") or "eso", wa_cart_text(result["cart"]))
+        matches = [item for item in wa_catalog_matches(q, products) if any(row["id"] == item["id"] for row in cart)]
+        if matches:
+            for item in matches:
+                cart = wa_cart_remove(cart, item)
+            result["cart"] = cart
+            result["reply"] = "Listo, quité " + ", ".join(item["name"] for item in matches) + "."
+            if cart:
+                wa_cart_options(result)
             return result
-        result["reply"] = "¿Cuál quito?"
+        result["reply"] = "¿Qué producto de tu carrito quieres quitar?"
         return result
 
     if wants_quote or (wants_pdf and "cotiz" in q):
@@ -1853,7 +1874,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             result["reply"] = "Aún no hay productos. Dime qué quieres, por ejemplo “quiero 2 cera fibra”."
             return result
         pdf, ref = wa_quote_pdf(cart, customer_name=customer_name, customer_phone=phone)
-        result["reply"] = "Listo ✨ Cotización %s\n%s" % (ref, wa_cart_text(cart, final=True))
+        result["reply"] = "Cotización %s\n%s\n\n%s" % (ref, wa_cart_text(cart, final=True), WA_QUOTE_NEXT)
         result["media"].append({
             "type": "document",
             "path": str(pdf),
@@ -1862,16 +1883,19 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             "mimetype": "application/pdf",
         })
         result["quoteRef"] = ref
+        result["needsAdvisor"] = True
         return result
 
     if wants_cart_view and not wants_add:
         result["reply"] = wa_cart_text(cart)
+        if cart:
+            wa_cart_options(result)
         return result
 
     if wants_catalog or (wants_pdf and "catalogo" in q):
         result["openShop"] = True
-        result["reply"] = "Claro 😊 Te mando el catálogo en PDF y el enlace de la tienda:"
-        wa_attach_catalog_pdf(result, products)
+        result["reply"] = "Aquí tienes el catálogo de Vinicius Molding."
+        result["actions"] = WA_ADVISOR_ACTION
         return result
 
     store_reply = whatsapp_advice.store_answer(q)
@@ -1882,6 +1906,17 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     last = next((product for product in products if product["id"] == last_product_id), None)
     group = wa_catalog_group(q, products, category)
     target = matches[0] if len(matches) == 1 else None
+    if not matches and not group and re.search(r"\bl(?:as|os) caras\b", q):
+        result["reply"] = "¿Te refieres a las ceras para peinar? Tenemos cera moldeadora, cera y fibra y cera Kids."
+        return result
+    if not matches and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
+        proposal = wa_suggest_product(q, products)
+        if proposal:
+            result.update(reply=f"¿Te refieres a {proposal['name']}?", productId=proposal["id"])
+            return result
+    if last and q in ("si", "correcto", "esa", "ese", "si esa", "si ese"):
+        result["reply"], _ = whatsapp_advice.product_answer(q, products, last, None)
+        return result
     photo_request = wants_image or retry_image or (browse_intent and (target or group))
     followup = not matches and not group and bool(re.fullmatch(
         r"(?:(?:y|me|puedes|por favor|la|el|una|unas|las|otra|otras|manda|envia|pasa|muestra|ensena|"
@@ -1924,14 +1959,16 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         return result
 
     if wants_add:
-        items = wa_extract_cart_items(q, products, last_product_id)
+        items = wa_extract_cart_items(q, products)
         if items:
             for product, qty in items:
+                if not explicit_add:
+                    cart = wa_cart_remove(cart, product)
                 cart = wa_cart_add(cart, product, qty)
                 result["productId"] = product.get("id")
             result["cart"] = cart
-            added = ", ".join(["%sx %s" % (qty, product.get("name")) for product, qty in items])
-            result["reply"] = "Listo, agregué %s.\n%s\nCuando quieras el PDF escribe “cotización”." % (added, wa_cart_text(cart))
+            result["reply"] = "Listo, agregué."
+            wa_cart_options(result)
             return result
 
     if target:
@@ -1952,6 +1989,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         result["reply"] = "Somos Vinicius Molding en Cali. ¿Te armo pedido a domicilio o te paso el catálogo?"
         return result
     result["reply"] = "Con gusto te ayudo. Dime qué producto estás mirando o qué acabado buscas. Si prefieres hablar con el equipo, escribe «asesor»."
+    result["actions"] = WA_ADVISOR_ACTION
     if os.environ.get("VM_OPENAI_API_KEY"):
         result["modelFacts"] = whatsapp_advice.facts(products, last_product_id)
     return result
@@ -1993,8 +2031,14 @@ def wa_graph_message(settings, to_phone, kind, content):
     return response
 
 
-def wa_graph_reply(settings, to_phone, text, media):
-    wa_graph_message(settings, to_phone, "text", {"preview_url": False, "body": text})
+def wa_graph_reply(settings, to_phone, text, media, actions=()):
+    if text and actions:
+        wa_graph_message(settings, to_phone, "interactive", {
+            "type": "button", "body": {"text": text},
+            "action": {"buttons": [{"type": "reply", "reply": action} for action in actions]},
+        })
+    elif text:
+        wa_graph_message(settings, to_phone, "text", {"preview_url": False, "body": text})
     sent = 0
     for item in media:
         try:
@@ -2231,12 +2275,7 @@ class Handler(BaseHTTPRequestHandler):
         if not origin:
             return ""
         host = (self.headers.get("Host") or "").split(",")[0].strip()
-        allowed = {"http://%s" % host, "https://%s" % host, "https://danielbuitron.github.io"}
-        cfg = read_config()
-        for key in ("publicBaseUrl", "publicSiteUrl"):
-            base = str(cfg.get(key) or "").rstrip("/")
-            if base:
-                allowed.add(base)
+        allowed = {"http://%s" % host, "https://%s" % host, wa_site_url()}
         if origin in allowed:
             return origin
         return ""
@@ -2287,11 +2326,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def base_url(self):
-        cfg = read_config()
-        configured = (cfg.get("publicBaseUrl") or "").rstrip("/")
-        if configured:
-            return configured
         host = self.headers.get("Host") or "127.0.0.1:8080"
+        if host.lower().split(":")[0] not in ("localhost", "127.0.0.1", "") and not host.startswith("[::1]"):
+            return wa_site_url()
         forwarded = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         if forwarded in ("http", "https"):
             proto = forwarded
@@ -2346,11 +2383,17 @@ class Handler(BaseHTTPRequestHandler):
             path in ("/api/whatsapp/qr", "/api/whatsapp/session", "/api/admin/whatsapp")
             or path.startswith("/api/admin/whatsapp/")
         )
-        if whatsapp_control and self.mobile_panel_request():
+        desktop_only = (path in ("/api/whatsapp/qr", "/api/whatsapp/session", "/api/admin/whatsapp/logout") or
+                        path == "/api/admin/whatsapp" and method == "POST")
+        if desktop_only and self.mobile_panel_request():
             with LOCK:
                 if not self.require_user(load_store()):
                     return
             self.send_json(403, {"error": "Abre el panel de WhatsApp desde un computador."})
+            return
+        if whatsapp_control and method == "POST" and self.headers.get("Origin") and not self.allowed_origin():
+            self.close_connection = True
+            self.send_json(403, {"error": "Origen no autorizado."})
             return
         if path == "/api/collection-calendar.ics" and method == "GET":
             self.serve_collection_calendar(query)
@@ -2575,7 +2618,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/admin/whatsapp" and method == "GET":
-            self.whatsapp_admin_get()
+            self.whatsapp_admin_get(query)
             return
 
         if path == "/api/admin/whatsapp" and method == "POST":
@@ -2590,12 +2633,29 @@ class Handler(BaseHTTPRequestHandler):
             self.whatsapp_admin_logout()
             return
 
+        if path in ("/api/admin/whatsapp/conversation", "/api/admin/whatsapp/status-media",
+                    "/api/admin/whatsapp/message-media") and method == "GET":
+            self.whatsapp_workspace_get(path.rsplit("/", 1)[-1], query)
+            return
+
+        if path == "/api/admin/whatsapp/statuses" and method == "POST":
+            self.whatsapp_publish_status()
+            return
+
         if path == "/api/admin/notifications" and method == "GET":
             self.notifications_admin_get()
             return
 
         if path == "/api/admin/notifications" and method == "POST":
             self.notifications_admin_save()
+            return
+
+        if path == "/api/staff/push" and method in ("GET", "POST"):
+            self.staff_push_settings(method)
+            return
+
+        if path == "/api/staff/quotes" and method == "GET":
+            self.staff_quotes(query)
             return
 
         if path == "/api/auth/login" and method == "POST":
@@ -2608,6 +2668,10 @@ class Handler(BaseHTTPRequestHandler):
                 user, token = self.current_user(store)
                 if token:
                     store["sessions"].pop(token, None)
+                    key = hashlib.sha256(token.encode()).hexdigest()
+                    subscriptions = store.get("staffPush", {})
+                    for endpoint in [item for item, sub in subscriptions.items() if sub.get("session") == key]:
+                        subscriptions.pop(endpoint, None)
                     save_store(store)
             self.send_json(200, {"ok": True}, {"Set-Cookie": self.session_cookie(clear=True)})
             return
@@ -2753,6 +2817,13 @@ class Handler(BaseHTTPRequestHandler):
                         action = body.get("action")
                         collection_changed = collection_changed or action == "registrar-valor-parada" or (
                             action == "marcar-parada" and "delivery" in body)
+                        route = payload.get("route")
+                        if route and (method == "POST" and not record_id or action in (
+                                "aprobar", "observar", "reenviar", "iniciar", "finalizar")):
+                            title = {"aprobar": "Ruta aprobada", "observar": "Ruta con observaciones",
+                                     "iniciar": "Ruta iniciada", "finalizar": "Ruta finalizada"}.get(action, "Ruta por revisar")
+                            wa_push_notification(store, "route", title, route.get("locality") or "Ruta comercial",
+                                                 "#/panel/rutas/" + route["id"], {"advisorId": route.get("advisorId")})
                     if collection_changed:
                         receivables.plan_notices(store)
                     save_store(store)
@@ -2771,7 +2842,12 @@ class Handler(BaseHTTPRequestHandler):
             ready = campaigns.readiness(wa_cfg())
             jobs = store.setdefault("campaigns", [])
             if method == "GET":
-                return 200, {"channels": ready, "campaigns": [campaigns.campaign_summary(job) for job in jobs[-40:][::-1]]}
+                locations = sorted({(site.get("department") or "", site["city"])
+                                    for customer in store.get("fieldCustomers", [])
+                                    if customer.get("allowWhatsAppCampaigns")
+                                    for site in customer.get("sites", []) if site.get("city")})
+                return 200, {"channels": ready, "locations": locations,
+                             "campaigns": [campaigns.campaign_summary(job) for job in jobs[-40:][::-1]]}
             if method == "POST":
                 return self.prepare_campaign(store, actor, body, jobs, ready)
         if section == "map-config" and method == "GET" and record_id is None:
@@ -2928,14 +3004,25 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {"campaign": campaigns.campaign_summary(prior)}
         attachments = campaign_media.resolve_media(DATA.parent / "campaign-media", actor, body.get("mediaIds", []))
         draft = campaigns.campaign_input(body, attachments)
-        audience = campaigns.campaign_audience(store.get("fieldCustomers", []), draft)
+        customers = store.get("fieldCustomers", [])
+        if draft.get("transport") == "session":
+            workspace = linked_workspace()
+            draft["account"] = workspace.get("account", "")
+            audience = campaigns.linked_audience(customers, draft, workspace.get("contacts", []),
+                                                 store.get("whatsappCampaignOptOut", {}))
+            available = bool(draft["account"])
+        else:
+            audience = campaigns.campaign_audience(customers, draft)
+            available = ready[draft["channel"]]
         fingerprint = campaigns.fingerprint(draft, audience)
         if body.get("preview") is not False:
             return 200, {"preview": True, "total": len(audience), "fingerprint": fingerprint,
-                         "ready": ready[draft["channel"]], "attachments": len(attachments),
+                         "ready": available, "attachments": len(attachments),
+                         "recipients": [{"name": row["name"], "address": row["address"]} for row in audience[:30]]
+                         if draft.get("transport") == "session" else [],
                          "messagesPerRecipient": campaigns.messages_per_recipient(draft)}
-        if not ready[draft["channel"]]:
-            raise operations.OperationError(409, "El proveedor del canal aún no está configurado.")
+        if not available:
+            raise operations.OperationError(409, "Conecta el canal antes de enviar la campaña.")
         if not audience or fingerprint != body.get("fingerprint"):
             raise operations.OperationError(409, "Revisa de nuevo la campaña y su lista de destinatarios.")
         if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id) or any(job["id"] == request_id for job in jobs):
@@ -3117,6 +3204,9 @@ class Handler(BaseHTTPRequestHandler):
     def whatsapp_shop_cart(self, token):
         token = str(token or "").strip()
         body = self.read_json()
+        if body.get("productId"):
+            self.whatsapp_catalog_add(token, body)
+            return
         cart = wa_cart_clone(body.get("cart") or [])
         with LOCK:
             store = load_store()
@@ -3152,6 +3242,40 @@ class Handler(BaseHTTPRequestHandler):
                 chats[phone]["updatedAt"] = now_iso()
             save_store(store)
         self.send_json(200, {"ok": True, "cart": rebuilt, "total": wa_cart_total(rebuilt)})
+
+    def whatsapp_catalog_add(self, token, body):
+        request_id = body.get("requestId")
+        amount = body.get("qty")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id) or type(amount) is not int or not 1 <= amount <= 99:
+            self.send_json(400, {"error": "Revisa la cantidad que quieres agregar."})
+            return
+        with LOCK:
+            store = load_store()
+            shop = store.get("whatsappShops", {}).get(token)
+            if not shop or shop.get("status") != "open":
+                self.send_json(404, {"error": "Pide un enlace de catálogo nuevo en WhatsApp."})
+                return
+            chat = store.get("whatsappChats", {}).get(shop.get("phone"))
+            if not chat:
+                self.send_json(404, {"error": "Pide un enlace de catálogo nuevo en WhatsApp."})
+                return
+            requests = shop.setdefault("catalogAdds", [])
+            if request_id not in requests:
+                product = next((item for item in store.get("products", []) if item["id"] == body["productId"]
+                                and item.get("active", True) and item.get("price", 0) > 0), None)
+                cart = chat.get("cart") or []
+                existing = next((row["qty"] for row in cart if row["id"] == body["productId"]), 0)
+                if not product or existing + amount > min(product.get("stock") or 0, 99):
+                    self.send_json(409, {"error": "La cantidad solicitada supera la disponibilidad del producto."})
+                    return
+                chat["cart"] = shop["cart"] = wa_cart_add(cart, product, amount)
+                chat["updatedAt"] = shop["updatedAt"] = now_iso()
+                shop["catalogAdds"] = (requests + [request_id])[-120:]
+                save_store(store)
+            message = "Revisar carrito"
+            number = wa_cfg()["phone"]
+            url = "https://wa.me/" + number + "?" + urllib.parse.urlencode({"text": message})
+        self.send_json(200, {"ok": True, "chatUrl": url})
 
     def whatsapp_shop_confirm(self, token):
         token = str(token or "").strip()
@@ -3218,7 +3342,7 @@ class Handler(BaseHTTPRequestHandler):
             chat["cart"] = cart
             chat["lastQuoteRef"] = ref
             chat["jid"] = jid
-            text = "Listo ✨ Cotización %s\n%s" % (ref, wa_cart_text(cart, final=True))
+            text = "Cotización %s\n%s\n\n%s" % (ref, wa_cart_text(cart, final=True), WA_QUOTE_NEXT)
             chat["messages"].append({
                 "id": "b_" + secrets.token_hex(6),
                 "from": "out",
@@ -3229,25 +3353,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             chat["updatedAt"] = now_iso()
             chat["messages"] = chat["messages"][-80:]
-            quotes = store.setdefault("whatsappQuotes", [])
-            quotes.insert(0, {
-                "id": ref,
-                "phone": phone,
-                "name": chat.get("name") or "",
-                "cart": cart,
-                "total": wa_cart_total(cart),
-                "source": "shop",
-                "at": now_iso(),
-            })
-            store["whatsappQuotes"] = quotes[:80]
-            wa_push_notification(
-                store,
-                "quote",
-                "Cotización desde tienda",
-                "%s · %s · %s" % (ref, chat.get("name") or phone, wa_money(wa_cart_total(cart))),
-                "#/panel/notificaciones",
-                {"phone": phone, "ref": ref, "source": "shop"},
-            )
+            wa_record_quote(store, chat, ref, source="shop")
             save_store(store)
             deliver = {
                 "phone": phone,
@@ -3300,6 +3406,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         reply = ""
         media = []
+        actions = []
         model_facts = None
         bot_id = "b_" + secrets.token_hex(6)
         with LOCK:
@@ -3330,6 +3437,8 @@ class Handler(BaseHTTPRequestHandler):
             unsubscribe = wa_marketing_optout(wa_norm(text))
             if unsubscribe:
                 wa_revoke_campaign_consent(store, phone)
+                if jid:
+                    store.setdefault("whatsappCampaignOptOut", {})[jid] = True
             chat["messages"].append({
                 "id": inbound_id,
                 "from": "in",
@@ -3347,7 +3456,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"phone": phone},
                 )
             chat_auto = chat.get("autoReply", True)
-            if unsubscribe or (api["autoReply"] and chat_auto):
+            if unsubscribe or wa_checkout_choice(text) or (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or (api["autoReply"] and chat_auto):
                 answer = wa_bot_answer(
                     text,
                     store.get("products") or [],
@@ -3358,6 +3467,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
+                actions = answer.get("actions") or []
                 model_facts = answer.get("modelFacts")
                 if answer.get("productId"):
                     chat["lastProductId"] = answer.get("productId")
@@ -3376,30 +3486,8 @@ class Handler(BaseHTTPRequestHandler):
                         {"phone": phone, "token": token},
                     )
                 if answer.get("quoteRef"):
-                    chat["lastQuoteRef"] = answer.get("quoteRef")
-                    quotes = store.setdefault("whatsappQuotes", [])
-                    quotes.insert(0, {
-                        "id": answer.get("quoteRef"),
-                        "phone": phone,
-                        "name": chat.get("name") or name,
-                        "cart": chat.get("cart") or [],
-                        "total": wa_cart_total(chat.get("cart") or []),
-                        "at": now_iso(),
-                    })
-                    store["whatsappQuotes"] = quotes[:80]
-                    wa_push_notification(
-                        store,
-                        "quote",
-                        "Nueva cotización",
-                        "%s · %s · %s" % (
-                            answer.get("quoteRef"),
-                            chat.get("name") or phone,
-                            wa_money(wa_cart_total(chat.get("cart") or [])),
-                        ),
-                        "#/panel/notificaciones",
-                        {"phone": phone, "ref": answer.get("quoteRef")},
-                    )
-                if answer.get("needsAdvisor") or answer.get("pauseBot"):
+                    wa_record_quote(store, chat, answer["quoteRef"])
+                elif answer.get("needsAdvisor") or answer.get("pauseBot"):
                     chat["autoReply"] = False
                     chat["needsAdvisor"] = True
                     wa_push_notification(
@@ -3432,7 +3520,9 @@ class Handler(BaseHTTPRequestHandler):
             save_store(store)
         if model_facts:
             reply = wa_model_reply(phone, bot_id, text, model_facts, reply)
-        self.send_json(200, {"ok": True, "reply": reply, "media": media})
+        fallback = ("Puedes responder «Confirmar», «Cancelar» o «Corregir»." if len(actions) == 3 else
+                    "Puedes escribir «asesor» para hablar con nuestro equipo." if actions else "")
+        self.send_json(200, {"ok": True, "reply": reply, "media": media, "actions": actions, "fallback": fallback})
 
     def whatsapp_webhook_verify(self, query):
         mode = (query.get("hub.mode") or [""])[0]
@@ -3469,10 +3559,9 @@ class Handler(BaseHTTPRequestHandler):
                 for change in entry.get("changes") or []:
                     value = change.get("value") or {}
                     for msg in value.get("messages") or []:
-                        if msg.get("type") != "text":
-                            continue
                         sender = str(msg.get("from") or "")
-                        text = ((msg.get("text") or {}).get("body") or "").strip()
+                        interactive = (msg.get("interactive") or {}).get("button_reply") or {}
+                        text = (interactive.get("id") or (msg.get("text") or {}).get("body") or "").strip()
                         if not sender or not text:
                             continue
                         chat = chats.setdefault(sender, {
@@ -3500,7 +3589,9 @@ class Handler(BaseHTTPRequestHandler):
                         })
                         chat["updatedAt"] = now_iso()
                         chat["messages"] = chat["messages"][-80:]
-                        if unsubscribe or (api["autoReply"] and chat.get("autoReply", True)):
+                        if (unsubscribe or wa_checkout_choice(text) or
+                                (wa_requests_advisor(text) and not chat.get("needsAdvisor")) or
+                                (api["autoReply"] and chat.get("autoReply", True))):
                             answer = wa_bot_answer(
                                 text,
                                 store.get("products") or [],
@@ -3514,14 +3605,14 @@ class Handler(BaseHTTPRequestHandler):
                             if "cart" in answer:
                                 chat["cart"] = answer.get("cart") or []
                             if answer.get("quoteRef"):
-                                chat["lastQuoteRef"] = answer.get("quoteRef")
+                                wa_record_quote(store, chat, answer["quoteRef"])
                             note = answer.get("reply") or ""
                             media = answer.get("media") or []
                             if answer.get("openShop"):
                                 token, shop_url = wa_open_shop(store, sender, name=chat["name"])
                                 chat["shopToken"] = token
                                 note = (note + "\n" + shop_url).strip()
-                            if answer.get("needsAdvisor"):
+                            if answer.get("needsAdvisor") and not answer.get("quoteRef"):
                                 chat["autoReply"] = False
                                 chat["needsAdvisor"] = True
                                 wa_push_notification(store, "advisor", "Pide hablar con un asesor", chat["name"],
@@ -3535,18 +3626,18 @@ class Handler(BaseHTTPRequestHandler):
                                 "bot": True,
                                 "hasFile": bool(media),
                             })
-                            replies.append((sender, bot_id, text, note, answer.get("modelFacts"), media))
+                            replies.append((sender, bot_id, text, note, answer.get("modelFacts"), media, answer.get("actions") or []))
             save_store(store)
         if api["token"] and api["phoneNumberId"]:
-            for to_phone, bot_id, question, note, facts, media in replies:
+            for to_phone, bot_id, question, note, facts, media, actions in replies:
                 try:
                     answer = wa_model_reply(to_phone, bot_id, question, facts, note) if facts else note
-                    wa_graph_reply(api, to_phone, answer, media)
+                    wa_graph_reply(api, to_phone, answer, media, actions)
                 except (OSError, ValueError):
                     print("WhatsApp Cloud: no se pudo entregar la respuesta.", flush=True)
         self.send_json(200, {"ok": True})
 
-    def whatsapp_admin_get(self):
+    def whatsapp_admin_get(self, query):
         with LOCK:
             store = load_store()
             if not self.require_user(store):
@@ -3558,6 +3649,26 @@ class Handler(BaseHTTPRequestHandler):
         ensure_wa_bridge()
         session = bridge_status()
         session_ready = bool(session.get("connected"))
+        since = (query.get("since") or [""])[0][:20]
+        workspace = linked_workspace(since=since, include_chats=True) if session_ready else {}
+        if workspace and not workspace.get("unchanged"):
+            legacy = {item["id"]: item for item in chats}
+            chats = workspace.get("chats", [])
+            for chat in chats:
+                prefs = legacy.get(chat["id"], {})
+                chat["autoReply"] = prefs.get("autoReply", True)
+                chat["needsAdvisor"] = prefs.get("needsAdvisor", False)
+            jid = (query.get("conversation") or [""])[0][:80]
+            if jid and any(chat["jid"] == jid for chat in chats):
+                try:
+                    conversation = bridge_request("/conversation?" + urllib.parse.urlencode(
+                        {"jid": jid, "account": workspace["account"]}))
+                except (OSError, ValueError):
+                    conversation = {}
+                for chat in chats:
+                    if chat["jid"] == jid and "messages" in conversation:
+                        chat["messages"] = conversation["messages"]
+            chats.sort(key=lambda item: item.get("updatedAt") or "", reverse=True)
         has_qr = bool(session.get("hasQr"))
         qr_url = self.base_url() + "/api/whatsapp/qr?mode=session&t=" + str(int(time.time() * 1000))
         if not has_qr and not session_ready:
@@ -3579,8 +3690,60 @@ class Handler(BaseHTTPRequestHandler):
             "webhookUrl": self.base_url() + "/api/whatsapp/webhook",
             "qrUrl": qr_url,
             "openUrl": wa_send_link(phone or api["phone"], "Hola, quiero información de Vinicius Molding"),
-            "chats": chats,
+            "chats": [] if workspace.get("unchanged") else chats,
+            "contacts": workspace.get("contacts", []),
+            "statuses": workspace.get("statuses", []),
+            "account": workspace.get("account", ""),
+            "workspaceRevision": workspace.get("revision", 0),
+            "workspaceUnchanged": bool(workspace.get("unchanged")),
         })
+
+    def whatsapp_workspace_get(self, resource, query):
+        with LOCK:
+            if not self.require_user(load_store()):
+                return
+        args = {key: (query.get(key) or [""])[0][:120] for key in ("id", "jid", "account")}
+        try:
+            data = bridge_request("/" + resource + "?" + urllib.parse.urlencode(args), timeout=25)
+        except (OSError, ValueError):
+            self.send_json(404, {"error": "Esta conversación o estado ya no está disponible."})
+            return
+        if isinstance(data, bytes):
+            kind = ("video/mp4" if data[4:8] == b"ftyp" else "audio/ogg" if data.startswith(b"OggS")
+                    else "image/png" if data.startswith(b"\x89PNG") else "image/jpeg")
+            self.send_bytes(200, data, kind, {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        else:
+            self.send_json(200, data)
+
+    def whatsapp_publish_status(self):
+        with LOCK:
+            actor = self.require_user(load_store())
+            if not actor:
+                return
+        try:
+            body = self.read_json()
+            if not isinstance(body, dict):
+                raise operations.OperationError(400, "Envía un estado válido.")
+            workspace = linked_workspace()
+            if not workspace or workspace["account"] != body.get("account"):
+                raise operations.OperationError(409, "Vincula la cuenta con la que quieres publicar.")
+            allowed = {contact["jid"] for contact in workspace.get("contacts", [])}
+            recipients = body.get("contactIds")
+            if not isinstance(recipients, list) or not recipients or any(
+                    not isinstance(jid, str) or jid not in allowed for jid in recipients):
+                raise operations.OperationError(400, "Selecciona a quién le quieres mostrar el estado.")
+            folder = DATA.parent / "campaign-media"
+            items = campaign_media.resolve_media(folder, actor, body.get("mediaIds", []))
+            if len(items) > 1:
+                raise operations.OperationError(400, "Publica una foto o un video por estado.")
+            caption = operations.text(body, "text", 700, required=not items)
+            payload = {"account": workspace["account"], "text": caption, "recipients": recipients,
+                       "media": linked_media(folder, items[0]) if items else None}
+            self.send_json(200, bridge_request("/publish-status", "POST", payload, timeout=90))
+        except operations.OperationError as error:
+            self.send_json(error.status, {"error": str(error)})
+        except (OSError, ValueError):
+            self.send_json(502, {"error": "WhatsApp no confirmó la publicación del estado."})
 
     def whatsapp_admin_save(self):
         body = self.read_json()
@@ -3618,64 +3781,141 @@ class Handler(BaseHTTPRequestHandler):
     def notifications_admin_get(self):
         with LOCK:
             store = load_store()
-            actor = self.require_user(store)
+            actor = self.require_user(store, operations.ROLES)
             if not actor:
                 return
-            cfg = read_config()
-            api = wa_cfg(cfg)
-            notes = receivables.visible_notices(store, actor) + (store.get("notifications") or [])
-            notes.sort(key=lambda note: note.get("at", ""), reverse=True)
+            notes = staff_notices(store, actor)
             quotes = store.get("whatsappQuotes") or []
             chats = list((store.get("whatsappChats") or {}).values())
-            unread = sum(1 for n in notes if not n.get("read"))
-            advisor = sum(1 for c in chats if c.get("needsAdvisor") or c.get("autoReply") is False)
-            self.send_json(200, {
-                "ok": True,
-                "autoReply": api["autoReply"],
-                "unread": unread,
-                "advisorWaiting": advisor,
-                "notifications": notes[:80],
-                "quotes": quotes[:40],
-            })
+            unread = sum(1 for note in notes if not note.get("read"))
+            waiting = sum(1 for chat in chats if chat.get("needsAdvisor"))
+            self.send_json(200, {"ok": True, "autoReply": wa_cfg()["autoReply"], "unread": unread,
+                                 "advisorWaiting": waiting, "notifications": notes[:80], "quotes": quotes[:40]})
 
     def notifications_admin_save(self):
         body = self.read_json()
         with LOCK:
             store = load_store()
-            actor = self.require_user(store)
+            actor = self.require_user(store, operations.ROLES)
             if not actor:
                 return
             cfg = read_config()
             if "autoReply" in body:
-                if self.mobile_panel_request():
-                    self.send_json(403, {"error": "Configura WhatsApp desde un computador."})
+                if self.mobile_panel_request() or actor["role"] != "admin":
+                    self.send_json(403, {"error": "Configura WhatsApp con la cuenta de administración desde un computador."})
                     return
                 wa = cfg.setdefault("whatsappApi", {})
                 wa["autoReply"] = str(body.get("autoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
                 write_config(cfg)
-            notes = store.setdefault("notifications", [])
-            if body.get("markAll"):
-                for note in notes:
-                    note["read"] = True
-                receivables.mark_read(store, actor)
             note_id = str(body.get("id") or "").strip()
-            if note_id:
-                if note_id.startswith("cobro:"):
-                    receivables.mark_read(store, actor, note_id)
-                for note in notes:
-                    if note.get("id") == note_id:
-                        note["read"] = True
-                        break
-            if body.get("clearRead"):
-                store["notifications"] = [n for n in notes if not n.get("read")]
+            eligible = {note["id"] for note in staff_notices(store, actor)}
+            if body.get("markAll") or note_id.startswith("cobro:"):
+                receivables.mark_read(store, actor, None if body.get("markAll") else note_id)
+            for note in store.get("notifications", []):
+                if note["id"] in eligible and (body.get("markAll") or note["id"] == note_id):
+                    seen = note.setdefault("readBy", [])
+                    if actor["id"] not in seen:
+                        seen.append(actor["id"])
+            if body.get("clearRead") and actor["role"] == "admin":
+                store["notifications"] = [note for note in store.get("notifications", []) if not note.get("read")]
             save_store(store)
-            api = wa_cfg(cfg)
-            notes = receivables.visible_notices(store, actor) + (store.get("notifications") or [])
-            unread = sum(1 for n in notes if not n.get("read"))
-        self.send_json(200, {"ok": True, "autoReply": api["autoReply"], "unread": unread})
+        self.send_json(200, {"ok": True, "autoReply": wa_cfg(cfg)["autoReply"]})
+
+    def staff_quotes(self, query):
+        reference = (query.get("ref") or [""])[0]
+        with LOCK:
+            store = load_store()
+            if not self.require_user(store, operations.ROLES):
+                return
+            rows = store.get("whatsappQuotes", [])
+            quote = next((row for row in rows if row["id"] == reference), None)
+        if not reference:
+            self.send_json(200, {"quotes": [{key: value for key, value in row.items() if key != "cart"}
+                                            for row in rows]})
+            return
+        if not quote or not re.fullmatch(r"VM-COT-[A-F0-9]{6}", reference):
+            self.send_json(404, {"error": "Cotización no encontrada."})
+            return
+        if (query.get("pdf") or [""])[0] == "1":
+            file, _ = wa_quote_pdf(quote["cart"], quote.get("name", ""), quote.get("phone", ""), reference, quote.get("at"))
+            self.send_bytes(200, file.read_bytes(), "application/pdf", {
+                "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="Cotizacion-{reference}.pdf"',
+            })
+        else:
+            self.send_json(200, {"quote": quote})
+
+    def staff_push_settings(self, method):
+        if method == "POST" and self.headers.get("Origin") and not self.allowed_origin():
+            self.send_json(403, {"error": "Origen no autorizado."})
+            return
+        try:
+            body = self.read_json() if method == "POST" else {}
+            with LOCK:
+                store = load_store()
+                actor = self.require_user(store, operations.ROLES)
+                if not actor:
+                    return
+                _, token = self.current_user(store)
+                if method == "GET":
+                    result = {"publicKey": staff_push.public_key(DATA.parent / ".staff-vapid.pem")}
+                else:
+                    key, value = staff_push.subscription(body.get("subscription"))
+                    subscriptions = store.setdefault("staffPush", {})
+                    current = subscriptions.get(key, {})
+                    if body.get("remove"):
+                        if current.get("userId") == actor["id"]:
+                            subscriptions.pop(key, None)
+                    else:
+                        seen = current.get("seen", []) if current.get("userId") == actor["id"] else [
+                            note["id"] for note in staff_notices(store, actor)]
+                        subscriptions[key] = {"userId": actor["id"], "session": hashlib.sha256(token.encode()).hexdigest(),
+                                              "subscription": value, "seen": seen[-300:]}
+                    save_store(store)
+                    result = {"ok": True}
+            self.send_json(200, result)
+        except (ValueError, AttributeError) as error:
+            self.send_json(400, {"error": str(error)})
+        except ImportError:
+            self.send_json(503, {"error": "Las notificaciones push todavía no están disponibles."})
+
 
     def whatsapp_admin_send(self):
         body = self.read_json()
+        if body.get("account"):
+            with LOCK:
+                actor = self.require_user(load_store())
+                if not actor:
+                    return
+            workspace = linked_workspace(include_chats=True)
+            jid = body.get("jid")
+            target = next((item for item in workspace.get("contacts", []) + workspace.get("chats", [])
+                           if item["jid"] == jid), None)
+            if not target or workspace.get("account") != body["account"]:
+                self.send_json(409, {"error": "Este chat ya no está disponible en la cuenta vinculada."})
+                return
+            try:
+                body_text = operations.text(body, "text", 3500)
+                folder = DATA.parent / "campaign-media"
+                items = campaign_media.resolve_media(folder, actor, body.get("mediaIds", []))
+                if not body_text and not items:
+                    raise operations.OperationError(400, "Escribe un mensaje o adjunta un archivo.")
+                payload = {"account": workspace["account"], "jid": jid, "text": body_text,
+                           "media": [linked_media(folder, item) for item in items]}
+                bridge_request("/send", "POST", payload, timeout=90)
+                if target["phone"]:
+                    with LOCK:
+                        store = load_store()
+                        chats = store.setdefault("whatsappChats", {})
+                        chat = chats.setdefault(target["phone"], {"id": target["phone"], "name": target["name"],
+                                                                    "phone": target["phone"], "messages": []})
+                        chat.update(jid=jid, autoReply=False, needsAdvisor=False, updatedAt=now_iso())
+                        save_store(store)
+                self.send_json(200, {"ok": True, "via": "session"})
+            except operations.OperationError as error:
+                self.send_json(error.status, {"error": str(error)})
+            except (OSError, ValueError):
+                self.send_json(502, {"error": "WhatsApp no confirmó el envío del mensaje."})
+            return
         to_phone = "".join(ch for ch in str(body.get("to") or "") if ch.isdigit())
         text = str(body.get("text") or "").strip()
         if not to_phone or not text:
@@ -4011,6 +4251,7 @@ class Handler(BaseHTTPRequestHandler):
             }
             store["orders"].insert(0, order)
             store["orders"] = store["orders"][:400]
+            wa_push_notification(store, "order", "Nuevo pedido web", order["reference"], "#/panel/pedidos")
             save_store(store)
 
         amount_cents = total * 100
@@ -4269,17 +4510,31 @@ def build_metrics(store):
 def send_next_campaign_recipient():
     media_folder = DATA.parent / "campaign-media"
     with LOCK:
+        has_linked_jobs = any(job.get("transport") == "session" and
+                              any(row["state"] == "pendiente" for row in job["recipients"])
+                              for job in load_store().get("campaigns", []))
+    workspace = linked_workspace() if has_linked_jobs else {}
+    with LOCK:
         store = load_store()
         next_recipient = next(((job, row) for job in store.get("campaigns", []) for row in job["recipients"]
-                               if row["state"] == "pendiente"), None)
+                               if row["state"] == "pendiente" and
+                               (job.get("transport") != "session" or job.get("account") == workspace.get("account"))), None)
         if not next_recipient:
             campaign_media.reap_drafts(media_folder, store.get("campaigns", []))
             return False
         job, row = next_recipient
         messages_sent = row.get("messagesSent", 0)
         customer = next((item for item in store.get("fieldCustomers", []) if item["id"] == row["customerId"]), None)
-        audience = campaigns.campaign_audience([customer], job) if customer else []
-        if not audience or audience[0]["address"] != row["address"]:
+        if job.get("transport") == "session":
+            # A contact can be removed or opt out while a campaign waits in the queue.
+            draft = {**job, "contactIds": [row["customerId"]]}
+            audience = campaigns.linked_audience(store.get("fieldCustomers", []), draft,
+                                                 workspace.get("contacts", []), store.get("whatsappCampaignOptOut", {}))
+            current_recipient = next((item for item in audience if item["customerId"] == row["customerId"]), {})
+        else:
+            audience = campaigns.campaign_audience([customer], job) if customer else []
+            current_recipient = audience[0] if audience else {}
+        if current_recipient.get("address") != row["address"]:
             row["state"] = "parcial" if messages_sent else "omitido"
             save_store(store)
             return True
@@ -4294,6 +4549,13 @@ def send_next_campaign_recipient():
     try:
         if job["channel"] == "email":
             campaigns.deliver_email(job, row, unsubscribe, media_folder)
+        elif job.get("transport") == "session":
+            text = campaigns.personalize(job["message"], row) if not messages_sent else ""
+            items = job.get("attachments", [])
+            payload = {"account": job["account"], "to": row["address"], "jid": row.get("jid", ""),
+                       "text": "" if items else text,
+                       "media": [linked_media(media_folder, items[messages_sent], text)] if items else []}
+            bridge_request("/send", "POST", payload, timeout=90)
         elif job.get("attachments"):
             item = job["attachments"][messages_sent]
             settings = wa_cfg()
@@ -4320,7 +4582,7 @@ def send_next_campaign_recipient():
                 result = "pendiente"
         saved_row.update(state=result, updatedAt=now_iso())
         save_store(store)
-    time.sleep(6 if result == "pendiente" else 1)
+    time.sleep(6 if result == "pendiente" or job.get("transport") == "session" else 1)
     return True
 
 
@@ -4419,6 +4681,48 @@ def run_collection_queue():
             sys.stdout.write("La agenda de cobros volverá a revisar sus avisos pendientes.\n")
 
 
+def run_staff_push():
+    retry_after = {}
+    while True:
+        time.sleep(10)
+        try:
+            with LOCK:
+                store = load_store()
+                if not store.get("staffPush"):
+                    continue
+                users = {user["id"]: user for user in store["users"] if user.get("active", True)}
+                tasks = []
+                for endpoint, device in store["staffPush"].items():
+                    user = users.get(device["userId"])
+                    if not user or time.monotonic() < retry_after.get(endpoint, 0):
+                        continue
+                    seen = set(device["seen"])
+                    fresh = [note for note in reversed(staff_notices(store, user)) if note["id"] not in seen and not note["read"]]
+                    if fresh:
+                        tasks.append((endpoint, device, fresh[0]))
+            for endpoint, device, note in tasks[:20]:
+                try:
+                    result = staff_push.deliver(device["subscription"], {
+                        "id": note["id"], "title": note["title"], "body": "Abre Vinicius para consultar el detalle.",
+                        "href": note["href"],
+                    }, DATA.parent / ".staff-vapid.pem")
+                except Exception:
+                    retry_after[endpoint] = time.monotonic() + 120
+                    continue
+                with LOCK:
+                    store = load_store()
+                    current = store.get("staffPush", {}).get(endpoint)
+                    if not current or current["userId"] != device["userId"]:
+                        continue
+                    if result == "expired":
+                        store["staffPush"].pop(endpoint)
+                    else:
+                        current["seen"] = (current["seen"] + [note["id"]])[-300:]
+                    save_store(store)
+        except Exception:
+            sys.stdout.write("No se pudo revisar la cola de notificaciones del equipo.\n")
+
+
 def main():
     global SERVER_PORT, _bridge_proc
     load_store()
@@ -4444,6 +4748,7 @@ def main():
     ensure_wa_bridge()
     threading.Thread(target=run_campaign_queue, name="vinicius-campaigns", daemon=True).start()
     threading.Thread(target=run_collection_queue, name="vinicius-receivables", daemon=True).start()
+    threading.Thread(target=run_staff_push, name="vinicius-staff-push", daemon=True).start()
     print("")
     print("  Vinicius Molding")
     print("  Tienda    http://%s:%s" % (host, port))

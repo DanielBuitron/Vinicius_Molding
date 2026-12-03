@@ -8,7 +8,12 @@ import makeWASocket, {
   DisconnectReason,
   Browsers,
   makeCacheableSignalKeyStore,
+  downloadMediaMessage,
+  generateWAMessageFromContent,
+  normalizeMessageContent,
+  proto,
 } from "@whiskeysockets/baileys";
+import { createWorkspace, messageContent, personalJid } from "./workspace.js";
 
 const PORT = Number(process.env.WA_BRIDGE_PORT || 3100);
 const API = (process.env.VM_API || "http://127.0.0.1:8080").replace(/\/$/, "");
@@ -16,6 +21,7 @@ const AUTH = fileURLToPath(new URL("./auth", import.meta.url));
 const log = pino({ level: "silent" });
 
 fs.mkdirSync(AUTH, { recursive: true });
+const workspace = createWorkspace(AUTH);
 
 const session = {
   status: "starting",
@@ -47,14 +53,40 @@ function contactFromMessage(msg) {
 }
 
 function msgText(msg) {
-  const m = msg.message || {};
+  const m = normalizeMessageContent(msg.message) || {};
+  const params = m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+  if (params) {
+    try {
+      const { id } = JSON.parse(params);
+      if (typeof id === "string" && /^vm_(advisor|cart_(confirm|cancel|correct)_[a-f0-9]{16})$/.test(id)) return id;
+    } catch (_) {}
+  }
   return (
+    m.buttonsResponseMessage?.selectedButtonId ||
+    m.templateButtonReplyMessage?.selectedId ||
     m.conversation ||
     (m.extendedTextMessage && m.extendedTextMessage.text) ||
     (m.imageMessage && m.imageMessage.caption) ||
     (m.videoMessage && m.videoMessage.caption) ||
     ""
   ).trim();
+}
+
+async function sendBotText(active, jid, text, actions, fallback) {
+  if (!actions?.length) return active.sendMessage(jid, { text });
+  try {
+    const interactive = proto.Message.fromObject({ interactiveMessage: {
+      body: { text },
+      nativeFlowMessage: { buttons: actions.map(action => ({
+        name: "quick_reply", buttonParamsJson: JSON.stringify({ id: action.id, display_text: action.title }),
+      })) },
+    } });
+    const message = generateWAMessageFromContent(jid, interactive, { userJid: active.user.id });
+    await active.relayMessage(jid, message.message, { messageId: message.key.id });
+    return message;
+  } catch (_) {
+    return active.sendMessage(jid, { text: fallback ? text + "\n" + fallback : text });
+  }
 }
 
 function sleep(ms) {
@@ -100,7 +132,7 @@ function postJson(url, body, timeoutMs) {
   });
 }
 
-async function sendMediaItem(dest, item) {
+async function sendMediaItem(dest, item, active = sock) {
   const filePath = item && item.path;
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error("Archivo no encontrado: " + filePath);
@@ -110,23 +142,28 @@ async function sendMediaItem(dest, item) {
   // Buffer local: en Windows las rutas con espacios fallan con { url: path }.
   const buffer = fs.readFileSync(filePath);
   await sleep(350);
+  if (sock !== active || session.status !== "connected") throw new Error("La sesión de WhatsApp cambió.");
+  let sent;
   if (item.type === "image") {
-    await sock.sendMessage(dest, {
+    sent = await active.sendMessage(dest, {
       image: buffer,
       caption: String(item.caption || "").slice(0, 900),
       mimetype: item.mimetype || "image/jpeg",
     });
-    return;
-  }
-  if (item.type === "document") {
-    await sock.sendMessage(dest, {
+  } else if (item.type === "video") {
+    sent = await active.sendMessage(dest, {
+      video: buffer, caption: String(item.caption || "").slice(0, 900), mimetype: "video/mp4",
+    });
+  } else if (item.type === "document") {
+    sent = await active.sendMessage(dest, {
       document: buffer,
       mimetype: item.mimetype || "application/pdf",
       fileName: item.filename || "Vinicius-Molding.pdf",
     });
-    return;
+  } else {
+    throw new Error("Tipo de media no soportado");
   }
-  throw new Error("Tipo de media no soportado");
+  if (sock === active) workspace.ingest([sent]);
 }
 
 async function setQr(text, gen) {
@@ -187,6 +224,27 @@ async function startSock() {
     connectTimeoutMs: 20000,
   });
   sock = next;
+  workspace.use(state.creds.me?.id);
+  const withWorkspace = (handler) => (event) => {
+    if (gen !== sockGen) return;
+    workspace.use(next.user?.id || state.creds.me?.id);
+    handler(event);
+  };
+  next.ev.on("contacts.upsert", withWorkspace(workspace.upsertContacts));
+  next.ev.on("contacts.update", withWorkspace(workspace.upsertContacts));
+  const addMappings = (rows) => workspace.upsertContacts(rows.map(({ lid, pn }) => ({ id: lid, lid, phoneNumber: pn })));
+  next.ev.on("lid-mapping.update", withWorkspace(mapping => addMappings([mapping])));
+  next.ev.on("chats.upsert", withWorkspace(workspace.upsertChats));
+  next.ev.on("chats.update", withWorkspace(workspace.upsertChats));
+  next.ev.on("settings.update", withWorkspace(({ setting, value }) => {
+    if (setting === "statusPrivacy" && value) workspace.setPrivacy(value);
+  }));
+  next.ev.on("messaging-history.set", withWorkspace(({ contacts, chats, messages, lidPnMappings = [] }) => {
+    addMappings(lidPnMappings);
+    workspace.upsertContacts(contacts);
+    workspace.upsertChats(chats);
+    workspace.ingest(messages);
+  }));
 
   let credsSaved = Promise.resolve();
   next.ev.on("creds.update", () => {
@@ -215,11 +273,15 @@ async function startSock() {
       session.status = "connected";
       session.lastError = null;
       const id = next.user && next.user.id;
+      workspace.use(id);
       session.me = {
         id,
         phone: jidPhone(id),
         name: (next.user && next.user.name) || "",
       };
+      if (!workspace.snapshot().contacts.length) {
+        next.resyncAppState(["critical_unblock_low", "regular_high", "regular"], false).catch(() => {});
+      }
     }
     if (connection === "close") {
       const code =
@@ -236,6 +298,7 @@ async function startSock() {
       if (loggedOut) {
         session.lastError = null;
         try {
+          workspace.use("");
           fs.rmSync(AUTH, { recursive: true, force: true });
           fs.mkdirSync(AUTH, { recursive: true });
         } catch (_) {}
@@ -254,8 +317,11 @@ async function startSock() {
     }
   });
 
-  next.ev.on("messages.upsert", async ({ messages }) => {
+  next.ev.on("messages.upsert", async ({ messages, type }) => {
     if (gen !== sockGen) return;
+    workspace.use(next.user?.id || state.creds.me?.id);
+    workspace.ingest(messages);
+    if (type !== "notify") return;
     for (const msg of messages || []) {
       try {
         if (!msg || !msg.message || msg.key.fromMe) continue;
@@ -266,6 +332,8 @@ async function startSock() {
         const contact = contactFromMessage(msg);
         let answer = "";
         let media = [];
+        let actions = [];
+        let fallback = "";
         try {
           const res = await postJson(API + "/api/whatsapp/bridge/inbound", {
             phone: contact.phone,
@@ -276,13 +344,15 @@ async function startSock() {
           });
           answer = (res && res.reply) || "";
           media = (res && res.media) || [];
+          actions = (res && res.actions) || [];
+          fallback = (res && res.fallback) || "";
         } catch (_) {}
         // Primero archivos (foto/PDF), luego texto: si falla la foto el usuario no cree que ya llegó.
         const mediaItems = Array.isArray(media) ? media : [];
         let mediaOk = 0;
         for (const item of mediaItems) {
           try {
-            await sendMediaItem(jid, item);
+            await sendMediaItem(jid, item, next);
             mediaOk += 1;
             await sleep(400);
           } catch (mediaErr) {
@@ -297,7 +367,8 @@ async function startSock() {
           } catch (_) {}
         }
         if (answer) {
-          await next.sendMessage(jid, { text: String(answer).slice(0, 3500) });
+          const response = await sendBotText(next, jid, String(answer).slice(0, 3500), actions, fallback);
+          if (sock === next) workspace.ingest([response]);
         }
       } catch (err) {
         session.lastError = String(err && err.message ? err.message : err);
@@ -323,7 +394,9 @@ async function sendText(to, text, jid) {
   }
   if (!text) throw new Error("Falta texto.");
   const dest = resolveDest(to, jid);
-  await sock.sendMessage(dest, { text: String(text) });
+  const active = sock;
+  const sent = await active.sendMessage(dest, { text: String(text) });
+  if (sock === active) workspace.ingest([sent]);
   return { ok: true };
 }
 
@@ -332,12 +405,45 @@ async function deliverOutbound(body) {
     throw new Error("WhatsApp no está vinculado.");
   }
   const dest = resolveDest(body.to, body.jid);
+  const active = sock;
   if (body.text) {
-    await sock.sendMessage(dest, { text: String(body.text).slice(0, 3500) });
+    const sent = await active.sendMessage(dest, { text: String(body.text).slice(0, 3500) });
+    if (sock === active) workspace.ingest([sent]);
   }
   for (const item of body.media || []) {
-    await sendMediaItem(dest, item);
+    await sendMediaItem(dest, item, active);
   }
+  return { ok: true };
+}
+
+function requireLinkedAccount(account) {
+  const current = personalJid(session.me?.id);
+  if (session.status !== "connected" || !current || (account && account !== current)) {
+    throw new Error("La sesión de WhatsApp cambió o se desconectó.");
+  }
+  return current;
+}
+
+async function publishStatus(body) {
+  requireLinkedAccount(body.account);
+  const contacts = new Set(workspace.snapshot({ directoryOnly: true }).contacts.map(item => item.jid));
+  const recipients = [...new Set(body.recipients || [])];
+  if (!recipients.length || recipients.some(jid => !contacts.has(jid))) throw new Error("Selecciona contactos de la agenda.");
+  if (recipients.some(jid => !workspace.canViewStatus(jid))) {
+    throw new Error("La privacidad de tus estados no permite compartir con todos los contactos seleccionados.");
+  }
+  const content = { text: body.text || "" };
+  if (body.media) {
+    const buffer = fs.readFileSync(body.media.path);
+    delete content.text;
+    content[body.media.type] = buffer;
+    content.caption = body.text;
+    content.mimetype = body.media.mimetype;
+  }
+  const active = sock;
+  requireLinkedAccount(body.account);
+  const result = await active.sendMessage("status@broadcast", content, { statusJidList: recipients });
+  if (sock === active) workspace.ingest([result]);
   return { ok: true };
 }
 
@@ -346,6 +452,7 @@ async function logout() {
     if (sock) await sock.logout();
   } catch (_) {}
   try {
+    workspace.use("");
     fs.rmSync(AUTH, { recursive: true, force: true });
     fs.mkdirSync(AUTH, { recursive: true });
   } catch (_) {}
@@ -416,8 +523,37 @@ const server = http.createServer(async (req, res) => {
       });
       return res.end(session.qrPng);
     }
+    if (req.method === "GET" && u.pathname === "/workspace") {
+      requireLinkedAccount();
+      return sendJson(res, 200, workspace.snapshot({
+        since: u.searchParams.get("since"), directoryOnly: u.searchParams.get("directory") === "1",
+      }));
+    }
+    if (req.method === "GET" && u.pathname === "/conversation") {
+      requireLinkedAccount(u.searchParams.get("account"));
+      return sendJson(res, 200, { messages: workspace.messages(u.searchParams.get("jid") || "") });
+    }
+    if (req.method === "GET" && ["/status-media", "/message-media"].includes(u.pathname)) {
+      requireLinkedAccount(u.searchParams.get("account"));
+      const msg = u.pathname === "/status-media" ? workspace.status(u.searchParams.get("id")) :
+        workspace.media(u.searchParams.get("jid"), u.searchParams.get("id"));
+      const { kind, file } = messageContent(msg?.message);
+      if (!["image", "video", "audio"].includes(kind) || Number(file?.fileLength) > 24_000_000) {
+        return sendJson(res, 404, { error: "Archivo no disponible." });
+      }
+      const data = await downloadMediaMessage(msg, "buffer", {}, { logger: log, reuploadRequest: sock.updateMediaMessage });
+      requireLinkedAccount(u.searchParams.get("account"));
+      if (data.length > 24_000_000) return sendJson(res, 413, { error: "El archivo es demasiado grande." });
+      const type = ({ image: "image/jpeg", video: "video/mp4", audio: "audio/ogg" })[kind];
+      res.writeHead(200, { "Content-Type": type, "Content-Length": data.length, "Cache-Control": "no-store" });
+      return res.end(data);
+    }
+    if (req.method === "POST" && u.pathname === "/publish-status") {
+      return sendJson(res, 200, await publishStatus(await readBody(req)));
+    }
     if (req.method === "POST" && u.pathname === "/send") {
       const body = await readBody(req);
+      requireLinkedAccount(body.account);
       if (body.media && body.media.length) {
         await deliverOutbound(body);
       } else {
@@ -433,6 +569,10 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     sendJson(res, 500, { error: String(err && err.message ? err.message : err) });
   }
+});
+
+process.once("SIGTERM", () => {
+  try { workspace.flush(); } finally { process.exit(0); }
 });
 
 server.listen(PORT, "127.0.0.1", () => {

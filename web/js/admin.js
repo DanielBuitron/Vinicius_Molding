@@ -4,10 +4,11 @@ function adminShell(title, body, opts = {}) {
   const item = (id, label) => `<a href="#/panel/${id}"${current === id ? ' class="on" aria-current="page"' : ""}>${label}</a>`;
   const group = (label, links) => `<nav class="panel-nav-group" aria-label="${label}"><p>${label}</p>${links}</nav>`;
   const admin = fieldIsAdmin();
-  const management = admin ? group("Administración", item("usuarios", "Usuarios y roles") + item("campanas", "Campañas")) : "";
+  const management = admin ? group("Administración", item("usuarios", "Usuarios y roles")) : "";
+  const alerts = `${item("cotizaciones", "Cotizaciones WhatsApp")}${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}`;
   const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
-    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${fieldAppMobile() ? "" : item("whatsapp", "WhatsApp")}
-    ${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}`) : "";
+    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}
+    ${alerts}`) : group("Seguimiento comercial", alerts);
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
     <small>${esc(FIELD_ROLES[VM.user?.role] || "Equipo")}</small></div>${item("perfil", "Mi perfil")}<a href="#/inicio">Ver la tienda</a>
     <button class="navlink side-foot" data-act="logout">Cerrar sesión</button></div>`;
@@ -283,37 +284,53 @@ function viewVincularWhatsapp(data) {
 
 function viewWhatsapp(payload) {
   const data = payload || VM.waData || {};
+  const tab = VM.parts[2] || "chats";
   const phone = data.phone || VM.config.whatsapp || SITE.whatsapp || "573235835137";
   const chats = data.chats || [];
-  const activeId = VM.waChatId || (chats[0] && chats[0].id) || "";
-  const active = chats.find((chat) => chat.id === activeId) || null;
+  const byJid = new Map(chats.map(chat => [chat.jid, chat]));
+  const byPhone = new Map(chats.filter(chat => chat.phone).map(chat => [chat.phone, chat]));
+  const directory = (data.contacts || []).map(person => byJid.get(person.jid) || byPhone.get(person.phone) ||
+    { ...person, id: person.phone || person.jid, messages: [] }).sort((a, b) => a.name.localeCompare(b.name, "es"));
+  const listRows = tab === "contactos" ? directory : chats;
+  const active = [...chats, ...directory].find(chat => chat.id === VM.waChatId) ||
+    (tab === "chats" && !fieldAppMobile() ? chats[0] : null);
+  const search = VM.waSearch || "";
   const openUrl = data.openUrl || ("https://api.whatsapp.com/send/?phone=" + phone + "&text=&type=phone_number&app_absent=0");
   const qrUrl = "/api/whatsapp/qr?mode=session&t=" + Date.now();
   const sessionReady = Boolean(data.sessionReady);
-  const linked = Boolean(sessionReady || data.ready || VM.waLinked || chats.length);
-  const list = chats.map((chat) => {
+  const linked = Boolean(sessionReady || data.ready);
+  const list = listRows.map((chat) => {
     const last = (chat.messages || [])[(chat.messages || []).length - 1];
+    const keywords = waSearchKey([chat.name, chat.phone, chat.jid].filter(Boolean).join(" "));
     return `
-      <button type="button" class="wa-chat-item ${chat.id === activeId ? "on" : ""}" data-act="wa-open" data-id="${esc(chat.id)}">
+      <button type="button" class="wa-chat-item ${chat.id === active?.id ? "on" : ""}" data-act="wa-open" data-id="${esc(chat.id)}"
+        data-wa-jid="${esc(chat.jid || "")}" data-wa-chat-option="${esc(keywords)}" ${keywords.includes(waSearchKey(search)) ? "" : "hidden"}>
         <span class="wa-avatar">${esc((chat.name || chat.phone || "?").slice(0, 1).toUpperCase())}</span>
         <span class="wa-chat-meta">
           <strong>${esc(chat.name || chat.phone || chat.id)}</strong>
-          <em>${esc((last && last.text) || "Sin mensajes")}</em>
+          <em>${esc((last && last.text) || (chat.phone ? "+" + chat.phone : "Abrir conversación"))}</em>
         </span>
         <small>${esc(waTime(chat.updatedAt))}</small>
       </button>`;
   }).join("");
 
-  const messages = ((active && active.messages) || []).map((msg) => `
+  const messages = ((active && active.messages) || []).map((msg) => {
+    const url = msg.kind && data.account ? apiUrl("/api/admin/whatsapp/message-media?" +
+      new URLSearchParams({ id: msg.id, jid: active.jid, account: data.account })) : "";
+    return `
     <div class="wa-bubble ${msg.from === "out" ? "out" : "in"}">
+      ${url && msg.kind === "image" ? `<img src="${esc(url)}" alt="Imagen adjunta" loading="lazy">` : ""}
+      ${url && msg.kind === "video" ? `<video controls preload="none" src="${esc(url)}"></video>` : ""}
+      ${url && msg.kind === "audio" ? `<audio controls preload="none" src="${esc(url)}"></audio>` : ""}
       <p>${esc(msg.text)}</p>
       <span>${esc(waTime(msg.at))}${msg.bot ? " · bot" : ""}</span>
-    </div>`).join("");
+    </div>`;
+  }).join("");
 
   const statusLabel = sessionReady
     ? "Vinculado"
     : (data.sessionStatus === "qr" || data.hasQr ? "Escanea el código" : "Preparando QR…");
-  const linkScreen = `
+  const linkScreen = fieldAppMobile() ? '<p class="panel-card">Vincula la cuenta de WhatsApp desde un computador para ver los chats aquí.</p>' : `
     <div class="wa-link">
       <div class="wa-link-copy">
         <h2>Vincula WhatsApp</h2>
@@ -334,40 +351,45 @@ function viewWhatsapp(payload) {
     </div>`;
 
   const chatScreen = `
-    <div class="wa-shell">
+    <div class="wa-shell${active ? " wa-conversation-open" : ""}">
       <aside class="wa-sidebar">
         <header class="wa-side-head">
           <div>
             <strong>WhatsApp</strong>
             <em>${sessionReady ? "Sesión vinculada" : (data.ready ? "API conectada" : "Sin vincular")}</em>
           </div>
-          <label class="wa-auto-mini" title="Bot automático global">
-            <input type="checkbox" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
-            Bot
+          ${fieldAppMobile() ? "" : `<label class="wa-toggle wa-auto-mini" title="Respuesta automática en todos los chats">
+            <input type="checkbox" role="switch" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
+            <span>Bot general <strong>${data.autoReply !== false ? "Activo" : "En pausa"}</strong></span>
           </label>
-          <button type="button" class="wa-icon-btn" data-act="wa-settings" title="API">⚙</button>
+          <button type="button" class="wa-icon-btn" data-act="wa-settings" title="Configuración">⚙</button>`}
         </header>
-        <div class="wa-search"><input placeholder="Buscar o empezar un chat" disabled></div>
-        <div class="wa-chat-list">${list || `<div class="wa-empty-side">Cuando un cliente escriba, el chat aparece aquí.</div>`}</div>
+        <div class="wa-search"><input type="search" data-wa-chat-search aria-label="Buscar" placeholder="Buscar por nombre o número" value="${esc(search)}"></div>
+        <div class="wa-chat-list">${list || `<div class="wa-empty-side">${tab === "contactos" ? "Los contactos guardados aparecerán cuando WhatsApp sincronice la agenda." : "Las conversaciones de la cuenta vinculada aparecerán aquí."}</div>`}</div>
       </aside>
       <section class="wa-stage">
         ${active ? `
           <header class="wa-conv-head">
+            <button type="button" class="wa-chat-back" data-act="wa-chat-back" aria-label="Volver a conversaciones">←</button>
             <span class="wa-avatar">${esc((active.name || "?").slice(0, 1).toUpperCase())}</span>
             <div>
               <strong>${esc(active.name || active.phone)}</strong>
               <em>${active.autoReply === false || active.needsAdvisor ? "Bot en pausa · responde tú" : "en línea · bot Vinicius"}</em>
             </div>
-            <label class="wa-auto-mini" title="Respuesta automática en este chat">
-              <input type="checkbox" data-act="wa-chat-auto" data-id="${esc(active.id)}" ${active.autoReply === false ? "" : "checked"}>
-              Auto
-            </label>
+            ${!fieldAppMobile() && /^\d+$/.test(active.id) ? `<label class="wa-toggle wa-auto-mini" title="Respuesta automática en este chat">
+              <input type="checkbox" role="switch" data-act="wa-chat-auto" data-id="${esc(active.id)}" ${active.autoReply === false ? "" : "checked"}>
+              <span>Bot de este chat <strong>${active.autoReply === false ? "En pausa" : "Activo"}</strong></span>
+            </label>` : ""}
           </header>
-          <div class="wa-thread" id="wa-thread">${messages}</div>
-          <form class="wa-composer" data-form="wa-send">
+          <div class="wa-thread" id="wa-thread" data-chat="${esc(active.id)}" tabindex="0" aria-label="Mensajes">${messages}</div>
+          <form class="wa-composer" data-form="wa-send" data-wa-compose>
             <input type="hidden" name="to" value="${esc(active.id)}">
-            <input name="text" required placeholder="Escribe un mensaje" autocomplete="off">
+            <input type="hidden" name="jid" value="${esc(active.jid || "")}">
+            <input type="hidden" name="account" value="${esc(data.account || "")}">
+            <input name="text" placeholder="Escribe un mensaje" autocomplete="off" maxlength="3500">
+            ${data.account ? '<label class="wa-attach">Adjuntar<input type="file" name="attachments" accept=".jpg,.jpeg,.png,.mp4" multiple></label>' : ""}
             <button type="submit" aria-label="Enviar">➤</button>
+            <output data-campaign-media-progress role="status"></output>
           </form>` : `
           <div class="wa-empty-main">
             <div class="wa-empty-card">
@@ -399,9 +421,38 @@ function viewWhatsapp(payload) {
 
   return adminShell("WhatsApp", `
     <div class="wa-app">
-      ${linked && !VM.waShowQr ? chatScreen : linkScreen}
+      <nav class="wa-workspace-nav" aria-label="WhatsApp">
+        ${[["chats", "Chats"], ["contactos", "Contactos"], ["envios", "Envíos"], ["estados", "Estados"]]
+          .filter(([key]) => key !== "envios" || !fieldAppMobile())
+          .map(([key, label]) => `<a href="#/panel/whatsapp${key === "chats" ? "" : "/" + key}" ${key === tab ? 'aria-current="page"' : ""}>${label}</a>`).join("")}
+      </nav>
+      ${linked && !VM.waShowQr ? (tab === "envios" ? whatsappCampaigns(VM.waCampaigns, data) :
+        tab === "estados" ? whatsappStatuses(data) : chatScreen) : linkScreen}
       ${settings}
     </div>`, { whatsapp: true });
+}
+
+function viewWhatsappQuotes(data) {
+  const quote = data.quote;
+  const phone = quote?.phone || "";
+  const contact = /^\d{10,13}$/.test(phone) ? "https://wa.me/" + phone : "";
+  if (quote) {
+    const pdf = apiUrl("/api/staff/quotes?" + new URLSearchParams({ ref: quote.id, pdf: "1" }));
+    return adminShell(quote.id, `<section class="panel-card"><h2>${esc(quote.name || "Cliente de WhatsApp")}</h2>
+      <p class="panel-meta">${fieldDate(quote.at)} ${phone ? "· +" + esc(phone) : ""}</p>
+      <div class="table-wrap"><table class="panel-order-table"><thead><tr><th>Producto</th><th>Cantidad</th><th>Unitario</th><th>Subtotal</th></tr></thead>
+      <tbody>${quote.cart.map(row => `<tr><td data-label="Producto">${esc(row.name)}</td><td data-label="Cantidad">${row.qty}</td>
+        <td data-label="Unitario">${money(row.price)}</td><td data-label="Subtotal">${money(row.qty * row.price)}</td></tr>`).join("")}
+      <tr><th colspan="3">Total</th><td>${money(quote.total)}</td></tr></tbody></table></div>
+      <div class="panel-form-actions"><a class="btn" href="${esc(pdf)}" download>Descargar PDF</a>
+      ${contact ? `<a class="btn ghost" href="${esc(contact)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}</div>
+    </section>`, { back: { href: "#/panel/cotizaciones", label: "Cotizaciones WhatsApp" } });
+  }
+  return adminShell("Cotizaciones WhatsApp", `<section class="panel-card"><div class="panel-list">
+    ${(data.quotes || []).map(item => `<a class="panel-row" href="#/panel/cotizaciones/${esc(item.id)}">
+      <div class="panel-row-main"><strong>${esc(item.id)}</strong><small>${esc(item.name || item.phone || "Cliente")}</small></div>
+      <div class="panel-row-end"><strong>${money(item.total)}</strong><small>${fieldDate(item.at)}</small></div></a>`).join("") ||
+      fieldEmpty("Las cotizaciones confirmadas aparecerán aquí.")}</div></section>`);
 }
 
 function viewNotifications(payload) {
@@ -409,32 +460,39 @@ function viewNotifications(payload) {
   const notes = data.notifications || [];
   const quotes = data.quotes || [];
   const list = notes.map((note) => `
-    <article class="notif-card ${note.read ? "" : "unread"}" data-act="notif-open" data-id="${esc(note.id)}" data-href="${esc(note.href || "#/panel/whatsapp")}">
+    <article class="notif-card ${note.read ? "" : "unread"}">
       <div>
         <strong>${esc(note.title || "Aviso")}</strong>
         <p>${esc(note.body || "")}</p>
         <em>${esc(waTime(note.at))} · ${esc(note.type || "info")}</em>
+        <div class="panel-form-actions">
+          <button type="button" class="btn ghost" data-act="notif-open" data-id="${esc(note.id)}"
+          data-href="${esc(note.href || "#/panel/notificaciones")}">Abrir</button>
+          ${!fieldIsAdmin() && note.type === "advisor" && /^\d{10,13}$/.test(note.meta?.phone || "") ?
+            `<a class="btn ghost" href="https://wa.me/${esc(note.meta.phone)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}
+        </div>
       </div>
       ${note.read ? "" : `<span class="notif-dot"></span>`}
     </article>`).join("");
   const quoteRows = quotes.map((q) => `
     <tr>
-      <td>${esc(q.id || "")}</td>
+      <td><a href="#/panel/cotizaciones/${esc(q.id)}">${esc(q.id || "")}</a></td>
       <td>${esc(q.name || q.phone || "")}</td>
       <td>${money(q.total)}</td>
       <td>${esc(waTime(q.at))}</td>
     </tr>`).join("");
   return adminShell("Notificaciones", `
     <div class="notif-toolbar">
-      ${fieldAppMobile() ? "" : `<label class="wa-check">
+      ${fieldAppMobile() || !fieldIsAdmin() ? "" : `<label class="wa-check">
         <input type="checkbox" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
         Seguir respondiendo automáticamente
       </label>`}
       <div class="notif-actions">
         <button type="button" class="btn ghost" data-act="notif-read-all">Marcar leídas</button>
-        ${fieldAppMobile() ? "" : '<a class="btn" href="#/panel/whatsapp">Ir a WhatsApp</a>'}
+        ${fieldAppMobile() || !fieldIsAdmin() ? "" : '<a class="btn" href="#/panel/whatsapp">Ir a WhatsApp</a>'}
       </div>
     </div>
+    ${fieldPushControl()}
     <div class="stats" style="margin-bottom:18px">
       <article class="stat"><span>Sin leer</span><strong>${Number(data.unread || 0)}</strong><em>alertas nuevas</em></article>
       <article class="stat"><span>Asesor</span><strong>${Number(data.advisorWaiting || 0)}</strong><em>chats esperando persona</em></article>

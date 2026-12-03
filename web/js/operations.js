@@ -1,5 +1,5 @@
 const FIELD_API = "/api/operations";
-const FIELD_TABS = ["rutas", "clientes", "cobros", "usuarios", "perfil", "campanas"];
+const FIELD_TABS = ["rutas", "clientes", "cobros", "usuarios", "perfil"];
 const FIELD_ROLES = { admin: "Administrador", asesor: "Asesor comercial" };
 const FIELD_STATES = { propuesta: "Por revisar", observada: "Con observaciones", aprobada: "Aprobada", en_curso: "En curso", finalizada: "Finalizada" };
 const FIELD_ACTIONS = {
@@ -73,7 +73,7 @@ function fieldUsers(users) {
 
 function fieldProfile() {
   return adminShell("Mi perfil", `<div class="panel-columns"><section class="panel-card"><header class="panel-panel-heading"><h2>${esc(VM.user.name)}</h2></header>
-    <dl class="field-facts"><div><dt>Usuario</dt><dd>${esc(VM.user.username)}</dd></div><div><dt>Rol</dt><dd>${esc(FIELD_ROLES[VM.user.role])}</dd></div></dl></section>
+    <dl class="field-facts"><div><dt>Usuario</dt><dd>${esc(VM.user.username)}</dd></div><div><dt>Rol</dt><dd>${esc(FIELD_ROLES[VM.user.role])}</dd></div></dl>${fieldPushControl()}</section>
     <section class="panel-card"><header class="panel-panel-heading"><h2>Cambiar clave</h2></header>
       <form class="form" data-form="field-password"><label>Clave actual<input type="password" name="current" autocomplete="current-password" required></label>
       <label>Nueva clave<input type="password" name="next" autocomplete="new-password" minlength="10" maxlength="128" aria-describedby="panel-new-password" required></label>
@@ -495,7 +495,6 @@ function fieldCustomer({ customer, orders }) {
 
 async function fieldView(tab, id) {
   if (tab === "perfil") return fieldProfile();
-  if (tab === "campanas") return fieldCampaigns(await api(FIELD_API + "/campaigns"));
   if (tab === "usuarios") return fieldUsers((await api(FIELD_API + "/users")).users);
   if (tab === "cobros") return fieldReceivables(await api(FIELD_API + "/receivables"));
   if (tab === "clientes") {

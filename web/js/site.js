@@ -30,8 +30,8 @@ const CATALOG = [
 const SITE = {
   whatsapp: "573235835137",
   city: "Cali, Valle del Cauca",
-  apiBase: "https://grey-rid-gorgeous-toolkit.trycloudflare.com",
-  siteBase: "https://danielbuitron.github.io/Vinicius_Molding",
+  apiBase: "https://viniciusmolding.com",
+  siteBase: "https://viniciusmolding.com",
   usdRate: 4000, // fallback si la TRM del BanRep no carga
   products: [
     { id: "cera-brillo", sku: "VM-CB-150", name: "Cera moldeadora", line: "Línea Molding", finish: "Brillo medio", category: "molding", size: "150 g", price: 36000, stock: 56, accent: "#E52C3B", image: "assets/products/cera-brillo.jpg", summary: "Define y moldea con brillo medio. Keratina, romero y aloe vera.", description: "Cera moldeadora de brillo medio. Keratina, romero, aloe vera y cera de abeja para un peinado que se mantiene.", ingredients: ["Keratina", "Romero", "Aloe vera", "Cera de abeja"], hold: 4, featured: true },

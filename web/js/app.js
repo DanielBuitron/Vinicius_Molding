@@ -27,8 +27,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=14", "js/route-map.js?v=5", "js/campaigns.js?v=3",
-    "js/receivables.js?v=3", "js/operations.js?v=17", "js/admin.js?v=283",
+    "css/panel.css?v=15", "js/route-map.js?v=5", "js/campaigns.js?v=4",
+    "js/receivables.js?v=3", "js/operations.js?v=18", "js/admin.js?v=284",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -138,9 +138,8 @@ function stopWhatsappPoll() {
 }
 
 function whatsappRoute() {
-  if (fieldAppMobile()) return "";
   const page = (VM.parts && VM.parts[0]) || "";
-  if (page === "vincular") return "public";
+  if (page === "vincular" && !fieldAppMobile()) return "public";
   if (page === "panel" && (VM.parts[1] || "") === "whatsapp") return "admin";
   return "";
 }
@@ -152,6 +151,22 @@ function waChatsFingerprint(data) {
     const last = msgs[msgs.length - 1] || {};
     return [chat.id, chat.updatedAt || "", msgs.length, last.id || "", last.text || ""].join(":");
   }).join("|");
+}
+
+function waAdminPath(poll = false) {
+  const query = new URLSearchParams();
+  if (VM.waJid) query.set("conversation", VM.waJid);
+  if (poll && VM.waData?.workspaceRevision) query.set("since", VM.waData.workspaceRevision);
+  return "/api/admin/whatsapp" + (query.size ? "?" + query : "");
+}
+
+function waSetData(data) {
+  if (VM.waData?.account && VM.waData.account !== data.account) {
+    VM.waChatId = "";
+    VM.waJid = "";
+    VM.waSearch = "";
+  }
+  VM.waData = data;
 }
 
 function stopNotificationsPoll() {
@@ -199,13 +214,13 @@ async function pollNotificationsOnce() {
   const user = VM.user;
   try {
     const advisor = user.role === "asesor";
-    const data = await api(advisor ? "/api/operations/receivables/notices" : "/api/admin/notifications");
+    const data = await api("/api/admin/notifications");
     if (VM.user?.id !== user.id || VM.parts[0] !== "panel") return;
-    if (!advisor) VM.notifData = data;
+    VM.notifData = data;
     VM.notifUnread = Number(data.unread || 0);
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
-    const target = advisor ? "cobros" : "notificaciones";
+    const target = "notificaciones";
     for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}']`)) {
       let badge = link.querySelector(".side-badge");
       if (!VM.notifUnread) badge?.remove();
@@ -224,6 +239,10 @@ async function pollNotificationsOnce() {
 function startNotificationsPoll() {
   stopNotificationsPoll();
   if (!VM.user || !VM.token) return;
+  if (VM.pushUser !== VM.user.id) {
+    VM.pushUser = VM.user.id;
+    fieldKeepPushRegistration().catch(() => {});
+  }
   pollNotificationsOnce();
   VM.notifPollTimer = setInterval(pollNotificationsOnce, fieldIsAdmin() ? 4000 : 15000);
 }
@@ -247,10 +266,14 @@ function startWhatsappPoll() {
         }
         return;
       }
-      const data = await api("/api/admin/whatsapp");
+      const data = await api(waAdminPath(true));
+      if (whatsappRoute() !== "admin") return;
       const prev = VM.waData || {};
+      if (data.workspaceUnchanged && data.account === prev.account) {
+        for (const key of ["contacts", "statuses", "chats"]) data[key] = prev[key];
+      }
       const wasLinked = Boolean(prev.sessionReady || VM.waLinked);
-      VM.waData = data;
+      waSetData(data);
       if (data.phone) VM.config.whatsapp = data.phone;
       if (data.sessionReady) {
         VM.waLinked = true;
@@ -267,11 +290,29 @@ function startWhatsappPoll() {
         || Boolean(data.sessionReady) !== Boolean(prev.sessionReady)
         || (data.bridgeError || "") !== (prev.bridgeError || "");
       const chatsChanged = waChatsFingerprint(data) !== waChatsFingerprint(prev);
+      const workspaceChanged = data.workspaceRevision !== prev.workspaceRevision;
+      const form = document.querySelector("[data-wa-compose]");
+      const tab = VM.parts[2];
+      if (form && (tab === "envios" || tab === "estados")) {
+        const picker = form.querySelector(".wa-recipient-picker");
+        if (picker && data.account === prev.account && data.workspaceRevision !== prev.workspaceRevision &&
+            !picker.querySelector("input:checked") && !picker.querySelector("[data-wa-find-recipient]").value &&
+            JSON.stringify(data.contacts) !== JSON.stringify(prev.contacts)) {
+          picker.outerHTML = waRecipientPicker(data.contacts || []);
+        }
+        if (tab === "estados" && JSON.stringify(data.statuses) !== JSON.stringify(prev.statuses)) {
+          const list = document.querySelector("[data-wa-stories]");
+          if (list) list.innerHTML = whatsappStatusList(data.statuses || []);
+        }
+        return;
+      }
+      if (form?.dataset.pending || form?.elements.text?.value || form?.elements.attachments?.files.length ||
+          document.activeElement?.matches("[data-wa-chat-search]")) return;
       if (!wasLinked && data.sessionReady) {
         render();
         return;
       }
-      if (qrChanged || statusChanged || chatsChanged) render();
+      if (qrChanged || statusChanged || chatsChanged || workspaceChanged) render();
     } catch (err) { /* el bridge aún arranca */ }
   }, 2000);
 }
@@ -330,6 +371,11 @@ function mountWhatsappQr() {
 
 function paint(html, bodyClass) {
   const page = (VM.parts && VM.parts[0]) || "inicio";
+  const oldThread = document.getElementById("wa-thread");
+  const waScroll = oldThread && {
+    chat: oldThread.dataset.chat, top: oldThread.scrollTop,
+    followsNewest: oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop < 72,
+  };
   if (typeof unmountCampaign === "function") unmountCampaign(page !== "inicio");
   if (typeof destroyDesk === "function") destroyDesk();
   disposeProductPackage?.();
@@ -355,7 +401,7 @@ function paint(html, bodyClass) {
   }
   mountWhatsappQr();
   const thread = document.getElementById("wa-thread");
-  if (thread) thread.scrollTop = thread.scrollHeight;
+  if (thread) thread.scrollTop = waScroll?.chat === thread.dataset.chat && !waScroll.followsNewest ? waScroll.top : thread.scrollHeight;
   const desk = document.querySelector("[data-desk3d]");
   if (desk) loadStoreAsset("js/desk.js?v=274").then(() => { if (desk.isConnected) mountDesk(); }).catch(() => {});
   if (page === "inicio" && typeof mountCampaign === "function") mountCampaign();
@@ -430,6 +476,10 @@ async function render() {
   if (seq !== renderSeq) return;
   VM.parts = route.parts;
   VM.qs = route.qs;
+  const catalogToken = route.qs.get("wa");
+  if (page === "catalogo" && /^[\w-]{12}$/.test(catalogToken || "")) {
+    VM.waCatalogToken = catalogToken;
+  }
   titles();
   if (page !== "panel") stopNotificationsPoll();
   try {
@@ -593,10 +643,16 @@ async function render() {
 
 async function adminView() {
   const tab = VM.parts[1] || "resumen";
-  if (FIELD_TABS.includes(tab) && (!["usuarios", "campanas"].includes(tab) || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
-  if (!fieldIsAdmin()) return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
-  if (fieldAppMobile() && ["whatsapp", "asesor", "contacto"].includes(tab)) {
-    return adminShell("WhatsApp", '<p class="panel-card">Para configurar y administrar WhatsApp, abre el panel desde un computador. <a href="#/panel/rutas">Volver a Rutas</a></p>');
+  if (FIELD_TABS.includes(tab) && (tab !== "usuarios" || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
+  if (tab === "cotizaciones") {
+    const reference = VM.parts[2];
+    const query = reference ? "?" + new URLSearchParams({ ref: reference }) : "";
+    return viewWhatsappQuotes(await api("/api/staff/quotes" + query));
+  }
+  if (!fieldIsAdmin() && tab !== "notificaciones") return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
+  if (tab === "campanas") {
+    location.replace("#/panel/whatsapp/envios");
+    return '<div class="boot"><p>Abriendo WhatsApp…</p></div>';
   }
   if (tab === "notificaciones") {
     try {
@@ -626,8 +682,13 @@ async function adminView() {
     } catch (err) { /* en el sitio publicado quedan las llaves de este navegador */ }
     if (tab === "clave" || tab === "wompi") return viewWompi();
     if (tab === "whatsapp") {
+      const requested = VM.qs?.get("chat");
+      if (/^\d+$/.test(requested || "") && requested !== VM.waChatId) {
+        VM.waChatId = requested;
+        VM.waJid = "";
+      }
       try {
-        VM.waData = await api("/api/admin/whatsapp");
+        waSetData(await api(waAdminPath()));
         if (VM.waData.phone) VM.config.whatsapp = VM.waData.phone;
         if (VM.waData.sessionReady) {
           VM.waLinked = true;
@@ -655,6 +716,13 @@ async function adminView() {
         };
         VM.waLinked = false;
         VM.waShowQr = true;
+      }
+      if (VM.parts[2] === "envios") {
+        try {
+          VM.waCampaigns = await api(FIELD_API + "/campaigns");
+        } catch (_) {
+          VM.waCampaigns = { campaigns: [], locations: [] };
+        }
       }
       return viewWhatsapp(VM.waData);
     }
@@ -929,7 +997,7 @@ function setQty(id, dir, cap) {
   VM.qty[id] = next;
 }
 
-function addToCart(id, qty) {
+async function addToCart(id, qty) {
   const product = productById(id);
   if (!product || !product.stock) {
     toast("Ese producto está agotado");
@@ -940,6 +1008,21 @@ function addToCart(id, qty) {
     return;
   }
   const amount = Math.max(1, Number(qty) || VM.qty[id] || 1);
+  if (VM.waCatalogToken && ["catalogo", "linea", "producto"].includes(VM.parts[0])) {
+    if (VM.waCatalogPending) return;
+    VM.waCatalogPending = true;
+    try {
+      const result = await api("/api/whatsapp/shop/" + encodeURIComponent(VM.waCatalogToken) + "/cart",
+        { method: "POST", body: { productId: id, qty: amount, requestId: crypto.randomUUID() } });
+      if (result.chatUrl?.startsWith("https://wa.me/")) location.assign(result.chatUrl);
+      else toast("El producto quedó en el carrito de WhatsApp.");
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      VM.waCatalogPending = false;
+    }
+    return;
+  }
   const row = VM.cart.find((item) => item.id === id);
   const next = (row ? row.qty : 0) + amount;
   if (next > product.stock) {
@@ -1207,9 +1290,20 @@ function bind() {
     }
     if (act === "wa-open") {
       VM.waChatId = node.dataset.id;
+      VM.waJid = node.dataset.waJid || "";
       VM.waShowQr = false;
       VM.waLinked = true;
       render();
+      return;
+    }
+    if (act === "wa-chat-back") {
+      VM.waChatId = "";
+      VM.waJid = "";
+      if (VM.qs?.has("chat")) {
+        location.replace("#/panel/whatsapp");
+      } else {
+        render();
+      }
       return;
     }
     if (act === "wa-linked") {
@@ -1531,23 +1625,18 @@ function bind() {
         return;
       }
       if (kind === "wa-send") {
-        const to = String(data.to || "").replace(/\D/g, "");
+        const to = String(data.to || "");
         const text = String(data.text || "").trim();
-        if (!to || !text) return;
+        if (form.dataset.pending || !to || (!text && !form.elements.attachments?.files.length)) return;
+        form.dataset.pending = "1";
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
         try {
-          await api("/api/admin/whatsapp/send", { method: "POST", body: { to, text } });
-        } catch (err) {
-          if (!VM.waData) VM.waData = { chats: [] };
-          const chats = VM.waData.chats || [];
-          let chat = chats.find((row) => row.id === to);
-          if (!chat) {
-            chat = { id: to, name: to, phone: to, messages: [], updatedAt: new Date().toISOString() };
-            chats.unshift(chat);
-          }
-          chat.messages.push({ id: "local_" + Date.now(), from: "out", text, at: new Date().toISOString() });
-          chat.updatedAt = new Date().toISOString();
-          VM.waData.chats = chats;
-          toast(err.message || "Mensaje local");
+          const mediaIds = await waUploadSelection(form);
+          await api("/api/admin/whatsapp/send", { method: "POST", body: { to, text, account: data.account, jid: data.jid, mediaIds } });
+        } finally {
+          delete form.dataset.pending;
+          button.disabled = false;
         }
         VM.waChatId = to;
         render();
@@ -1555,6 +1644,24 @@ function bind() {
           const thread = document.getElementById("wa-thread");
           if (thread) thread.scrollTop = thread.scrollHeight;
         });
+        return;
+      }
+      if (kind === "wa-status") {
+        if (form.dataset.pending) return;
+        const contactIds = new FormData(form).getAll("contactIds");
+        if (!contactIds.length) throw new Error("Selecciona a quién le quieres mostrar el estado.");
+        form.dataset.pending = "1";
+        const button = form.querySelector('button[type="submit"]');
+        button.disabled = true;
+        try {
+          const mediaIds = await waUploadSelection(form);
+          await api("/api/admin/whatsapp/statuses", { method: "POST", body: { text: data.text, contactIds, mediaIds, account: VM.waData.account } });
+          toast("Estado publicado");
+          render();
+        } finally {
+          delete form.dataset.pending;
+          button.disabled = false;
+        }
         return;
       }
     } catch (err) {

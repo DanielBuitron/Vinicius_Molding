@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
-from operations import OperationError, stamp, text
+from operations import OperationError, phone_key, stamp, text
 from campaign_media import media_file
 
 
@@ -27,6 +27,22 @@ def locality_key(value):
 def campaign_input(body, attachments=()):
     channel = body.get("channel")
     scope = body.get("scope")
+    if channel == "whatsapp" and body.get("transport") == "session":
+        source = body.get("source")
+        if source not in ("customers", "contacts"):
+            raise OperationError(400, "Selecciona clientes de Vinicius o contactos de WhatsApp.")
+        if source == "contacts" and body.get("contactPermission") not in (True, "1"):
+            raise OperationError(400, "Confirma que los contactos autorizaron el envío comercial.")
+        message = text(body, "message", 3000, required=not attachments)
+        selected = body.get("contactIds", [])
+        if not isinstance(selected, list) or len(selected) > 5000 or any(
+                not isinstance(jid, str) or not re.fullmatch(r"\d{1,24}@(s\.whatsapp\.net|lid)", jid) for jid in selected):
+            raise OperationError(400, "La selección de contactos no es válida.")
+        return {"channel": channel, "transport": "session", "source": source,
+                "title": text(body, "title", 100, required=True), "message": message,
+                "scope": "general", "locality": text(body, "locality", 100) if source == "customers" else "",
+                "department": text(body, "department", 100) if source == "customers" else "",
+                "contactIds": sorted(set(selected)) if source == "contacts" else [], "attachments": attachments}
     if channel not in PERMISSION or scope not in ("general", "ciudad", "pueblo"):
         raise OperationError(400, "Selecciona el canal y el tipo de segmentación.")
     locality = text(body, "locality", 100) if scope != "general" else ""
@@ -85,6 +101,14 @@ def campaign_audience(customers, draft):
         if not recipient or recipient in seen:
             continue
         sites = customer.get("sites", [])
+        if draft.get("transport") == "session":
+            department = locality_key(draft.get("department", ""))
+            city = locality_key(draft["locality"])
+            sites = [site for site in sites if
+                     (not department or locality_key(site.get("department") or "") == department) and
+                     (not city or locality_key(site.get("city") or "") == city)]
+            if (department or city) and not sites:
+                continue
         if draft["scope"] != "general":
             locality = locality_key(draft["locality"])
             sites = [site for site in sites if site.get("kind", "ciudad") == draft["scope"] and
@@ -97,6 +121,27 @@ def campaign_audience(customers, draft):
     return rows
 
 
+def linked_audience(customers, draft, contacts, opt_out):
+    if draft["source"] == "customers":
+        return [row for row in campaign_audience(customers, draft) if phone_key(row["address"]) not in opt_out]
+    approved = set(draft["contactIds"])
+    declined = {address({**item, "allowWhatsAppCampaigns": True}, "whatsapp")
+                for item in customers if not item.get("allowWhatsAppCampaigns")}
+    declined.discard("")
+    rows = []
+    seen = set()
+    for item in sorted(contacts, key=lambda contact: contact["jid"]):
+        jid = item["jid"]
+        phone = item.get("phone", "")
+        target = phone or jid
+        if jid not in approved or jid in opt_out or phone_key(phone) in opt_out or phone in declined or target in seen:
+            continue
+        seen.add(target)
+        rows.append({"customerId": jid, "name": item["name"], "address": target, "jid": jid,
+                     "locality": "", "state": "pendiente"})
+    return rows
+
+
 def fingerprint(draft, audience):
     data = json.dumps([draft, audience], sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(data).hexdigest()
@@ -106,6 +151,7 @@ def campaign_summary(job):
     state = ("Enviando" if any(row["state"] == "enviando" for row in job["recipients"]) else
              "En cola" if any(row["state"] == "pendiente" for row in job["recipients"]) else "Finalizada")
     return {"id": job["id"], "title": job["title"], "channel": job["channel"], "scope": job["scope"],
+            "source": job.get("source", ""), "department": job.get("department", ""),
             "locality": job["locality"], "createdAt": job["createdAt"], "status": state,
             "total": len(job["recipients"]), "sent": sum(row["state"] == "enviado" for row in job["recipients"]),
             "failed": sum(row["state"] == "fallido" for row in job["recipients"]),

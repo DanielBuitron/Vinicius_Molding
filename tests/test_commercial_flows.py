@@ -65,6 +65,54 @@ class CampaignTests(unittest.TestCase):
                 "allowWhatsAppCampaigns": allowed, "allowEmailCampaigns": allowed,
                 "sites": [{"city": city, "kind": kind}]}
 
+    def test_linked_audiences_use_location_or_the_selected_saved_contacts(self):
+        clients = [self.customer("a", "3000001000", "Jamundí", "pueblo"),
+                   self.customer("b", "3000002000", "Jamundí", "ciudad", False),
+                   self.customer("c", "3000003000", "Jamundí", "ciudad")]
+        clients[0]["sites"][0]["department"] = "Valle del Cauca"
+        clients[1]["sites"][0]["department"] = "Valle del Cauca"
+        clients[2]["sites"][0]["department"] = "Cauca"
+        base = {"channel": "whatsapp", "transport": "session", "title": "Prueba", "message": "Hola"}
+        draft = campaigns.campaign_input({**base, "source": "customers", "department": "VALLE DEL CAUCA",
+                                          "locality": "jamundi"})
+        self.assertEqual([row["customerId"] for row in campaigns.linked_audience(clients, draft, [], {})], ["a"])
+        contacts = [{"jid": "573000001000@s.whatsapp.net", "phone": "573000001000", "name": "Ana"},
+                    {"jid": "573000002000@s.whatsapp.net", "phone": "573000002000", "name": "Luis"},
+                    {"jid": "88008@lid", "phone": "", "name": "Sara"}]
+        selection = {**base, "source": "contacts", "contactIds": [item["jid"] for item in contacts]}
+        with self.assertRaises(server.operations.OperationError):
+            campaigns.campaign_input(selection)
+        draft = campaigns.campaign_input({**selection, "contactPermission": "1"})
+        eligible = campaigns.linked_audience(clients, draft, contacts, {"3000001000": True})
+        self.assertEqual([row["jid"] for row in eligible], ["88008@lid"])
+
+    def test_linked_campaign_waits_for_original_account_and_sends_media_through_bridge(self):
+        original = "573111000001@s.whatsapp.net"
+        picture = {"id": str(uuid4()), "name": "cera.jpg", "mime": "image/jpeg", "size": 10}
+        video = {"id": str(uuid4()), "name": "demo.mp4", "mime": "video/mp4", "size": 25}
+        client = self.customer("a", "3000001000", "Cali", "ciudad")
+        draft = campaigns.campaign_input({"channel": "whatsapp", "transport": "session", "source": "customers",
+                                          "title": "Prueba", "message": "Hola {nombre}"}, [picture, video])
+        draft["account"] = original
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}), patch.object(server.time, "sleep"), \
+                patch.object(server, "bridge_request") as bridge, patch.object(server, "linked_workspace") as workspace:
+            store = server.fresh_store()
+            job = campaigns.make_job(draft, campaigns.linked_audience([client], draft, [], {}), "demo", {"id": "admin"})
+            store.update(fieldCustomers=[client], campaigns=[job])
+            server.save_store(store)
+            workspace.return_value = {"account": "573111000002@s.whatsapp.net"}
+            self.assertFalse(server.send_next_campaign_recipient())
+            bridge.assert_not_called()
+            workspace.return_value = {"account": original}
+            self.assertTrue(server.send_next_campaign_recipient())
+            self.assertTrue(server.send_next_campaign_recipient())
+            sent = [call.args[2] for call in bridge.call_args_list]
+            self.assertEqual([row["account"] for row in sent], [original, original])
+            self.assertEqual([row["media"][0]["type"] for row in sent], ["image", "video"])
+            self.assertEqual([row["media"][0]["caption"] for row in sent], ["Hola Cliente a", ""])
+            self.assertEqual(campaigns.campaign_summary(server.load_store()["campaigns"][0])["sent"], 1)
+
     def test_segmentation_consent_and_deduplication(self):
         customers = [self.customer("a", "3000001000", "Jamundí", "ciudad"),
                      self.customer("b", "573000001000", "Jamundi", "ciudad"),
@@ -264,6 +312,67 @@ class WhatsAppTests(unittest.TestCase):
             quoted = server.wa_bot_answer("cotización", products, "0000000000", cart=answer["cart"])
             self.assertEqual(quoted["quoteRef"], "VM-DEMO")
             self.assertEqual(quoted["media"][0]["type"], "document")
+
+    def test_cart_corrections_and_questions_never_add_a_guessed_product(self):
+        products = server.SEED_PRODUCTS
+        phone = "573000000000"
+        advice = server.wa_bot_answer("¿El baño íntimo sirve para?", products, phone, "cera-brillo")
+        self.assertIn("Ducha íntima", advice["reply"])
+        self.assertEqual(advice["cart"], [])
+        browse = server.wa_bot_answer("Quiero ver las ceras", products, phone, "gel-cubre-canas")
+        self.assertEqual(browse["cart"], [])
+        starting = server.wa_bot_answer("Agrega un cubre canas", products, phone)["cart"]
+        combined = server.wa_bot_answer("Quiero agregar una ducha íntima y una cera moldeadora", products, phone, cart=starting)
+        self.assertEqual(combined["reply"], "Listo, agregué.")
+        self.assertEqual(len(combined["actions"]), 3)
+        corrected = server.wa_bot_answer("No quiero la cubre canas, solo quiero ducha íntima y cera moldeadora",
+                                         products, phone, cart=combined["cart"])
+        self.assertEqual([(row["id"], row["qty"]) for row in corrected["cart"]], [("ducha-intima", 1), ("cera-brillo", 1)])
+        final = server.wa_bot_answer("Quiero pedir solo una cera moldeadora", products, phone, cart=corrected["cart"])
+        repeated = server.wa_bot_answer("Y solo 1 cera moldeadora", products, phone, cart=final["cart"])
+        self.assertEqual([(row["id"], row["qty"]) for row in repeated["cart"]], [("cera-brillo", 1)])
+        old_action = server.wa_bot_answer(combined["actions"][0]["id"], products, phone, cart=repeated["cart"])
+        self.assertIn("cambió", old_action["reply"])
+        self.assertNotIn("quoteRef", old_action)
+        typo = server.wa_bot_answer("Agrega una cera moldedora", products, phone)
+        self.assertIn("¿Te refieres", typo["reply"])
+        self.assertEqual(typo["cart"], [])
+
+    def test_catalog_uses_main_domain_and_repeated_submit_does_not_double_the_cart(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={"publicSiteUrl": "https://old.example"}):
+            store = server.fresh_store()
+            phone = "573000000001"
+            store["whatsappChats"] = {phone: {"id": phone, "phone": phone, "cart": []}}
+            token, url = server.wa_open_shop(store, phone)
+            self.assertEqual(url, "https://viniciusmolding.com/#/catalogo?wa=" + token)
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            calls = []
+            handler.send_json = lambda status, data: calls.append((status, data))
+            request = {"productId": "cera-brillo", "qty": 1, "requestId": str(uuid4())}
+            handler.whatsapp_catalog_add(token, request)
+            handler.whatsapp_catalog_add(token, request)
+            self.assertEqual([status for status, _ in calls], [200, 200])
+            self.assertTrue(calls[0][1]["chatUrl"].startswith("https://wa.me/"))
+            self.assertEqual(server.load_store()["whatsappChats"][phone]["cart"][0]["qty"], 1)
+
+    def test_staff_notices_include_shared_handoffs_and_only_the_advisors_own_routes(self):
+        store = {"notifications": [
+            {"id": "1", "type": "advisor", "href": "#/panel/whatsapp?chat=123", "readBy": ["ana"]},
+            {"id": "2", "type": "quote", "href": "#/panel/cotizaciones/VM-COT-000000"},
+            {"id": "3", "type": "route", "href": "#/panel/rutas/mi-ruta", "meta": {"advisorId": "ana"}},
+            {"id": "4", "type": "route", "href": "#/panel/rutas/otra", "meta": {"advisorId": "otro"}},
+            {"id": "5", "type": "order", "href": "#/panel/pedidos"},
+        ]}
+        with patch.object(server.receivables, "visible_notices", return_value=[]):
+            advisor = server.staff_notices(store, {"id": "ana", "role": "asesor"})
+            admin = server.staff_notices(store, {"id": "admin", "role": "admin"})
+        self.assertEqual([row["id"] for row in advisor], ["1", "2", "3"])
+        self.assertEqual(advisor[0]["href"], "#/panel/notificaciones")
+        self.assertTrue(advisor[0]["read"])
+        self.assertEqual([row["id"] for row in admin], list("12345"))
+        self.assertFalse(admin[0]["read"])
 
     def test_keyless_and_provider_error_fallback(self):
         with patch.dict(os.environ, {"VM_OPENAI_API_KEY": ""}):
