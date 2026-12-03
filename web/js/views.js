@@ -17,6 +17,12 @@ function shellPublic(content) {
         <button type="button" class="menu-toggle" data-act="menu" aria-label="${t("nav.menu")}" aria-controls="site-navigation" aria-expanded="${Boolean(VM.menu)}">${VM.menu ? iconClose() : iconMenu()}</button>
       </div>
     </header>
+    ${home ? `<a class="mobile-catalog-link" href="#/catalogo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <path d="M12 6.5C9.7 4.7 6.7 4.1 3 5.2v13.3c3.7-1.1 6.7-.5 9 1.3 2.3-1.8 5.3-2.4 9-1.3V5.2c-3.7-1.1-6.7-.5-9 1.3Zm0 0v13.3"/>
+      </svg>
+      ${t("nav.catalog")}
+    </a>` : ""}
     <main>${content}</main>
     <footer class="site-footer">
       <div>
