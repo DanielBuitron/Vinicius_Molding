@@ -1877,6 +1877,8 @@ def wa_push_notification(store, kind, title, body, href="#/panel/whatsapp", meta
 def staff_notices(store, actor):
     notes = list(receivables.visible_notices(store, actor))
     for note in store.get("notifications", []):
+        if actor["id"] in note.get("dismissedBy", []):
+            continue
         meta = note.get("meta") or {}
         if actor["role"] == "asesor" and not (note["type"] in ("advisor", "quote") or meta.get("advisorId") == actor["id"]):
             continue
@@ -1886,6 +1888,18 @@ def staff_notices(store, actor):
             visible["href"] = "#/panel/notificaciones"
         notes.append(visible)
     return sorted(notes, key=lambda note: note.get("at", ""), reverse=True)
+
+
+def staff_quote_view(quote, actor, *, detail=False):
+    hidden = {"readBy", "dismissedBy"} if detail else {"readBy", "dismissedBy", "cart"}
+    return {**{key: value for key, value in quote.items() if key not in hidden},
+            "read": actor["id"] in quote.get("readBy", [])}
+
+
+def mark_staff_item(record, actor, field):
+    users = record.setdefault(field, [])
+    if actor["id"] not in users:
+        users.append(actor["id"])
 
 
 def wa_marketing_optout(q):
@@ -2997,6 +3011,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(400, "Los datos JSON no son válidos.") from None
                 if not isinstance(body, dict):
                     raise operations.OperationError(400, "Envía un objeto con los datos.")
+            if section == "receivables" and record_id and parts[2:] == ["reminder"] and method == "POST":
+                self.send_collection_reminder(record_id)
+                return
             with LOCK:
                 store = load_store()
                 roles = ("admin",) if section in ("users", "campaigns") else operations.ROLES
@@ -3029,6 +3046,50 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
         except operations.OperationError as error:
             self.send_json(error.status, {"error": str(error)})
+
+    def send_collection_reminder(self, entry_id):
+        today = receivables.local_now().date().isoformat()
+        with LOCK:
+            store = load_store()
+            actor = self.require_user(store, operations.ROLES)
+            if not actor:
+                return
+            entry = next((row for row in receivables.calendar_entries(store, actor)["dues"] if row["id"] == entry_id), None)
+            if not entry:
+                raise operations.OperationError(404, "No hay un saldo pendiente para ese cobro.")
+            phone = entry["reminderPhone"]
+            if not phone:
+                raise operations.OperationError(400, "El cliente necesita un número de WhatsApp válido en su ficha.")
+            if entry["manualReminderState"] in ("enviando", "enviado", "incierto"):
+                raise operations.OperationError(409, "Ya se solicitó un recordatorio para este cobro hoy.")
+            customer = operations.find(store["fieldCustomers"], entry["customerId"], "Cliente no encontrado.")
+            message = receivables.manual_reminder_message(store, entry, customer, today)
+            reminders = store.setdefault("collectionManualReminders", {})
+            reminders[entry_id] = {"day": today, "state": "enviando", "by": actor["id"], "at": now_iso()}
+            save_store(store)
+
+        state = "incierto"
+        error = "WhatsApp no confirmó el envío. Verifica el chat del cliente antes de volver a enviarlo."
+        status = 502
+        try:
+            ensure_wa_bridge()
+            session = bridge_status()
+            account = re.sub(r":\d+(?=@)", "", (session.get("me") or {}).get("id") or "")
+            if not (session.get("connected") and account):
+                state, status = "fallido", 503
+                error = "WhatsApp está desconectado. Vincula la cuenta desde el panel de Administración."
+            elif bridge_request("/send", "POST", {"account": account, "to": phone,
+                                                   "jid": phone + "@s.whatsapp.net", "text": message}, timeout=15).get("ok"):
+                state, status = "enviado", 200
+        except (OSError, ValueError):
+            pass
+        with LOCK:
+            store = load_store()
+            record = store["collectionManualReminders"][entry_id]
+            if record["day"] == today:
+                record.update(state=state, at=now_iso())
+                save_store(store)
+        self.send_json(status, {"ok": True} if state == "enviado" else {"error": error})
 
     def field_resource(self, store, actor, method, section, record_id, resource, query, body):
         if section == "campaigns" and record_id == "media" and not resource and method == "POST":
@@ -4041,7 +4102,8 @@ class Handler(BaseHTTPRequestHandler):
             if not actor:
                 return
             notes = staff_notices(store, actor)
-            quotes = store.get("whatsappQuotes") or []
+            quotes = [staff_quote_view(quote, actor) for quote in store.get("whatsappQuotes", [])
+                      if actor["id"] not in quote.get("dismissedBy", [])]
             chats = list((store.get("whatsappChats") or {}).values())
             unread = sum(1 for note in notes if not note.get("read"))
             waiting = sum(1 for chat in chats if chat.get("needsAdvisor"))
@@ -4049,6 +4111,9 @@ class Handler(BaseHTTPRequestHandler):
                                  "advisorWaiting": waiting, "notifications": notes[:80], "quotes": quotes[:40]})
 
     def notifications_admin_save(self):
+        if self.headers.get("Origin") and not self.allowed_origin():
+            self.send_json(403, {"error": "Origen no autorizado."})
+            return
         body = self.read_json()
         with LOCK:
             store = load_store()
@@ -4064,16 +4129,23 @@ class Handler(BaseHTTPRequestHandler):
                 wa["autoReply"] = str(body.get("autoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
                 write_config(cfg)
             note_id = str(body.get("id") or "").strip()
-            eligible = {note["id"] for note in staff_notices(store, actor)}
-            if body.get("markAll") or note_id.startswith("cobro:"):
-                receivables.mark_read(store, actor, None if body.get("markAll") else note_id)
-            for note in store.get("notifications", []):
-                if note["id"] in eligible and (body.get("markAll") or note["id"] == note_id):
-                    seen = note.setdefault("readBy", [])
-                    if actor["id"] not in seen:
-                        seen.append(actor["id"])
-            if body.get("clearRead") and actor["role"] == "admin":
-                store["notifications"] = [note for note in store.get("notifications", []) if not note.get("read")]
+            ref = str(body.get("quoteId") or "").strip()
+            if ref:
+                quote = next((row for row in store.get("whatsappQuotes", []) if row["id"] == ref), None)
+                if not quote:
+                    self.send_json(404, {"error": "Cotización no encontrada."})
+                    return
+                mark_staff_item(quote, actor, "dismissedBy" if body.get("remove") else "readBy")
+            if note_id or body.get("markAll") or ref:
+                eligible = {note["id"] for note in staff_notices(store, actor)}
+                for note in store.get("notifications", []):
+                    matches_quote = ref and not body.get("remove") and (note.get("meta") or {}).get("ref") == ref
+                    if note["id"] in eligible and (body.get("markAll") or note["id"] == note_id or matches_quote):
+                        mark_staff_item(note, actor, "dismissedBy" if body.get("remove") else "readBy")
+                for key, reminder in store.get("collectionNotices", {}).items():
+                    reminder_id = "cobro:" + key
+                    if reminder_id in eligible and (body.get("markAll") or reminder_id == note_id):
+                        mark_staff_item(reminder, actor, "dismissedBy" if body.get("remove") else "readBy")
             save_store(store)
         self.send_json(200, {"ok": True, "autoReply": wa_cfg(cfg)["autoReply"]})
 
@@ -4081,14 +4153,15 @@ class Handler(BaseHTTPRequestHandler):
         reference = (query.get("ref") or [""])[0]
         with LOCK:
             store = load_store()
-            if not self.require_user(store, operations.ROLES):
+            actor = self.require_user(store, operations.ROLES)
+            if not actor:
                 return
             rows = store.get("whatsappQuotes", [])
-            quote = next((row for row in rows if row["id"] == reference), None)
-        if not reference:
-            self.send_json(200, {"quotes": [{key: value for key, value in row.items() if key != "cart"}
-                                            for row in rows]})
-            return
+            if not reference:
+                self.send_json(200, {"quotes": [staff_quote_view(row, actor) for row in rows
+                                                if actor["id"] not in row.get("dismissedBy", [])]})
+                return
+            quote = next((staff_quote_view(row, actor, detail=True) for row in rows if row["id"] == reference), None)
         if not quote or not re.fullmatch(r"VM-COT-[A-F0-9]{6}", reference):
             self.send_json(404, {"error": "Cotización no encontrada."})
             return

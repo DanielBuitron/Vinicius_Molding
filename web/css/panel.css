@@ -78,6 +78,12 @@
 .panel-crumb:hover { color: var(--panel-text); }
 .panel-description { margin: 8px 0 0; color: var(--panel-quiet); max-width: 62ch; }
 .panel-heading-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.panel-shortcuts, .inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.panel-shortcuts a { display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid var(--panel-edge); border-radius: 6px; }
+.panel-shortcuts a.on, .inbox-actions [aria-pressed="true"] { border-color: var(--red); }
+.inbox-unread .panel-row-main strong { border-inline-start: 2px solid var(--red); padding-inline-start: 8px; }
+.inbox-pages { justify-content: flex-end; margin-top: 16px; }
+.admin-body .notif-toasts { top: max(16px, env(safe-area-inset-top)); bottom: auto; }
 
 .admin .panel-card, .admin .stat {
   background: var(--panel-surface);
@@ -163,8 +169,17 @@
 .collection-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; text-align: center; }
 .collection-calendar-grid > span { color: var(--panel-quiet); font-size: 11px; }
 .collection-day { display: grid; justify-items: center; align-content: center; gap: 2px; min-height: 42px; padding: 3px; border: 1px solid var(--panel-edge); border-radius: 6px; background: var(--panel-deep); color: var(--panel-text); }
-.collection-day.today, .collection-day[aria-pressed=true] { border-color: var(--teal); }
-.collection-day small { padding-inline: 5px; border-radius: 8px; color: #fff; background: var(--red-deep); }
+.collection-day.today { border-color: var(--teal); }
+.collection-day.selected { border-color: var(--red); }
+.collection-counts { display: flex; justify-content: center; gap: 2px; max-width: 100%; flex-wrap: wrap; }
+.collection-counts small { min-width: 12px; padding: 0 2px; border-radius: 6px; font-size: 10px; }
+.collection-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.collection-legend span { padding: 3px 8px; border-radius: 6px; font-size: 12px; }
+.collection-calendar .due { color: #fff; background: var(--red-deep); }
+.collection-calendar .reminder { color: #171400; background: #ffd35c; }
+.collection-calendar .review { color: #002622; background: #75e2d3; }
+.collection-row-action { display: grid; justify-items: start; gap: 4px; flex: 1 0 100%; padding-top: 4px; }
+.collection-details > h3:not(:first-child), .collection-notices { margin: 14px 0 6px; }
 .admin [data-field-order-date][hidden], .admin [data-field-terms][hidden] { display: none; }
 .admin input[type=date] { color-scheme: dark; }
 .admin fieldset { margin: 0; min-width: 0; padding: 0; border: 0; }

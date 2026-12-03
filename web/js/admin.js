@@ -5,10 +5,9 @@ function adminShell(title, body, opts = {}) {
   const group = (label, links) => `<nav class="panel-nav-group" aria-label="${label}"><p>${label}</p>${links}</nav>`;
   const admin = fieldIsAdmin();
   const management = admin ? group("Administración", item("usuarios", "Usuarios y roles")) : "";
-  const alerts = `${item("cotizaciones", "Cotizaciones WhatsApp")}${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}`;
+  const alerts = `${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}${item("cotizaciones", "Cotizaciones")}`;
   const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
-    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}
-    ${alerts}`) : group("Seguimiento comercial", alerts);
+    ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}`) : "";
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
     <small>${esc(FIELD_ROLES[VM.user?.role] || "Equipo")}</small></div>${item("perfil", "Mi perfil")}<a href="#/inicio">Ver la tienda</a>
     <button class="navlink side-foot" data-act="logout">Cerrar sesión</button></div>`;
@@ -20,10 +19,10 @@ function adminShell(title, body, opts = {}) {
         <a class="panel-brand" href="${fieldPanelHome()}"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
         <details class="panel-mobile-nav">
           <summary>Menú</summary>
-          <div class="panel-mobile-menu">${management}${shop}${account}</div>
+          <div class="panel-mobile-menu">${group("Seguimiento", alerts)}${management}${shop}${account}</div>
         </details>
         <div class="panel-primary">${group("Operaciones", item("rutas", "Rutas") + item("clientes", "Clientes") + item("cobros", "Cobros"))}</div>
-        <div class="panel-desktop-nav">${management}${shop}</div>
+        <div class="panel-desktop-nav">${group("Seguimiento", alerts)}${management}${shop}</div>
         <div class="panel-desktop-account">${account}</div>
       </aside>
       <main class="admin-main ${waMode ? "admin-main-wa" : ""}" id="panel-content">
@@ -34,7 +33,7 @@ function adminShell(title, body, opts = {}) {
             <h1>${esc(title)}</h1>
             ${opts.description ? `<p class="panel-description">${esc(opts.description)}</p>` : ""}
           </div>
-          ${opts.actions ? `<div class="panel-heading-actions">${opts.actions}</div>` : ""}
+          <div class="panel-heading-actions"><nav class="panel-shortcuts" aria-label="Accesos del panel">${alerts}</nav>${opts.actions || ""}</div>
         </div>
         ${body}`}
       </main>
@@ -451,71 +450,67 @@ function viewWhatsappQuotes(data) {
     </section>`, { back: { href: "#/panel/cotizaciones", label: "Cotizaciones WhatsApp" } });
   }
   return adminShell("Cotizaciones WhatsApp", `<section class="panel-card"><div class="panel-list">
-    ${(data.quotes || []).map(item => `<a class="panel-row" href="#/panel/cotizaciones/${esc(item.id)}">
-      <div class="panel-row-main"><strong>${esc(item.id)}</strong><small>${esc(item.name || item.phone || "Cliente")}</small></div>
-      <div class="panel-row-end"><strong>${money(item.total)}</strong><small>${fieldDate(item.at)}</small></div></a>`).join("") ||
+    ${(data.quotes || []).map(inboxQuote).join("") ||
       fieldEmpty("Las cotizaciones confirmadas aparecerán aquí.")}</div></section>`);
+}
+
+let inboxTab = "alerts";
+let inboxPage = 0;
+
+function inboxQuote(quote) {
+  const id = esc(quote.id);
+  return `<article class="panel-row inbox-row ${quote.read ? "" : "inbox-unread"}">
+    <a class="panel-row-main" href="#/panel/cotizaciones/${id}"><strong>${id} · ${esc(quote.name || quote.phone || "Cliente")}</strong>
+      <small>${money(quote.total)} · ${fieldDate(quote.at)}${quote.read ? "" : " · Sin leer"}</small></a>
+    <div class="inbox-actions">
+      ${quote.read ? "" : `<button type="button" class="btn ghost small" data-act="notif-quote-read" data-id="${id}">Marcar leída</button>`}
+      <button type="button" class="btn ghost small" data-act="notif-quote-remove" data-id="${id}">Quitar de la lista</button>
+    </div></article>`;
 }
 
 function viewNotifications(payload) {
   const data = payload || VM.notifData || {};
   const notes = data.notifications || [];
   const quotes = data.quotes || [];
-  const list = notes.map((note) => `
-    <article class="notif-card ${note.read ? "" : "unread"}">
-      <div>
+  const inQuotes = inboxTab === "quotes";
+  const rows = inQuotes ? quotes : notes;
+  const pageSize = 6;
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  inboxPage = Math.min(inboxPage, pages - 1);
+  const visible = rows.slice(inboxPage * pageSize, (inboxPage + 1) * pageSize);
+  const list = inQuotes ? visible.map(inboxQuote).join("") : visible.map(note => `
+    <article class="panel-row inbox-row ${note.read ? "" : "inbox-unread"}">
+      <div class="panel-row-main">
         <strong>${esc(note.title || "Aviso")}</strong>
-        <p>${esc(note.body || "")}</p>
-        <em>${esc(waTime(note.at))} · ${esc(note.type || "info")}</em>
-        <div class="panel-form-actions">
-          <button type="button" class="btn ghost" data-act="notif-open" data-id="${esc(note.id)}"
+        <span>${esc(note.body || "")}</span>
+        <small>${fieldDate(note.at)}${note.read ? "" : " · Sin leer"}</small>
+      </div>
+      <div class="inbox-actions">
+          <button type="button" class="btn ghost small" data-act="notif-open" data-id="${esc(note.id)}"
           data-href="${esc(note.href || "#/panel/notificaciones")}">Abrir</button>
+          ${note.read ? "" : `<button type="button" class="btn ghost small" data-act="notif-read" data-id="${esc(note.id)}">Marcar leída</button>`}
+          <button type="button" class="btn ghost small" data-act="notif-remove" data-id="${esc(note.id)}">Eliminar</button>
           ${!fieldIsAdmin() && note.type === "advisor" && /^\d{10,13}$/.test(note.meta?.phone || "") ?
-            `<a class="btn ghost" href="https://wa.me/${esc(note.meta.phone)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}
-        </div>
+            `<a class="btn ghost small" href="https://wa.me/${esc(note.meta.phone)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}
       </div>
-      ${note.read ? "" : `<span class="notif-dot"></span>`}
     </article>`).join("");
-  const quoteRows = quotes.map((q) => `
-    <tr>
-      <td><a href="#/panel/cotizaciones/${esc(q.id)}">${esc(q.id || "")}</a></td>
-      <td>${esc(q.name || q.phone || "")}</td>
-      <td>${money(q.total)}</td>
-      <td>${esc(waTime(q.at))}</td>
-    </tr>`).join("");
-  return adminShell("Notificaciones", `
-    <div class="notif-toolbar">
-      ${fieldAppMobile() || !fieldIsAdmin() ? "" : `<label class="wa-check">
-        <input type="checkbox" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
-        Seguir respondiendo automáticamente
-      </label>`}
-      <div class="notif-actions">
-        <button type="button" class="btn ghost" data-act="notif-read-all">Marcar leídas</button>
-        ${fieldAppMobile() || !fieldIsAdmin() ? "" : '<a class="btn" href="#/panel/whatsapp">Ir a WhatsApp</a>'}
+  return adminShell("Notificaciones", `<div class="panel-stack"><section class="panel-card panel-inbox">
+    <header class="panel-panel-heading">
+      <div class="inbox-actions" aria-label="Listas de seguimiento">
+        <button class="btn ghost" data-act="notif-tab" data-tab="alerts" aria-pressed="${!inQuotes}">Alertas · ${Number(data.unread || 0)} sin leer</button>
+        <button class="btn ghost" data-act="notif-tab" data-tab="quotes" aria-pressed="${inQuotes}">Cotizaciones recientes</button>
       </div>
+      ${!inQuotes && data.unread ? '<button type="button" class="btn ghost small" data-act="notif-read-all">Marcar todas como leídas</button>' : ""}
+    </header>
+    <div class="panel-list" aria-label="${inQuotes ? "Cotizaciones recientes" : "Alertas"}">
+      ${list || fieldEmpty(inQuotes ? "Sin cotizaciones recientes." : "Sin notificaciones.")}
     </div>
-    ${fieldPushControl()}
-    <div class="stats" style="margin-bottom:18px">
-      <article class="stat"><span>Sin leer</span><strong>${Number(data.unread || 0)}</strong><em>alertas nuevas</em></article>
-      <article class="stat"><span>Asesor</span><strong>${Number(data.advisorWaiting || 0)}</strong><em>chats esperando persona</em></article>
-      <article class="stat"><span>Cotizaciones</span><strong>${quotes.length}</strong><em>recientes</em></article>
-      <article class="stat"><span>Bot</span><strong>${data.autoReply === false ? "Pausa" : "Activo"}</strong><em>respuesta automática</em></article>
-    </div>
-    <div class="admin-grid">
-      <article class="panel-card">
-        <h3>Alertas</h3>
-        <div class="notif-list">${list || `<p class="fine">Sin notificaciones todavía.</p>`}</div>
-      </article>
-      <article class="panel-card">
-        <h3>Cotizaciones recientes</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Ref</th><th>Cliente</th><th>Total</th><th>Cuando</th></tr></thead>
-            <tbody>${quoteRows || `<tr><td colspan="4" class="empty">Sin cotizaciones.</td></tr>`}</tbody>
-          </table>
-        </div>
-      </article>
-    </div>`);
+    ${pages > 1 ? `<div class="inbox-actions inbox-pages">
+      <button type="button" class="btn ghost small" data-act="notif-page" data-page="${inboxPage - 1}" ${inboxPage === 0 ? "disabled" : ""}>Anterior</button>
+      <small>${inboxPage + 1} de ${pages}</small>
+      <button type="button" class="btn ghost small" data-act="notif-page" data-page="${inboxPage + 1}" ${inboxPage + 1 >= pages ? "disabled" : ""}>Siguiente</button>
+    </div>` : ""}
+    </section>${fieldPushControl()}</div>`);
 }
 
 function viewWompi() {

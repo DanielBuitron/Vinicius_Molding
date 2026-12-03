@@ -413,6 +413,75 @@ class FieldOperationsTests(unittest.TestCase):
             self.assertEqual((job["template"], job["variables"][2]), ("vence_demo", "$52.000 COP"))
             self.assertEqual(transport.call_count, 2)
 
+    def test_reminder_button_uses_registered_whatsapp_and_the_current_balance(self):
+        customer = self.create_customer()
+        agenda = "/api/operations/receivables"
+        start = datetime(2027, 2, 2, 9, tzinfo=server.receivables.COLOMBIA)
+        linked = {"connected": True, "me": {"id": "573000000000:7@s.whatsapp.net"}}
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server, "ensure_wa_bridge"), patch.object(server, "bridge_status", return_value={}) as status, \
+                patch.object(server, "bridge_request", return_value={"ok": True}) as send:
+            route = "/api/operations/customers/" + customer["id"] + "/deliveries"
+            order = self.request("POST", route, self.advisor, {"total": 100000, "terms": "saldo"}, 201)[0]["order"]
+            payment_url = "/api/operations/orders/" + order["id"] + "/payments"
+            self.request("POST", payment_url, self.advisor, {"amount": 20000, "paidOn": "2027-02-02", "method": "Efectivo"}, 201)
+            data, _ = self.request("GET", agenda, self.advisor)
+            self.assertEqual(data["dues"][0]["reminderPhone"], "573001002000")
+            endpoint = agenda + "/" + data["dues"][0]["id"] + "/reminder"
+            self.request("POST", endpoint, data={}, expected=401)
+            self.request("POST", endpoint, self.other, {}, 404)
+            self.request("POST", endpoint, self.advisor, {}, 503)
+            send.assert_not_called()
+            status.return_value = linked
+            self.request("POST", endpoint, self.advisor, {})
+            self.request("POST", endpoint, self.admin, {}, 409)
+            send.assert_called_once()
+            message = send.call_args.args[2]
+            self.assertEqual(message["account"], "573000000000@s.whatsapp.net")
+            self.assertEqual(message["jid"], "573001002000@s.whatsapp.net")
+            self.assertIn("$80.000 COP", message["text"])
+            self.assertIn("02/02/2027", message["text"])
+            self.assertEqual(self.request("GET", agenda, self.advisor)[0]["dues"][0]["manualReminderState"], "enviado")
+            clock.return_value = start + timedelta(days=1)
+            send.side_effect = TimeoutError
+            self.request("POST", endpoint, self.advisor, {}, 502)
+            self.request("POST", endpoint, self.advisor, {}, 409)
+            self.assertEqual(send.call_count, 2)
+            self.request("POST", payment_url, self.advisor, {"amount": 80000, "paidOn": "2027-02-03", "method": "Efectivo"}, 201)
+            self.request("POST", endpoint, self.advisor, {}, 404)
+
+    def test_panel_alerts_and_quotes_can_be_read_and_removed_per_user(self):
+        customer = self.create_customer()
+        when = datetime(2027, 2, 2, 10, tzinfo=server.receivables.COLOMBIA)
+        endpoint = "/api/admin/notifications"
+        ref = "VM-COT-F01234"
+        with patch.object(server.receivables, "local_now", return_value=when):
+            route = "/api/operations/customers/" + customer["id"] + "/deliveries"
+            self.request("POST", route, self.advisor, {"total": 100000, "terms": "saldo"}, 201)
+            with server.LOCK:
+                store = server.load_store()
+                server.wa_record_quote(store, {"phone": customer["phone"], "name": customer["name"], "cart": []}, ref)
+                server.save_store(store)
+            panel = self.request("GET", endpoint, self.advisor)[0]
+            alert = next(item for item in panel["notifications"] if item["type"] == "cobro")
+            self.assertEqual(alert["href"], "#/panel/cobros?fecha=2027-02-02")
+            self.assertEqual(alert["day"], "2027-02-02")
+            self.request("POST", endpoint, self.advisor, {"id": alert["id"]})
+            own_alerts = self.request("GET", endpoint, self.advisor)[0]["notifications"]
+            self.assertTrue(next(item for item in own_alerts if item["id"] == alert["id"])["read"])
+            self.request("POST", endpoint, self.advisor, {"id": alert["id"], "remove": True})
+            self.request("POST", endpoint, self.advisor, {"quoteId": ref})
+            self.assertTrue(self.request("GET", "/api/staff/quotes", self.advisor)[0]["quotes"][0]["read"])
+            self.request("POST", endpoint, self.advisor, {"quoteId": ref, "remove": True})
+            own_panel = self.request("GET", endpoint, self.advisor)[0]
+            self.assertNotIn(alert["id"], [item["id"] for item in own_panel["notifications"]])
+            self.assertEqual(own_panel["quotes"], [])
+            self.assertEqual(self.request("GET", "/api/staff/quotes?ref=" + ref, self.advisor)[0]["quote"]["id"], ref)
+            admin_panel = self.request("GET", endpoint, self.admin)[0]
+            self.assertFalse(admin_panel["quotes"][0]["read"])
+            self.assertFalse(next(item for item in admin_panel["notifications"] if item["id"] == alert["id"])["read"])
+            self.assertEqual(len(self.request("GET", "/api/operations/receivables", self.advisor)[0]["dues"]), 1)
+
     def test_delivery_amount_only_and_automatic_reminders(self):
         customer = self.create_customer()
         endpoint = "/api/operations/customers/" + customer["id"]

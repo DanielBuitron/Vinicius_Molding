@@ -80,6 +80,10 @@ def calendar_entries(store, actor=None, *, as_of=None):
             entry = {**common, **due, "id": f'{order["id"]}-{due["index"]}', "frequency": frequency,
                      "followUntilPaid": follow_until_paid, "terms": order.get("terms", ""),
                      "automation": due.get("automatic", order.get("automaticCollection", False))}
+            if actor is not None:
+                manual = store.get("collectionManualReminders", {}).get(entry["id"], {})
+                entry["reminderPhone"] = contact_channel(customer, "whatsapp")
+                entry["manualReminderState"] = manual.get("state", "") if manual.get("day") == as_of.isoformat() else ""
             dues.append(entry)
             reminders.extend({**entry, "noticeOn": day.isoformat()} for day in reminder_dates(entry, as_of))
         unplanned = balance - sum(due["balance"] for due in open_dues)
@@ -125,18 +129,17 @@ def plan_notices(store, now=None):
     notices = store.setdefault("collectionNotices", {})
     changed = False
     for entry in entries["dues"] + entries["reviews"]:
-        if entry.get("frequency") or entry.get("followUntilPaid"):
-            continue
+        repeating = entry.get("frequency") or entry.get("followUntilPaid")
         review = entry["id"].endswith("-revision")
         if entry["dueOn"] < today or (entry["dueOn"] == today and now.time() >= time(9)):
             phase = "review" if review else "due"
-        elif not review and entry["automation"] and entry["dueOn"] >= today:
+        elif not repeating and not review and entry["automation"] and entry["dueOn"] >= today:
             phase = "scheduled"
         else:
             continue
         customer = customers[entry["customerId"]]
         channel = customer.get("collectionChannel", "panel")
-        external = bool(not review and entry["automation"] and contact_channel(customer, channel)
+        external = bool(not repeating and not review and entry["automation"] and contact_channel(customer, channel)
                         and (phase != "scheduled" or entry["dueOn"] > today))
         key = notice_key(entry, phase)
         if key in notices:
@@ -187,13 +190,14 @@ def visible_notices(store, actor, entries=None):
     upcoming = {item["id"]: item for item in entries["dues"] + entries["reviews"]}
     notes = []
     for key, record in store.get("collectionNotices", {}).items():
-        if record["state"] == "omitido":
+        if record["state"] == "omitido" or actor["id"] in record.get("dismissedBy", []):
             continue
         if record["phase"] == "reminder":
             dues = [upcoming[entry_id] for entry_id in record["entryIds"] if entry_id in upcoming]
             if not dues:
                 continue
             body = " · ".join(f'{row["siteName"]} {row["dueOn"]}: {money(row["balance"])}' for row in dues)
+            day = record["noticeOn"]
         else:
             due = upcoming.get(record["entryId"])
             if not due or (record["phase"] == "scheduled" and notice_key(due, "due") in store["collectionNotices"]):
@@ -201,18 +205,22 @@ def visible_notices(store, actor, entries=None):
             body = f'{due["siteName"]} · {due["dueOn"]}'
             if "balance" in due:
                 body += " · " + money(due["balance"])
-        notes.append({"id": "cobro:" + key, "type": "cobro", "title": notice_title(record["phase"]), "body": body,
+            day = due["dueOn"]
+        notes.append({"id": "cobro:" + key, "type": "cobro", "title": notice_title(record["phase"]), "body": body, "day": day,
                       "at": record["at"], "read": actor["id"] in record["readBy"], "delivery": record["state"],
-                      "href": "#/panel/clientes/" + record["customerId"]})
+                      "href": "#/panel/cobros?fecha=" + day})
     return sorted(notes, key=lambda item: item["at"], reverse=True)[:80]
 
 
-def mark_read(store, actor, note_id=None):
-    visible = {note["id"] for note in visible_notices(store, actor)}
-    for key, record in store.get("collectionNotices", {}).items():
-        full_id = "cobro:" + key
-        if full_id in visible and (note_id is None or full_id == note_id) and actor["id"] not in record["readBy"]:
-            record["readBy"].append(actor["id"])
+def manual_reminder_message(store, entry, customer, today):
+    display_day = lambda value: date.fromisoformat(value).strftime("%d/%m/%Y")
+    total = sum(operations.order_summary(order)["balance"] for order in store["fieldOrders"]
+                if order["customerId"] == customer["id"])
+    due = "Venció el" if entry["dueOn"] < today else "Fecha de pago:"
+    return (f'Hola {customer["name"]}, te recordamos el pago pendiente con Vinicius Molding.\n\n'
+            f'{due} {display_day(entry["dueOn"])}. Registro del {display_day(entry["deliveredOn"])}.\n'
+            f'Valor a recoger: {money(entry["balance"])} COP. Saldo total pendiente: {money(total)} COP.\n\n'
+            "Si ya pagaste, puedes compartirnos el comprobante. Gracias.")
 
 
 def calendar_feed(entries, updated):

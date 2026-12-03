@@ -27,8 +27,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=15", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=3", "js/operations.js?v=18", "js/admin.js?v=285",
+    "css/panel.css?v=16", "js/route-map.js?v=5", "js/campaigns.js?v=4",
+    "js/receivables.js?v=4", "js/operations.js?v=18", "js/admin.js?v=286",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -198,8 +198,11 @@ function pushNotifToast(note) {
   el.type = "button";
   el.className = `notif-toast type-${esc(note.type || "info")}`;
   el.innerHTML = `<strong>${esc(note.title || "Aviso")}</strong><span>${esc(note.body || "")}</span>`;
-  el.addEventListener("click", () => {
-    location.hash = note.href || "#/panel/notificaciones";
+  el.addEventListener("click", async () => {
+    try { await api("/api/admin/notifications", { method: "POST", body: { id: note.id } }); } catch (_) {}
+    const href = note.href || "#/panel/notificaciones";
+    if (location.hash === href) render();
+    else location.hash = href;
     el.remove();
   });
   host.prepend(el);
@@ -214,7 +217,6 @@ async function pollNotificationsOnce() {
   if (!VM.user || !VM.token) return;
   const user = VM.user;
   try {
-    const advisor = user.role === "asesor";
     const data = await api("/api/admin/notifications");
     if (VM.user?.id !== user.id || VM.parts[0] !== "panel") return;
     VM.notifData = data;
@@ -222,7 +224,7 @@ async function pollNotificationsOnce() {
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
     const target = "notificaciones";
-    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}']`)) {
+    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}'], .panel-shortcuts a[href='#/panel/${target}']`)) {
       let badge = link.querySelector(".side-badge");
       if (!VM.notifUnread) badge?.remove();
       else {
@@ -648,7 +650,11 @@ async function adminView() {
   if (tab === "cotizaciones") {
     const reference = VM.parts[2];
     const query = reference ? "?" + new URLSearchParams({ ref: reference }) : "";
-    return viewWhatsappQuotes(await api("/api/staff/quotes" + query));
+    const data = await api("/api/staff/quotes" + query);
+    if (data.quote && !data.quote.read) {
+      try { await api("/api/admin/notifications", { method: "POST", body: { quoteId: reference } }); } catch (_) {}
+    }
+    return viewWhatsappQuotes(data);
   }
   if (!fieldIsAdmin() && tab !== "notificaciones") return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
   if (tab === "campanas") {
@@ -1374,23 +1380,30 @@ function bind() {
       }
       return;
     }
-    if (act === "notif-open") {
-      const id = node.dataset.id || "";
-      const href = node.dataset.href || "#/panel/whatsapp";
-      try {
-        if (id) await api("/api/admin/notifications", { method: "POST", body: { id } });
-      } catch (err) { /* igual navegamos */ }
-      location.hash = href;
+    if (act === "notif-tab" || act === "notif-page") {
+      if (act === "notif-tab") {
+        inboxTab = node.dataset.tab;
+        inboxPage = 0;
+      } else {
+        inboxPage = Math.max(0, Number(node.dataset.page));
+      }
+      render();
       return;
     }
-    if (act === "notif-read-all") {
+    if (act === "notif-open" || act === "notif-read" || act === "notif-remove" ||
+        act === "notif-quote-read" || act === "notif-quote-remove" || act === "notif-read-all") {
+      const id = node.dataset.id || "";
+      const remove = act.endsWith("-remove");
+      const body = act === "notif-read-all" ? { markAll: true } :
+        act.startsWith("notif-quote-") ? { quoteId: id, remove } : { id, remove };
+      node.disabled = true;
       try {
-        await api("/api/admin/notifications", { method: "POST", body: { markAll: true } });
-        VM.notifUnread = 0;
-        toast("Notificaciones leídas");
-        render();
+        await api("/api/admin/notifications", { method: "POST", body });
+        if (act === "notif-open" && node.dataset.href !== location.hash) location.hash = node.dataset.href;
+        else render();
       } catch (err) {
-        toast(err.message || "No se pudieron marcar");
+        toast(err.message || "No se pudo actualizar la lista.");
+        node.disabled = false;
       }
       return;
     }
