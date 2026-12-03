@@ -958,16 +958,36 @@ def wa_legacy_chat_jid(chat):
     return phone + ("@lid" if len(phone) >= 14 else "@s.whatsapp.net") if phone.isdigit() else ""
 
 
+def wa_human_name(value):
+    name = str(value or "").strip()
+    if (not any(letter.isalpha() for letter in name) or name.casefold() in ("contacto", "desconocido")
+            or re.fullmatch(r"\d+@(?:s\.whatsapp\.net|lid)", name)):
+        return ""
+    return name
+
+
+def wa_add_customer_names(rows, customers):
+    names = {operations.phone_key(row["phone"]): row["name"] for row in customers if row.get("phone")}
+    for row in rows:
+        if not wa_human_name(row.get("name")) and row.get("phone"):
+            number = operations.phone_key(row["phone"])
+            if number in names and not (row.get("jid", "").endswith("@lid") and len(number) >= 14):
+                row["name"] = names[number]
+
+
 def wa_merge_history(chats, previous):
     live = {row["id"]: row for row in chats}
+    by_jid = {row["jid"]: row for row in chats if row.get("jid")}
     for old in previous:
         jid = wa_legacy_chat_jid(old)
         if not jid:
             continue
-        current = live.setdefault(old["id"], {
+        current = by_jid.get(jid) or live.setdefault(old["id"], {
             "id": old["id"], "jid": jid, "phone": old.get("phone", ""), "name": old.get("name") or old["id"],
             "updatedAt": "", "messages": [],
         })
+        if not wa_human_name(current.get("name")) and wa_human_name(old.get("name")):
+            current["name"] = old["name"]
         if old.get("autoReply") is False:
             current["autoReply"] = False
         current["needsAdvisor"] = bool(old.get("needsAdvisor"))
@@ -2843,7 +2863,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path in ("/api/admin/whatsapp/conversation", "/api/admin/whatsapp/status-media",
-                    "/api/admin/whatsapp/message-media") and method == "GET":
+                    "/api/admin/whatsapp/message-media", "/api/admin/whatsapp/profile-photo") and method == "GET":
             self.whatsapp_workspace_get(path.rsplit("/", 1)[-1], query)
             return
 
@@ -3726,7 +3746,7 @@ class Handler(BaseHTTPRequestHandler):
                 "messages": [],
                 "updatedAt": now_iso(),
             })
-            if name:
+            if wa_human_name(name):
                 chat["name"] = name
             if jid:
                 chat["jid"] = jid
@@ -3985,6 +4005,8 @@ class Handler(BaseHTTPRequestHandler):
                     if chat["jid"] == jid and "messages" in conversation:
                         chat["messages"] = conversation["messages"]
             chats = wa_merge_history(live, chats)
+        contacts = workspace.get("contacts", [])
+        wa_add_customer_names([*chats, *contacts], store.get("fieldCustomers", []))
         has_qr = bool(session.get("hasQr"))
         qr_url = self.base_url() + "/api/whatsapp/qr?mode=session&t=" + str(int(time.time() * 1000))
         if not has_qr and not session_ready:
@@ -4007,7 +4029,7 @@ class Handler(BaseHTTPRequestHandler):
             "qrUrl": qr_url,
             "openUrl": wa_send_link(phone or api["phone"], "Hola, quiero información de Vinicius Molding"),
             "chats": [] if workspace.get("unchanged") else chats,
-            "contacts": workspace.get("contacts", []),
+            "contacts": contacts,
             "statuses": workspace.get("statuses", []),
             "account": workspace.get("account", ""),
             "workspaceRevision": workspace.get("revision", 0),
@@ -4020,10 +4042,29 @@ class Handler(BaseHTTPRequestHandler):
             if not self.require_user(load_store()):
                 return
         args = {key: (query.get(key) or [""])[0][:120] for key in ("id", "jid", "account")}
+        photo = resource == "profile-photo"
+        if photo and any(not re.fullmatch(r"\d{5,20}@(s\.whatsapp\.net|lid)", args[key]) for key in ("jid", "account")):
+            self.send_json(404, {"error": "Foto de perfil no disponible."})
+            return
         try:
             data = bridge_request("/" + resource + "?" + urllib.parse.urlencode(args), timeout=25)
         except (OSError, ValueError):
-            self.send_json(404, {"error": "Esta conversación o estado ya no está disponible."})
+            self.send_json(404, {"error": "Foto de perfil no disponible." if photo else "Esta conversación o estado ya no está disponible."})
+            return
+        if photo:
+            kind = ""
+            if isinstance(data, bytes) and len(data) <= 384 * 1024:
+                if data.startswith(b"\xff\xd8\xff"):
+                    kind = "image/jpeg"
+                elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    kind = "image/png"
+                elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+                    kind = "image/webp"
+            if kind:
+                self.send_bytes(200, data, kind, {"Cache-Control": "private, max-age=120", "Vary": "Cookie, Authorization",
+                                                  "X-Content-Type-Options": "nosniff"})
+            else:
+                self.send_json(404, {"error": "Foto de perfil no disponible."})
             return
         if isinstance(data, bytes):
             kind = ("video/mp4" if data[4:8] == b"ftyp" else "audio/ogg" if data.startswith(b"OggS")
@@ -4064,6 +4105,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def whatsapp_admin_save(self):
         body = self.read_json()
+        if "chatAutoReply" in body:
+            self.whatsapp_chat_switch(body)
+            return
         with LOCK:
             store = load_store()
             if not self.require_user(store):
@@ -4083,17 +4127,52 @@ class Handler(BaseHTTPRequestHandler):
                 wa["verifyToken"] = str(body.get("verifyToken") or "vinicius-wa").strip()[:80] or "vinicius-wa"
             if "autoReply" in body:
                 wa["autoReply"] = str(body.get("autoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
-            if "chatId" in body and "chatAutoReply" in body:
-                phone = "".join(ch for ch in str(body.get("chatId") or "") if ch.isdigit())
-                chats = store.setdefault("whatsappChats", {})
-                chat = chats.get(phone)
-                if chat is not None:
-                    chat["autoReply"] = str(body.get("chatAutoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
-                    if chat["autoReply"]:
-                        chat["needsAdvisor"] = False
             write_config(cfg)
             save_store(store)
         self.send_json(200, {"ok": True, "ready": wa_ready(cfg)})
+
+    def whatsapp_chat_switch(self, body):
+        with LOCK:
+            if not self.require_user(load_store()):
+                return
+        setting = body.get("chatAutoReply")
+        identifier = str(body.get("chatId") or "")
+        jid = str(body.get("jid") or "")
+        account = str(body.get("account") or "")
+        if type(setting) is not bool or not re.fullmatch(r"\d{5,20}(?:@(s\.whatsapp\.net|lid))?", identifier):
+            self.send_json(400, {"error": "Selecciona una conversación válida."})
+            return
+        target = None
+        if account:
+            workspace = linked_workspace(include_chats=True)
+            if workspace.get("account") != account:
+                self.send_json(409, {"error": "La cuenta vinculada de WhatsApp cambió. Vuelve a abrir el chat."})
+                return
+            target = next((contact for contact in workspace.get("chats", []) + workspace.get("contacts", [])
+                           if (identifier in (contact.get("id"), contact.get("phone"), contact.get("jid"))
+                               and contact.get("jid") == jid)), None)
+        phone = (target or {}).get("phone") or identifier.split("@", 1)[0]
+        with LOCK:
+            store = load_store()
+            if not self.require_user(store):
+                return
+            if account and store.get("whatsappHistoryOwner") != account:
+                self.send_json(409, {"error": "Actualiza el panel para cargar las conversaciones de la cuenta vinculada."})
+                return
+            chats = store.setdefault("whatsappChats", {})
+            chat = chats.get(phone) or next((row for row in chats.values() if jid and row.get("jid") == jid), None)
+            if chat is None:
+                if not target:
+                    self.send_json(404, {"error": "Conversación no encontrada."})
+                    return
+                chat = {"id": phone, "jid": jid, "phone": phone, "name": target.get("name") or phone, "messages": [], "updatedAt": ""}
+                chats[phone] = chat
+            chat["autoReply"] = setting
+            if setting:
+                chat["needsAdvisor"] = False
+            store["whatsappHistoryRevision"] = int(store.get("whatsappHistoryRevision", 0)) + 1
+            save_store(store)
+        self.send_json(200, {"ok": True, "autoReply": setting})
 
     def notifications_admin_get(self):
         with LOCK:

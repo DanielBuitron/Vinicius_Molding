@@ -27,8 +27,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=17", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=286",
+    "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
+    "js/receivables.js?v=4", "js/operations.js?v=19", "js/admin.js?v=287",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -149,7 +149,7 @@ function waChatsFingerprint(data) {
   return chats.map((chat) => {
     const msgs = chat.messages || [];
     const last = msgs[msgs.length - 1] || {};
-    return [chat.id, chat.updatedAt || "", msgs.length, last.id || "", last.text || "", last.delivery || ""].join(":");
+    return [chat.id, chat.name, chat.updatedAt || "", msgs.length, last.id || "", last.text || "", last.delivery || ""].join(":");
   }).join("|");
 }
 
@@ -169,6 +169,29 @@ function waSetData(data) {
   }
   VM.waData = data;
 }
+
+function waSyncBotSwitches(data) {
+  const general = document.querySelector('[data-act="wa-auto-global"]');
+  if (general && !general.disabled) general.checked = data.autoReply !== false;
+  const control = document.querySelector('[data-act="wa-chat-auto"]');
+  if (!control || control.disabled) return;
+  const chat = data.chats?.find(row => row.id === control.dataset.id);
+  if (chat) control.checked = chat.autoReply !== false;
+  const status = document.querySelector("[data-wa-conversation-status]");
+  if (status) status.textContent = waConversationStatus(data, chat || { autoReply: control.checked });
+}
+
+document.addEventListener("load", event => {
+  if (event.target instanceof HTMLImageElement && event.target.hasAttribute("data-wa-avatar")) {
+    event.target.classList.add("has-photo");
+  }
+}, true);
+
+document.addEventListener("change", event => {
+  if (!event.target.matches?.('.wa-composer input[name="attachments"]')) return;
+  const count = event.target.files.length;
+  event.target.form.querySelector("[data-wa-attachment-label]").textContent = count ? fieldCount(count, "archivo", "archivos") : "Adjuntar";
+});
 
 function stopNotificationsPoll() {
   if (VM.notifPollTimer) {
@@ -269,14 +292,16 @@ function startWhatsappPoll() {
         }
         return;
       }
+      if (document.querySelector(".wa-toggle input:disabled")) return;
       const data = await api(waAdminPath(true));
-      if (whatsappRoute() !== "admin") return;
+      if (whatsappRoute() !== "admin" || document.querySelector(".wa-toggle input:disabled")) return;
       const prev = VM.waData || {};
       if (data.workspaceUnchanged && data.account === prev.account) {
         for (const key of ["contacts", "statuses", "chats"]) data[key] = prev[key];
       }
       const wasLinked = Boolean(prev.sessionReady || VM.waLinked);
       waSetData(data);
+      waSyncBotSwitches(data);
       if (data.phone) VM.config.whatsapp = data.phone;
       if (data.sessionReady) {
         VM.waLinked = true;
@@ -375,6 +400,7 @@ function mountWhatsappQr() {
 function paint(html, bodyClass) {
   const page = (VM.parts && VM.parts[0]) || "inicio";
   const oldThread = document.getElementById("wa-thread");
+  const chatsScrollTop = document.querySelector(".wa-chat-list")?.scrollTop;
   const waScroll = oldThread && {
     chat: oldThread.dataset.chat, top: oldThread.scrollTop,
     followsNewest: oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop < 72,
@@ -405,6 +431,8 @@ function paint(html, bodyClass) {
   mountWhatsappQr();
   const thread = document.getElementById("wa-thread");
   if (thread) thread.scrollTop = waScroll?.chat === thread.dataset.chat && !waScroll.followsNewest ? waScroll.top : thread.scrollHeight;
+  const chats = document.querySelector(".wa-chat-list");
+  if (chats && chatsScrollTop) chats.scrollTop = chatsScrollTop;
   const desk = document.querySelector("[data-desk3d]");
   if (desk) loadStoreAsset("js/desk.js?v=274").then(() => { if (desk.isConnected) mountDesk(); }).catch(() => {});
   if (page === "inicio" && typeof mountCampaign === "function") mountCampaign();
@@ -1349,34 +1377,36 @@ function bind() {
       render();
       return;
     }
-    if (act === "wa-auto-global") {
+    if (act === "wa-auto-global" || act === "wa-chat-auto") {
       const on = Boolean(node.checked);
+      const global = act === "wa-auto-global";
+      const account = VM.waData?.account || "";
+      node.disabled = true;
       try {
-        await api("/api/admin/notifications", { method: "POST", body: { autoReply: on } });
-        if (VM.waData) VM.waData.autoReply = on;
-        if (VM.notifData) VM.notifData.autoReply = on;
-        toast(on ? "Bot automático activado" : "Bot en pausa: ya no responde solo");
-      } catch (err) {
-        toast(err.message || "No se pudo cambiar el bot");
-        node.checked = !on;
-      }
-      return;
-    }
-    if (act === "wa-chat-auto") {
-      const on = Boolean(node.checked);
-      const id = node.dataset.id || "";
-      try {
-        await api("/api/admin/whatsapp", { method: "POST", body: { chatId: id, chatAutoReply: on } });
-        const chat = ((VM.waData && VM.waData.chats) || []).find((row) => row.id === id);
-        if (chat) {
-          chat.autoReply = on;
-          if (on) chat.needsAdvisor = false;
+        if (global) {
+          await api("/api/admin/notifications", { method: "POST", body: { autoReply: on } });
+          if (VM.waData) VM.waData.autoReply = on;
+          const settings = document.querySelector('.wa-api-form input[name="autoReply"]');
+          if (settings) settings.checked = on;
+        } else {
+          await api("/api/admin/whatsapp", { method: "POST", body: {
+            account, chatId: node.dataset.id, jid: node.dataset.jid, chatAutoReply: on,
+          } });
+          if ((VM.waData?.account || "") === account) {
+            const chat = VM.waData?.chats?.find(row => row.id === node.dataset.id);
+            if (chat) {
+              chat.autoReply = on;
+              if (on) chat.needsAdvisor = false;
+            }
+          }
         }
-        toast(on ? "Bot activo en este chat" : "Bot pausado en este chat");
-        render();
+        toast(`${global ? "Bot general" : "Bot de este chat"} ${on ? "activo" : "en pausa"}`);
       } catch (err) {
-        toast(err.message || "No se pudo cambiar este chat");
         node.checked = !on;
+        toast(err.message || "No se pudo actualizar el bot.");
+      } finally {
+        node.disabled = false;
+        if (node.isConnected) waSyncBotSwitches(VM.waData || {});
       }
       return;
     }

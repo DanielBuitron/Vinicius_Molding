@@ -13,6 +13,7 @@ import makeWASocket, {
   normalizeMessageContent,
 } from "@whiskeysockets/baileys";
 import { createWorkspace, messageContent, personalJid, phoneFor } from "./workspace.js";
+import { createProfilePhotos } from "./profile-photos.js";
 
 const PORT = Number(process.env.WA_BRIDGE_PORT || 3100);
 const API = (process.env.VM_API || "http://127.0.0.1:8080").replace(/\/$/, "");
@@ -21,6 +22,7 @@ const log = pino({ level: "silent" });
 
 fs.mkdirSync(AUTH, { recursive: true });
 const workspace = createWorkspace(AUTH);
+const profilePhoto = createProfilePhotos();
 
 const session = {
   status: "starting",
@@ -545,6 +547,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && u.pathname === "/conversation") {
       requireLinkedAccount(u.searchParams.get("account"));
       return sendJson(res, 200, { messages: workspace.messages(u.searchParams.get("jid") || "") });
+    }
+    if (req.method === "GET" && u.pathname === "/profile-photo") {
+      const account = u.searchParams.get("account");
+      const active = sock;
+      const jid = workspace.profileTarget(u.searchParams.get("jid") || "");
+      if (!account || !jid || !active) return sendJson(res, 404, { error: "Foto de perfil no disponible." });
+      requireLinkedAccount(account);
+      const photo = await profilePhoto(active, account, jid);
+      if (sock !== active || !photo) return sendJson(res, 404, { error: "Foto de perfil no disponible." });
+      requireLinkedAccount(account);
+      res.writeHead(200, { "Content-Type": photo.type, "Content-Length": photo.bytes.length, "Cache-Control": "no-store" });
+      return res.end(photo.bytes);
     }
     if (req.method === "GET" && ["/status-media", "/message-media"].includes(u.pathname)) {
       requireLinkedAccount(u.searchParams.get("account"));

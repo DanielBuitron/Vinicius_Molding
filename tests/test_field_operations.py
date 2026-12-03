@@ -94,6 +94,50 @@ class FieldOperationsTests(unittest.TestCase):
             payload, _ = self.request("GET", endpoint, self.advisor)
             self.assertEqual(payload, {"googleMapsBrowserKey": "simulated-browser-key"})
 
+    def test_whatsapp_profiles_require_admin_and_return_only_an_image(self):
+        account = "573000000001@s.whatsapp.net"
+        jid = "573000000002@s.whatsapp.net"
+        path = f"/api/admin/whatsapp/profile-photo?account={account}&jid={jid}"
+        with patch.object(server, "bridge_request", return_value=b"\xff\xd8\xffdemo") as bridge:
+            self.request("GET", path, expected=401)
+            self.request("GET", path, self.advisor, expected=403)
+            self.request("GET", path.replace(account, ""), self.admin, expected=404)
+            bridge.assert_not_called()
+            connection = HTTPConnection(*self.http.server_address, timeout=5)
+            try:
+                connection.request("GET", path, headers={"Cookie": self.admin})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "image/jpeg")
+                self.assertIn("private", response.getheader("Cache-Control"))
+                self.assertEqual(response.read(), b"\xff\xd8\xffdemo")
+            finally:
+                connection.close()
+            self.assertIn("/profile-photo?", bridge.call_args.args[0])
+            bridge.return_value = b"<svg/>"
+            self.request("GET", path, self.admin, expected=404)
+
+    def test_whatsapp_chat_switch_persists_for_a_contact_before_the_first_message(self):
+        account = "573000000001@s.whatsapp.net"
+        phone = "573000000002"
+        jid = phone + "@s.whatsapp.net"
+        endpoint = "/api/admin/whatsapp"
+        with server.LOCK:
+            store = server.load_store()
+            store["whatsappHistoryOwner"] = account
+            server.save_store(store)
+        contact = {"name": "Contacto Demo", "phone": phone, "jid": jid}
+        switch = {"account": account, "chatId": phone, "jid": jid, "chatAutoReply": False}
+        with patch.object(server, "linked_workspace", return_value={"account": account, "contacts": [contact]}):
+            self.request("POST", endpoint, self.advisor, switch, 403)
+            self.request("POST", endpoint, self.admin, {**switch, "account": jid}, 409)
+            self.request("POST", endpoint, self.admin, switch)
+            stored = server.load_store()["whatsappChats"][phone]
+            self.assertEqual(stored["name"], "Contacto Demo")
+            self.assertFalse(stored["autoReply"])
+            self.request("POST", endpoint, self.admin, {**switch, "chatAutoReply": True})
+            self.assertTrue(server.load_store()["whatsappChats"][phone]["autoReply"])
+
     def test_city_route_review_stops_and_position_retry(self):
         path = "/api/operations/routes"
         proposal = {"kind": "ciudad-zona", "department": "Valle del Cauca", "locality": "Cali", "estimateMinutes": 150}

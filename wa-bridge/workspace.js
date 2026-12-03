@@ -7,6 +7,8 @@ const DELIVERY_LEVEL = { pending: 1, failed: 1, sent: 2, delivered: 3, read: 4 }
 export const personalJid = (value) => /^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(value || "") ? jidNormalizedUser(value) : "";
 const chatJid = (value) => personalJid(value) || (/^\d+(?:-\d+)?@g\.us$/.test(value || "") ? value : "");
 export const phoneFor = (jid) => jid.endsWith("@s.whatsapp.net") ? jid.split("@")[0] : "";
+const displayName = value => typeof value === "string" && /\p{L}/u.test(value) && !/^(contacto|desconocido)$/i.test(value.trim())
+  ? value.trim().slice(0, 120) : "";
 
 export function messageContent(message) {
   const original = message?.ephemeralMessage?.message || message;
@@ -90,8 +92,8 @@ export function createWorkspace(authDir) {
       const id = aliases.get(jid) || aliases.get(directPhone + "@s.whatsapp.net") || jid;
       const existing = contacts.get(id) || {};
       const phone = directPhone || existing.phone || "";
-      const savedName = typeof row.name === "string" ? row.name : existing.savedName;
-      const name = savedName || row.notify || row.verifiedName || existing.name || phone || "Contacto";
+      const savedName = typeof row.name === "string" ? displayName(row.name) : existing.savedName;
+      const name = savedName || displayName(row.notify) || displayName(row.verifiedName) || displayName(existing.name) || phone || "Contacto";
       const record = {
         jid: id, phone, name: String(name).slice(0, 120), savedName,
         alias: jid !== id ? jid : personalJid(row.lid) || existing.alias || "",
@@ -142,7 +144,11 @@ export function createWorkspace(authDir) {
       const known = contact(jid);
       const key = known?.jid || jid;
       const thread = threads.get(key) || { jid: key, name: "", messages: [] };
-      if (msg.pushName && !msg.key.fromMe && !jid.endsWith("@g.us")) thread.name ||= msg.pushName;
+      const name = !msg.key.fromMe && !jid.endsWith("@g.us") && displayName(msg.pushName);
+      if (name && at >= (thread.nameAt || "")) {
+        thread.name = name;
+        thread.nameAt = at;
+      }
       if (!thread.messages.some(row => row.id === id)) {
         const media = ["image", "video", "audio"].includes(kind) ? msg : undefined;
         thread.messages.push({ id, from: msg.key.fromMe ? "out" : "in",
@@ -162,7 +168,9 @@ export function createWorkspace(authDir) {
       const person = contact(thread.jid);
       const jid = person?.jid || thread.jid;
       const phone = person?.phone || phoneFor(jid);
-      const row = result.get(jid) || { id: phone || jid, jid, phone, name: person?.name || thread.name || phone || jid, messages: [] };
+      const name = displayName(person?.savedName) || displayName(person?.name) || displayName(thread.name);
+      const row = result.get(jid) || { id: phone || jid, jid, phone, name: name || phone || jid, messages: [] };
+      if (name && !displayName(row.name)) row.name = name;
       if (!row.messages.length) row.messages = thread.messages;
       else {
         const byId = new Map([...row.messages, ...thread.messages].map(message => [message.id, message]));
@@ -200,6 +208,11 @@ export function createWorkspace(authDir) {
 
   return {
     use, upsertContacts, upsertChats, ingest, snapshot, flush,
+    profileTarget(jid) {
+      const id = personalJid(jid);
+      if (!id || id === account) return "";
+      return contact(id)?.jid || (threads.has(id) ? id : "");
+    },
     acknowledge(id, state) {
       if (!account) return;
       const previous = receipts.get(id);

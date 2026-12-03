@@ -281,6 +281,36 @@ function viewVincularWhatsapp(data) {
     </section>`;
 }
 
+function waPersonName(person) {
+  const name = (person.name || "").trim();
+  if (name && !/^\+?[\d\s()-]+$|^\d+@lid$/i.test(name)) return name;
+  const phone = person.phone || (/^\+?[\d\s()-]+$/.test(name) ? name : "");
+  return phone ? "+" + phone.replace(/^\+/, "") : "Contacto de WhatsApp";
+}
+
+function waAvatar(person, account, eager = false) {
+  const words = waPersonName(person).match(/\p{L}+/gu) || [];
+  const initials = words.slice(0, 2).map(word => Array.from(word)[0].toUpperCase()).join("") || "?";
+  const hasPhoto = account && /^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(person.jid || "");
+  const photo = hasPhoto ? apiUrl("/api/admin/whatsapp/profile-photo?" + new URLSearchParams({ account, jid: person.jid })) : "";
+  return `<span class="wa-avatar" aria-hidden="true"><span>${esc(initials)}</span>${photo ?
+    `<img data-wa-avatar src="${esc(photo)}" alt="" decoding="async" loading="${eager ? "eager" : "lazy"}">` : ""}</span>`;
+}
+
+function waBotSwitch(label, action, checked, chat) {
+  return `<label class="wa-toggle">
+    <input type="checkbox" role="switch" aria-label="${label}" data-act="${action}" ${chat ? `data-id="${esc(chat.id)}" data-jid="${esc(chat.jid || "")}"` : ""} ${checked ? "checked" : ""}>
+    <span class="wa-switch-track" aria-hidden="true"></span>
+    <span class="wa-switch-label" aria-hidden="true">${label}<span class="wa-switch-on">Activo</span><span class="wa-switch-off">En pausa</span></span>
+  </label>`;
+}
+
+function waConversationStatus(data, chat) {
+  if (chat.needsAdvisor) return "Espera atención del equipo";
+  if (data.autoReply === false) return "Bot general en pausa";
+  return chat.autoReply === false ? "Atención manual" : "Bot activo";
+}
+
 function viewWhatsapp(payload) {
   const data = payload || VM.waData || {};
   const tab = VM.parts[2] || "chats";
@@ -289,10 +319,10 @@ function viewWhatsapp(payload) {
   const byJid = new Map(chats.map(chat => [chat.jid, chat]));
   const byPhone = new Map(chats.filter(chat => chat.phone).map(chat => [chat.phone, chat]));
   const directory = (data.contacts || []).map(person => byJid.get(person.jid) || byPhone.get(person.phone) ||
-    { ...person, id: person.phone || person.jid, messages: [] }).sort((a, b) => a.name.localeCompare(b.name, "es"));
+    { ...person, id: person.phone || person.jid, messages: [] }).sort((a, b) => waPersonName(a).localeCompare(waPersonName(b), "es"));
   const listRows = tab === "contactos" ? directory : chats;
   const active = [...chats, ...directory].find(chat => chat.id === VM.waChatId) ||
-    (tab === "chats" && !fieldAppMobile() ? chats[0] : null);
+    (tab === "chats" && !fieldAppMobile() && !matchMedia("(max-width: 760px)").matches ? chats[0] : null);
   const search = VM.waSearch || "";
   const openUrl = data.openUrl || ("https://api.whatsapp.com/send/?phone=" + phone + "&text=&type=phone_number&app_absent=0");
   const qrUrl = "/api/whatsapp/qr?mode=session&t=" + Date.now();
@@ -304,21 +334,26 @@ function viewWhatsapp(payload) {
     return `
       <button type="button" class="wa-chat-item ${chat.id === active?.id ? "on" : ""}" data-act="wa-open" data-id="${esc(chat.id)}"
         data-wa-jid="${esc(chat.jid || "")}" data-wa-chat-option="${esc(keywords)}" ${keywords.includes(waSearchKey(search)) ? "" : "hidden"}>
-        <span class="wa-avatar">${esc((chat.name || chat.phone || "?").slice(0, 1).toUpperCase())}</span>
+        ${waAvatar(chat, data.account)}
         <span class="wa-chat-meta">
-          <strong>${esc(chat.name || chat.phone || chat.id)}</strong>
+          <strong>${esc(waPersonName(chat))}</strong>
           <em>${esc((last && last.text) || (chat.phone ? "+" + chat.phone : "Abrir conversación"))}</em>
         </span>
         <small>${esc(waTime(chat.updatedAt))}</small>
       </button>`;
   }).join("");
 
+  const dayFormat = new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeZone: "America/Bogota" });
+  let previousDay;
   const messages = ((active && active.messages) || []).map((msg) => {
     const url = msg.kind && data.account ? apiUrl("/api/admin/whatsapp/message-media?" +
       new URLSearchParams({ id: msg.id, jid: active.jid, account: data.account })) : "";
     const delivery = { pending: "Sin confirmar por WhatsApp", failed: "No enviado", sent: "Aceptado por WhatsApp",
       delivered: "Entregado", read: "Leído" }[msg.delivery] || "";
-    return `
+    const day = Number.isFinite(Date.parse(msg.at)) ? dayFormat.format(new Date(msg.at)) : "";
+    const separator = day && day !== previousDay ? `<div class="wa-thread-day">${esc(day)}</div>` : "";
+    previousDay = day;
+    return `${separator}
     <div class="wa-bubble ${msg.from === "out" ? "out" : "in"}">
       ${url && msg.kind === "image" ? `<img src="${esc(url)}" alt="Imagen adjunta" loading="lazy">` : ""}
       ${url && msg.kind === "video" ? `<video controls preload="none" src="${esc(url)}"></video>` : ""}
@@ -356,14 +391,11 @@ function viewWhatsapp(payload) {
       <aside class="wa-sidebar">
         <header class="wa-side-head">
           <div>
-            <strong>WhatsApp</strong>
+            <strong>${tab === "contactos" ? "Contactos" : "Conversaciones"}</strong>
             <em>${sessionReady ? "Sesión vinculada" : (data.ready ? "API conectada" : "Sin vincular")}</em>
           </div>
-          ${fieldAppMobile() ? "" : `<label class="wa-toggle wa-auto-mini" title="Respuesta automática en todos los chats">
-            <input type="checkbox" role="switch" data-act="wa-auto-global" ${data.autoReply !== false ? "checked" : ""}>
-            <span>Bot general <strong>${data.autoReply !== false ? "Activo" : "En pausa"}</strong></span>
-          </label>
-          <button type="button" class="wa-icon-btn" data-act="wa-settings" title="Configuración">⚙</button>`}
+          ${fieldAppMobile() ? "" : `<div class="wa-head-actions">${waBotSwitch("Bot general", "wa-auto-global", data.autoReply !== false)}
+          <button type="button" class="wa-icon-btn" data-act="wa-settings" aria-label="Configuración de WhatsApp" title="Configuración">⚙</button></div>`}
         </header>
         <div class="wa-search"><input type="search" data-wa-chat-search aria-label="Buscar" placeholder="Buscar por nombre o número" value="${esc(search)}"></div>
         <div class="wa-chat-list">${list || `<div class="wa-empty-side">${tab === "contactos" ? "Los contactos guardados aparecerán cuando WhatsApp sincronice la agenda." : "Las conversaciones de la cuenta vinculada aparecerán aquí."}</div>`}</div>
@@ -372,31 +404,28 @@ function viewWhatsapp(payload) {
         ${active ? `
           <header class="wa-conv-head">
             <button type="button" class="wa-chat-back" data-act="wa-chat-back" aria-label="Volver a conversaciones">←</button>
-            <span class="wa-avatar">${esc((active.name || "?").slice(0, 1).toUpperCase())}</span>
-            <div>
-              <strong>${esc(active.name || active.phone)}</strong>
-              <em>${active.autoReply === false || active.needsAdvisor ? "Bot en pausa · responde tú" : "en línea · bot Vinicius"}</em>
+            ${waAvatar(active, data.account, true)}
+            <div class="wa-conv-contact">
+              <strong>${esc(waPersonName(active))}</strong>
+              <em data-wa-conversation-status>${esc(waConversationStatus(data, active))}</em>
             </div>
-            ${!fieldAppMobile() && /^\d+$/.test(active.id) ? `<label class="wa-toggle wa-auto-mini" title="Respuesta automática en este chat">
-              <input type="checkbox" role="switch" data-act="wa-chat-auto" data-id="${esc(active.id)}" ${active.autoReply === false ? "" : "checked"}>
-              <span>Bot de este chat <strong>${active.autoReply === false ? "En pausa" : "Activo"}</strong></span>
-            </label>` : ""}
+            ${!fieldAppMobile() && /^\d{5,20}(?:@(s\.whatsapp\.net|lid))?$/.test(active.id) ?
+              waBotSwitch("Bot de este chat", "wa-chat-auto", active.autoReply !== false, active) : ""}
           </header>
           <div class="wa-thread" id="wa-thread" data-chat="${esc(active.id)}" tabindex="0" aria-label="Mensajes">${messages}</div>
           <form class="wa-composer" data-form="wa-send" data-wa-compose>
             <input type="hidden" name="to" value="${esc(active.id)}">
             <input type="hidden" name="jid" value="${esc(active.jid || "")}">
             <input type="hidden" name="account" value="${esc(data.account || "")}">
-            <input name="text" placeholder="Escribe un mensaje" autocomplete="off" maxlength="3500">
-            ${data.account ? '<label class="wa-attach">Adjuntar<input type="file" name="attachments" accept=".jpg,.jpeg,.png,.mp4" multiple></label>' : ""}
-            <button type="submit" aria-label="Enviar">➤</button>
+            ${data.account ? '<label class="wa-attach"><input type="file" aria-label="Adjuntar fotos o videos" name="attachments" accept=".jpg,.jpeg,.png,.mp4" multiple><span aria-hidden="true">+</span><span data-wa-attachment-label>Adjuntar</span></label>' : ""}
+            <input name="text" aria-label="Mensaje" placeholder="Escribe un mensaje" autocomplete="off" maxlength="3500">
+            <button type="submit" aria-label="Enviar">Enviar <span aria-hidden="true">↗</span></button>
             <output data-campaign-media-progress role="status"></output>
           </form>` : `
           <div class="wa-empty-main">
             <div class="wa-empty-card">
               <h3>Vinicius Molding</h3>
-              <p>Escanea el QR de WhatsApp o conecta la Cloud API para hablar con los clientes.</p>
-              <button type="button" class="wa-open-btn" data-act="wa-show-qr">Ver QR de WhatsApp</button>
+              <p>Selecciona una conversación o busca un contacto para empezar.</p>
             </div>
           </div>`}
       </section>
