@@ -339,6 +339,7 @@ async function startSock() {
             phone: contact.phone,
             name: contact.name,
             jid: contact.jid,
+            account: personalJid(next.user?.id),
             text,
             messageId: msg.key.id || "",
           });

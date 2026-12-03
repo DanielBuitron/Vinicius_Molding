@@ -935,6 +935,53 @@ def linked_workspace(*, since="", include_chats=False):
         return {}
 
 
+def wa_use_linked_history(store, account):
+    owner = store.get("whatsappHistoryOwner")
+    if not account or owner == account:
+        return False
+    old_chats = store.get("whatsappChats", {})
+    known_phone = operations.phone_key(wa_cfg()["phone"])
+    if owner is not None or not account.endswith("@s.whatsapp.net") or (
+            known_phone != operations.phone_key(account.split("@")[0])):
+        archived = store.setdefault("whatsappArchivedChats", {})
+        if old_chats:
+            archived[owner or "legacy"] = old_chats
+        store["whatsappChats"] = archived.pop(account, {})
+    store["whatsappHistoryOwner"] = account
+    return True
+
+
+def wa_legacy_chat_jid(chat):
+    if chat.get("jid"):
+        return chat["jid"]
+    phone = chat.get("phone") or ""
+    return phone + ("@lid" if len(phone) >= 14 else "@s.whatsapp.net") if phone.isdigit() else ""
+
+
+def wa_merge_history(chats, previous):
+    live = {row["id"]: row for row in chats}
+    for old in previous:
+        jid = wa_legacy_chat_jid(old)
+        if not jid:
+            continue
+        current = live.setdefault(old["id"], {
+            "id": old["id"], "jid": jid, "phone": old.get("phone", ""), "name": old.get("name") or old["id"],
+            "updatedAt": "", "messages": [],
+        })
+        if old.get("autoReply") is False:
+            current["autoReply"] = False
+        current["needsAdvisor"] = bool(old.get("needsAdvisor"))
+        older = old.get("messages") or []
+        latest = current.get("messages") or []
+        ids = {msg.get("id") for msg in latest}
+        first_live = min((msg.get("at", "") for msg in latest), default="")
+        entries = [msg for msg in older if msg.get("id") not in ids and
+                   (not first_live or msg.get("at", "") < first_live)] + latest
+        current["messages"] = sorted(entries, key=lambda msg: msg.get("at", ""))[-80:]
+        current["updatedAt"] = max(current.get("updatedAt") or "", old.get("updatedAt") or "")
+    return sorted(live.values(), key=lambda row: row.get("updatedAt") or "", reverse=True)
+
+
 def linked_media(folder, item, caption=""):
     return {"path": str(campaign_media.media_file(folder, item["id"]).resolve()),
             "type": item["mime"].split("/")[0], "mimetype": item["mime"], "caption": caption}
@@ -3399,6 +3446,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())
         jid = str(body.get("jid") or "").strip()
+        account = str(body.get("account") or "")
         text = str(body.get("text") or "").strip()
         name = str(body.get("name") or phone).strip() or phone
         if not phone or not text:
@@ -3411,6 +3459,8 @@ class Handler(BaseHTTPRequestHandler):
         bot_id = "b_" + secrets.token_hex(6)
         with LOCK:
             store = load_store()
+            if re.fullmatch(r"\d+@(s\.whatsapp\.net|lid)", account):
+                wa_use_linked_history(store, account)
             cfg = read_config()
             api = wa_cfg(cfg)
             chats = store.setdefault("whatsappChats", {})
@@ -3651,24 +3701,25 @@ class Handler(BaseHTTPRequestHandler):
         session_ready = bool(session.get("connected"))
         since = (query.get("since") or [""])[0][:20]
         workspace = linked_workspace(since=since, include_chats=True) if session_ready else {}
+        if workspace:
+            with LOCK:
+                store = load_store()
+                if wa_use_linked_history(store, workspace["account"]):
+                    save_store(store)
+                chats = list(store.get("whatsappChats", {}).values())
         if workspace and not workspace.get("unchanged"):
-            legacy = {item["id"]: item for item in chats}
-            chats = workspace.get("chats", [])
-            for chat in chats:
-                prefs = legacy.get(chat["id"], {})
-                chat["autoReply"] = prefs.get("autoReply", True)
-                chat["needsAdvisor"] = prefs.get("needsAdvisor", False)
+            live = workspace.get("chats", [])
             jid = (query.get("conversation") or [""])[0][:80]
-            if jid and any(chat["jid"] == jid for chat in chats):
+            if jid and any(chat["jid"] == jid for chat in live):
                 try:
                     conversation = bridge_request("/conversation?" + urllib.parse.urlencode(
                         {"jid": jid, "account": workspace["account"]}))
                 except (OSError, ValueError):
                     conversation = {}
-                for chat in chats:
+                for chat in live:
                     if chat["jid"] == jid and "messages" in conversation:
                         chat["messages"] = conversation["messages"]
-            chats.sort(key=lambda item: item.get("updatedAt") or "", reverse=True)
+            chats = wa_merge_history(live, chats)
         has_qr = bool(session.get("hasQr"))
         qr_url = self.base_url() + "/api/whatsapp/qr?mode=session&t=" + str(int(time.time() * 1000))
         if not has_qr and not session_ready:
@@ -3890,6 +3941,12 @@ class Handler(BaseHTTPRequestHandler):
             jid = body.get("jid")
             target = next((item for item in workspace.get("contacts", []) + workspace.get("chats", [])
                            if item["jid"] == jid), None)
+            if not target and jid and workspace.get("account") == body["account"]:
+                with LOCK:
+                    current = load_store()
+                    if current.get("whatsappHistoryOwner") == body["account"]:
+                        target = next((row for row in current.get("whatsappChats", {}).values()
+                                       if wa_legacy_chat_jid(row) == jid), None)
             if not target or workspace.get("account") != body["account"]:
                 self.send_json(409, {"error": "Este chat ya no está disponible en la cuenta vinculada."})
                 return
@@ -3902,7 +3959,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"account": workspace["account"], "jid": jid, "text": body_text,
                            "media": [linked_media(folder, item) for item in items]}
                 bridge_request("/send", "POST", payload, timeout=90)
-                if target["phone"]:
+                if target.get("phone"):
                     with LOCK:
                         store = load_store()
                         chats = store.setdefault("whatsappChats", {})

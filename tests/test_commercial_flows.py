@@ -374,6 +374,20 @@ class WhatsAppTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in admin], list("12345"))
         self.assertFalse(admin[0]["read"])
 
+    def test_previous_chat_history_is_restored_only_for_its_linked_account(self):
+        owner = "573000000001@s.whatsapp.net"
+        other = "573000000002@s.whatsapp.net"
+        previous = {"id": "573000000003", "phone": "573000000003", "name": "Persona",
+                    "messages": [{"id": "demo", "from": "in", "text": "Hola", "at": "2026-12-03T12:00:00Z"}]}
+        store = {"whatsappChats": {previous["id"]: previous}}
+        with patch.object(server, "wa_cfg", return_value={"phone": "573000000001"}):
+            self.assertTrue(server.wa_use_linked_history(store, owner))
+            self.assertEqual(server.wa_merge_history([], store["whatsappChats"].values())[0]["messages"], previous["messages"])
+            self.assertTrue(server.wa_use_linked_history(store, other))
+            self.assertEqual(store["whatsappChats"], {})
+            self.assertTrue(server.wa_use_linked_history(store, owner))
+            self.assertEqual(store["whatsappChats"][previous["id"]]["messages"], previous["messages"])
+
     def test_keyless_and_provider_error_fallback(self):
         with patch.dict(os.environ, {"VM_OPENAI_API_KEY": ""}):
             self.assertEqual(whatsapp_advice.model_reply("Hola", [], "Alternativa"), "Alternativa")
