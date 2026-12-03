@@ -37,8 +37,11 @@ COSMETIC_USE = {
     "splash": "Es un splash corporal con eucalipto y mentol. Por ejemplo, úsalo como paso final después de la ducha, sobre la zona que indica la etiqueta.",
     "kit-restaurador": "Incluye shampoo de protección capilar y tónico orgánico. El shampoo es para el lavado y el tónico es un paso separado de cuidado cosmético, según sus respectivas etiquetas.",
 }
+HAIR_LOSS_VERB = r"se (?:me |le |te )?(?:cae|cayo|(?:ha|habia) caido|(?:(?:esta|estaba|sigue|anda|viene) )?ca(?:y|ll)e?ndo)"
 NEEDS = (
-    ("caida", r"\b(caida|anticaida|quiebre|pelo quebradizo|cabello quebradizo|se me cae|se cae el (?:pelo|cabello)|"
+    ("caida", r"\b(caida|anticaida|quiebre|pelo quebradizo|cabello quebradizo|"
+     rf"{HAIR_LOSS_VERB}(?: (?:mucho|muchisimo|bastante|demasiado|todo))* (?:el |mi |su )?(?:pelo|cabello)|"
+     rf"(?:pelo|cabello) {HAIR_LOSS_VERB}|"
      r"perdiendo (?:el )?(?:pelo|cabello|densidad)|pierdo (?:el )?(?:pelo|cabello)|el (?:pelo|cabello) se (?:cae|parte)|"
      r"se (?:me )?(?:parte|quiebra|rompe) el (?:pelo|cabello)|(?:menos|perdida de) densidad|pelitos cortos)\b", "shampoo-proteccion"),
     ("cuero_cabelludo", r"\b(caspa|anticaspa|escamas|grasa|engras[a-z]*|(?:pelo|cabello|cuero cabelludo) gras[oa]|raices grasas)\b", "shampoo-carbon"),
@@ -49,7 +52,8 @@ NEEDS = (
     ("kids", r"\b(ninos?|ninas?|infantil|kids)\b", "cera-kids"),
     ("canas", r"\b(canas|cubrecanas)\b", "gel-cubre-canas"),
     ("mate", r"\b(mate|sin brillo|acabado natural)\b", "pomada"),
-    ("textura", r"\b(rizad[oa]s?|rizos?|ondulad[oa]s?|textura|acabado humedo|efecto mojado)\b", "cera-fibra"),
+    ("textura", r"\b(rizad[oa]s?|rizos?|rulos?|cresp[oa]s?|afro|ondulad[oa]s?|(?:pelo|cabello) chin[oa]|"
+     r"textura|acabado humedo|efecto mojado)\b", "cera-fibra"),
     ("fijacion", r"\b(estructura|peinado marcado|fijacion (?:fuerte|alta)|(?:cabello|pelo|peinado) firme|firme y moldead[oa]|"
      r"no me dura el peinado|mi peinado no dura|que (?:me )?aguante el peinado|que el peinado dure)\b", "pasta"),
     ("brillo", r"\b(brillo medio|con brillo|moldear|moldead[oa]|dar forma|fijacion|definicion|peinarme|controlar el peinado)\b", "cera-brillo"),
@@ -76,6 +80,12 @@ CONTINUE = re.compile(r"\b(?:se (?:me )?(?:parte|quiebra|rompe)|sale de raiz|des
 PROBLEM = re.compile(r"\b(?:tengo|sufro|problemas?|busco|se me|me preocupa|necesito algo|que productos?)\b")
 GUIDED_PRODUCT = re.compile(r"\b(?:minoxidil|derm[ao]roller|microagujas)\b", re.I)
 PREVIOUS_USE = re.compile(r"\b(?:como|cuando|donde) (?:lo|la|se) (?:uso|usa|aplico|aplica)\b")
+PRODUCT_FOLLOWUP = re.compile(
+    r"\b(?:ese|esa|este)\b|\besta (?:cera|pomada|pasta|presentacion)\b|"
+    r"^(?:y )?(?:(?:me )?(?:sirve|funciona|conviene)(?: (?:para|con|si) .+)?|"
+    r"para que sirve|como usarlo|como usarla|como aplicarlo|como aplicarla|"
+    r"que ingredientes (?:tiene|contiene)|que (?:trae|incluye|contiene)|dime mas|hablame mas)$"
+)
 DETAILS = re.compile(r"\b(descripcion|caracteristicas|detalles|informacion|cuentame|hablame|dime mas|quiero saber|"
                      r"que es|que trae|que incluye|que contiene|de que esta hecho)\b")
 PRESENTATION = re.compile(r"\b(presentacion|gramos?|mililitros?|tamano|cuanto (?:pesa|trae|contiene)|"
@@ -291,10 +301,15 @@ def product_answer(question, products, explicit, context, topic=None):
         return ("¿Te refieres a la cera moldeadora o a un producto que dice «seda» en la etiqueta? "
                 "Si me das el nombre exacto, te explico para qué sirve."), None
     by_id = {row["id"]: row for row in products}
+    primary = next((pid for key, _, pid in NEEDS if key == topic), None)
+    uses_previous = PREVIOUS_USE.search(question)
+    refers_back = (uses_previous or
+                   (not topic and (PRODUCT_FOLLOWUP.search(question) or ALTERNATIVES.search(question))) or
+                   (COMBINE.search(question) and (not topic or topic == "peinado" or (context or {}).get("id") == primary)))
+    referenced = explicit or (context if refers_back else None)
     sought = re.sub(r"\b(?:sin|evitar|no quiero) minoxidil\b", "", question)
-    if (guided_product(explicit) and sought == question) or (not topic and guided_product(context)) or GUIDED_PRODUCT.search(sought):
-        product = explicit or (context if guided_product(context) else None)
-        intro = f"{product['name']}. " if product else ""
+    if (guided_product(referenced) and sought == question) or GUIDED_PRODUCT.search(sought):
+        intro = f"{referenced['name']}. " if referenced else ""
         return (intro + "Para decidir si te conviene un producto con minoxidil o una rutina con microagujas, consulta con un profesional. "
                 "El equipo puede ayudarte a identificar la presentación y revisar la etiqueta."), None
     if topic == "caida":
@@ -302,11 +317,7 @@ def product_answer(question, products, explicit, context, topic=None):
         if explicit and explicit["id"] in STYLING:
             reply = f"{explicit['name']} se usa para el peinado. " + reply
         return ("Con tu descripción basta. " + reply if NO_PHOTO.search(question) else reply), product
-    primary = next((pid for key, _, pid in NEEDS if key == topic), None)
-    refers_back = (not topic or PREVIOUS_USE.search(question) or
-                   (COMBINE.search(question) and (topic == "peinado" or (context or {}).get("id") == primary)))
-    target = explicit or (context if refers_back else None)
-    target = target or available_product(by_id, primary)
+    target = referenced or available_product(by_id, primary)
     if not target:
         if NO_PHOTO.search(question):
             return "Con tu descripción basta. Cuéntame qué estás notando o qué resultado quieres lograr y te oriento.", None
@@ -319,15 +330,15 @@ def product_answer(question, products, explicit, context, topic=None):
         return f"{name} incluye {', '.join(ingredients)}. Puedes revisar el listado completo en la etiqueta.", target
     if guided_product(target):
         return f"{name}. Para revisar si esa presentación es adecuada para ti, consulta con un profesional.", None
-    if DETAILS.search(question) and not PREVIOUS_USE.search(question):
+    if DETAILS.search(question) and not uses_previous:
         detail = target.get("description") or target.get("summary")
         if detail:
             return f"{name}\n{detail}", target
-    if target.get("adviceDescription") and not PREVIOUS_USE.search(question):
+    if target.get("adviceDescription") and not uses_previous:
         return f"{name}\n{target['adviceDescription']}", target
     styling = STYLING.get(target["id"])
     if styling:
-        usage = styling[1] if PREVIOUS_USE.search(question) else " ".join(styling)
+        usage = styling[1] if uses_previous else " ".join(styling)
     else:
         usage = COSMETIC_USE.get(target["id"]) or target.get("summary") or target.get("description")
     if not usage:

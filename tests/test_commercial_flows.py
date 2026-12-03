@@ -467,6 +467,47 @@ class WhatsAppTests(unittest.TestCase):
                     cart = server.load_store()["whatsappChats"][phone].get("cart", [])
                     self.assertEqual([item["id"] for item in cart], ["pomada"] if index == len(cases) - 1 else [])
 
+    def test_whatsapp_moves_from_curly_hair_styling_to_hair_loss(self):
+        phone = "573000000002"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"), \
+                patch.object(server, "read_config", return_value={}):
+            store = server.fresh_store()
+            store["whatsappChats"][phone] = {"id": phone, "phone": phone, "name": "Prueba",
+                                              "lastProductId": "cera-brillo", "lastAdviceTopic": "brillo", "messages": []}
+            server.save_store(store)
+            handler = object.__new__(server.Handler)
+            handler.allow_bridge = lambda: True
+            responses = []
+            handler.send_json = lambda status, payload: responses.append((status, payload))
+            for index, message in enumerate((
+                "Que me recomiendas para mi cabello tengo pelo chino",
+                "se me esta cayendo el pelo que me funcionaria",
+            )):
+                handler.read_json = lambda: {"phone": phone, "messageId": f"topic-switch-{index}", "text": message}
+                handler.whatsapp_bridge_inbound()
+            self.assertEqual([status for status, _ in responses], [200, 200])
+            self.assertIn("Cera y fibra", responses[0][1]["reply"])
+            self.assertIn("dermatología", responses[1][1]["reply"])
+            self.assertIn("Shampoo protección capilar", responses[1][1]["reply"])
+            self.assertNotIn("Cera", responses[1][1]["reply"])
+            chat = server.load_store()["whatsappChats"][phone]
+            self.assertEqual((chat["lastAdviceTopic"], chat["lastProductId"]), ("caida", "shampoo-proteccion"))
+            self.assertFalse(chat["cart"])
+
+    def test_previous_product_is_used_only_for_related_advice(self):
+        products = server.SEED_PRODUCTS
+        phone = "0000000000"
+        carried = server.wa_bot_answer("¿Y esa para qué sirve?", products, phone, "cera-brillo")
+        self.assertIn("Cera moldeadora", carried["reply"])
+        new_need = server.wa_bot_answer("Tengo el pelo muy poroso, ¿qué puedo usar?", products, phone, "cera-brillo")
+        self.assertIsNone(new_need["productId"])
+        self.assertNotIn("Cera moldeadora", new_need["reply"])
+        other = server.wa_bot_answer("Se me está cayendo la tapa, ¿qué hago?", products, phone, "cera-brillo")
+        self.assertNotEqual(other.get("adviceTopic"), "caida")
+        for message in ("El cabello se me está cayendo demasiado", "Se me está callendo mucho el pelo"):
+            result = server.wa_bot_answer(message, products, phone, "cera-brillo")
+            self.assertEqual(result["adviceTopic"], "caida")
+
     def test_styling_alternatives_use_available_products_and_existing_chat_context(self):
         products = [{**item, "stock": 0} if item["id"] == "pasta" else item for item in server.SEED_PRODUCTS]
         reply = server.wa_bot_answer("¿Qué más me sirve?", products, "0000000000", last_product_id="cera-brillo")
