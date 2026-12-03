@@ -223,7 +223,9 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 [data-field-track-drawing] .field-track { max-height: 320px; }
 .field-map-legend { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 10px 0 0; padding: 0; font-size: .875rem; }
 .field-map-legend li { display: flex; align-items: center; gap: 6px; }
+.field-map-legend li[hidden] { display: none; }
 .field-map-legend li::before { content: ""; width: 10px; height: 10px; border: 1px solid #fff; border-radius: 50%; background: #007e74; }
+.field-map-legend .field-map-stop::before { background: #f8b84e; }
 .field-map-legend .field-map-end::before { background: #e52c3b; }
 .field-map-actions { position: relative; margin-inline-start: auto; }
 .field-map-actions summary { list-style: none; cursor: pointer; }
@@ -231,10 +233,14 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .field-map-menu {
   position: absolute; z-index: 3; inset-inline-end: 0; top: calc(100% + 6px);
   display: grid; gap: 4px; width: min(265px, calc(100vw - 60px)); padding: 10px;
+  max-height: min(58svh, 400px); overflow: auto;
   border: 1px solid var(--panel-control-edge); border-radius: 10px; background: var(--panel-surface);
   box-shadow: 0 12px 30px #0009;
 }
 .field-map-menu [hidden] { display: none; }
+.field-map-links { display: grid; }
+.field-map-waze summary { padding: 9px 8px; }
+.field-map-waze summary::after { content: "▾"; margin-inline-start: 7px; }
 .field-map-menu a { padding: 9px 8px; border-radius: 6px; }
 .field-map-menu a:hover, .field-map-menu a:focus-visible { background: var(--panel-deep); }
 .field-map-menu small { padding: 5px 8px 1px; line-height: 1.4; }

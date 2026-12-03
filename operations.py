@@ -127,16 +127,35 @@ def proposal(body):
 
 
 def route_summary(route):
-    return {**{key: val for key, val in route.items() if key not in ("stops", "points", "history")},
+    return {**{key: val for key, val in route.items() if key not in ("stops", "points", "history", "endPoint")},
             "deliveredCount": sum(bool(stop.get("deliveredAt")) for stop in route["stops"]),
             "actualSeconds": seconds_between(route["startedAt"], route["finishedAt"]) if route.get("finishedAt") else None}
 
 
 def route_detail(route):
-    points = route["points"]
+    samples = route["points"]
+    stops = []
+    points = list(samples)
+    for stop in route["stops"]:
+        at = stop.get("registeredAt") or stop.get("deliveredAt") or stop.get("arrivedAt")
+        position = stop.get("position")
+        if position:
+            points.append(position)
+        if not position and at and samples:
+            recorded_at = datetime.fromisoformat(at)
+            gap = lambda item: abs((datetime.fromisoformat(item["at"]) - recorded_at).total_seconds())
+            nearest = min(samples, key=gap)
+            if gap(nearest) <= 60:
+                position = nearest
+        if position:
+            stops.append({"name": stop["name"], "lat": position["lat"], "lng": position["lng"], "at": at})
+    points.sort(key=lambda item: item["at"])
+    if route.get("endPoint"):
+        points.append(route["endPoint"])
+    stops.sort(key=lambda item: item["at"])
     metres = sum(point_distance(start, end) for start, end in zip(points, points[1:]))
     return {**route_summary(route), "stops": route["stops"], "points": points, "history": route["history"],
-            "distanceMeters": round(metres)}
+            "mapStops": stops, "gpsAtFinish": bool(route.get("endPoint")), "distanceMeters": round(metres)}
 
 
 def point_distance(start, end):
@@ -159,6 +178,46 @@ def customer_sites(store):
 
 def route_stop(site):
     return {key: site[key] for key in ("id", "name", "address", "city", "department", "zone") if key in site}
+
+
+def route_position(value, at):
+    if not isinstance(value, dict):
+        raise OperationError(400, "Se necesita una ubicación GPS válida.")
+    point = {"at": at}
+    for coord, limit in (("lat", 90), ("lng", 180)):
+        number = value.get(coord)
+        if type(number) not in (float, int) or not -limit <= number <= limit or not math.isfinite(number):
+            raise OperationError(400, "Coordenadas GPS inválidas.")
+        point[coord] = round(number, 6)
+    if "accuracy" in value:
+        accuracy = value["accuracy"]
+        if type(accuracy) not in (float, int) or not 0 <= accuracy <= 100:
+            raise OperationError(400, "La precisión GPS debe estar entre 0 y 100 metros.")
+        point["accuracy"] = round(accuracy, 1)
+    return point
+
+
+def record_route_stop(store, route, body, at):
+    request_id = text(body, "requestId", 55, required=True)
+    kind = body.get("kind")
+    if kind not in ("normal", "cliente", "entrega"):
+        raise OperationError(400, "Selecciona el tipo de parada.")
+    site_id = "" if kind == "normal" else text(body, "siteId", 55, required=True)
+    prior = next((stop for stop in route["stops"] if stop["id"] == request_id), None)
+    if prior:
+        if prior.get("kind") != kind or prior.get("siteId", "") != site_id:
+            raise OperationError(409, "Ese identificador pertenece a otra parada.")
+        return None
+    position = route_position(body.get("position"), at)
+    stop = {"name": "Parada normal"}
+    if kind != "normal":
+        site = find(customer_sites(store), site_id, "Elige la sede del cliente.")
+        stop = {**route_stop(site), "siteId": site["id"]}
+    stop.update(id=request_id, kind=kind, registeredAt=at, position=position)
+    if kind == "entrega":
+        stop["deliveredAt"] = at
+    route["stops"].append(stop)
+    return stop["name"]
 
 
 def create_route(store, actor, body):
@@ -184,7 +243,7 @@ def create_route(store, actor, body):
 def change_route(store, actor, route, body):
     action = body.get("action")
     state = route["status"]
-    at = stamp()
+    at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     note = ""
     if action in ("aprobar", "observar"):
         if not can_review(actor):
@@ -206,9 +265,15 @@ def change_route(store, actor, route, body):
             note = site["name"]
         elif action == "iniciar" and state == "aprobada":
             route.update(status="en_curso", startedAt=at)
+        elif action == "marcar-parada" and state == "en_curso":
+            note = record_route_stop(store, route, body, at)
+            if note is None:
+                return route_detail(route)
         elif action == "finalizar" and state == "en_curso":
             if any(stop.get("arrivedAt") and not stop.get("departedAt") for stop in route["stops"]):
                 raise OperationError(409, "Registra la salida de la visita abierta antes de finalizar.")
+            if body.get("position"):
+                route["endPoint"] = route_position(body["position"], at)
             route.update(status="finalizada", finishedAt=at)
         elif action in ("llegada", "entrega", "salida") and state == "en_curso":
             stop = find(route["stops"], body.get("siteId"), "Parada no encontrada.")
@@ -221,6 +286,8 @@ def change_route(store, actor, route, body):
             elif not stop.get("arrivedAt") or stop.get("departedAt") or (action == "entrega" and stop.get("deliveredAt")):
                 raise OperationError(409, "La acción no corresponde al estado de esta visita.")
             elif action == "entrega":
+                if body.get("position"):
+                    stop["position"] = route_position(body["position"], at)
                 stop["deliveredAt"] = at
             elif action == "salida":
                 stop["departedAt"] = at
@@ -250,24 +317,13 @@ def add_points(route, actor, body):
             continue
         if route["status"] != "en_curso":
             raise OperationError(409, "La ruta debe estar en curso para registrar nuevas posiciones.")
-        point = {"id": key}
-        for coord, limit in (("lat", 90), ("lng", 180)):
-            value = item.get(coord)
-            if type(value) not in (float, int) or not -limit <= value <= limit or not math.isfinite(value):
-                raise OperationError(400, "Coordenadas GPS inválidas.")
-            point[coord] = round(value, 6)
         try:
             at = datetime.fromisoformat(str(item.get("at", "")).replace("Z", "+00:00"))
         except ValueError:
             raise OperationError(400, "Hora GPS inválida.") from None
         if not at.tzinfo or not datetime.fromisoformat(route["startedAt"]) <= at <= datetime.now(timezone.utc) + timedelta(minutes=2):
             raise OperationError(400, "La hora GPS debe corresponder a la ruta activa.")
-        point["at"] = at.astimezone(timezone.utc).isoformat(timespec="milliseconds")
-        if "accuracy" in item:
-            accuracy = item["accuracy"]
-            if type(accuracy) not in (float, int) or not 0 <= accuracy <= 100:
-                raise OperationError(400, "La precisión GPS debe estar entre 0 y 100 metros.")
-            point["accuracy"] = round(accuracy, 1)
+        point = {"id": key, **route_position(item, at.astimezone(timezone.utc).isoformat(timespec="milliseconds"))}
         added.append(point)
         seen.add(key)
     if len(route["points"]) + len(added) > 6000:

@@ -4,7 +4,7 @@ const FIELD_ROLES = { admin: "Administrador", asesor: "Asesor comercial" };
 const FIELD_STATES = { propuesta: "Por revisar", observada: "Con observaciones", aprobada: "Aprobada", en_curso: "En curso", finalizada: "Finalizada" };
 const FIELD_ACTIONS = {
   proponer: "Propuso la ruta", aprobar: "Aprobó la ruta", observar: "Dejó observaciones", reenviar: "Reenvió la propuesta",
-  "agregar-parada": "Agregó una parada", iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
+  "agregar-parada": "Agregó una parada", "marcar-parada": "Registró una parada", iniciar: "Inició la ruta", llegada: "Registró la llegada", entrega: "Confirmó una entrega",
   salida: "Registró la salida", finalizar: "Finalizó la ruta",
 };
 const FIELD_ZONES = ["Norte", "Sur", "Oriente", "Occidente"];
@@ -103,12 +103,9 @@ function fieldLocationInputs(location = {}, { kindName = "localityKind", cityNam
       <option value="">Selecciona una zona</option>${zones.map((zone) => fieldOption(zone, zone, location.zone)).join("")}</select></label>`;
 }
 
-function fieldProposal(route = {}, sites = []) {
-  const savedSite = sites.length && !route.id ? `<label>Sede registrada (opcional)<select name="siteId" data-route-site>
-    <option value="">Sin sede programada</option>${sites.map((site) => `<option value="${esc(site.id)}" data-kind="${fieldLocationKind(site)}"
-      data-locality="${esc(site.city)}" data-department="${esc(site.department)}" data-zone="${esc(site.zone)}">${esc(site.name)} · ${esc(fieldLocationLabel(site))}</option>`).join("")}</select></label>` : "";
+function fieldProposal(route = {}) {
   return `<form class="form field-form" data-form="field-route-proposal" data-id="${esc(route.id)}">
-    ${savedSite}${fieldLocationInputs(route, { kindName: "kind", cityName: "locality" })}
+    ${fieldLocationInputs(route, { kindName: "kind", cityName: "locality" })}
     <label>Tiempo estimado (min)<input type="number" name="estimateMinutes" min="1" max="1440" value="${esc(route.estimateMinutes)}" required></label>
     <button class="btn" type="submit">${route.id ? "Reenviar propuesta" : "Enviar propuesta"}</button>
   </form>`;
@@ -155,7 +152,7 @@ function updateFieldRouteFilters(list, group, updateCounts = false) {
   }
 }
 
-function fieldRoutes(routes, sites) {
+function fieldRoutes(routes) {
   const advisor = VM.user.role === "asesor";
   const filters = [["todas", "Todas"], ["pendientes", "Pendientes"], ["en_curso", "En curso"], ["finalizada", "Finalizadas"]];
   const counts = fieldRouteCounts(routes);
@@ -171,7 +168,7 @@ function fieldRoutes(routes, sites) {
     <option value="">Todos los asesores</option>
     ${[...advisors].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => fieldOption(id, name)).join("")}
     </select></label>` : "";
-  const body = `<div class="panel-stack">${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal({}, sites)) : ""}
+  const body = `<div class="panel-stack">${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal()) : ""}
     <div data-route-metrics>${fieldRouteMetrics(counts)}</div>
     <section class="panel-card" data-route-list><header class="panel-panel-heading"><h2>${advisor ? "Mis rutas" : "Rutas del equipo"}</h2>${advisorSelector}</header>
       <div class="panel-filter" role="group" aria-label="Filtrar rutas por estado">${filters.map(([id, label]) =>
@@ -194,7 +191,7 @@ function fieldRouteAction(route, action, label, siteId = "", primary = false) {
     <button class="btn${primary ? "" : " ghost"}" type="submit">${label}</button></form>`;
 }
 
-function fieldTrackMarkup(points) {
+function fieldTrackMarkup(points, stops = []) {
   if (!points.length) return `<p class="empty">La ruta aún no tiene posiciones registradas.</p>`;
   const latitudes = points.map((point) => point.lat);
   const longitudes = points.map((point) => point.lng);
@@ -210,6 +207,7 @@ function fieldTrackMarkup(points) {
   const [startX, startY] = plot(points[0]);
   return `<svg class="field-track" viewBox="0 0 600 264" role="img" aria-label="Trazado de las posiciones GPS de la ruta">
     <polyline points="${points.map((point) => plot(point).join(",")).join(" ")}" fill="none" stroke="#00c8c2" stroke-width="4" stroke-linejoin="round" />
+    ${stops.map((stop, index) => { const [cx, cy] = plot(stop); return `<circle cx="${cx}" cy="${cy}" r="8" fill="#f8b84e"><title>Parada ${index + 1} · ${esc(stop.name)}</title></circle>`; }).join("")}
     <circle cx="${startX}" cy="${startY}" r="6" fill="#00c8c2"/><circle cx="${x}" cy="${y}" r="7" fill="#e52c3b"/></svg>`;
 }
 
@@ -221,19 +219,20 @@ function fieldTrackSummary(points) {
 const fieldCoordinates = (points) => points.map(({ lat, lng }) => [lat, lng]);
 const fieldDistance = (metres) => (Number(metres) >= 1000 ? (metres / 1000).toFixed(2).replace(".", ",") + " km" : (Number(metres) || 0) + " m");
 
-function fieldRoute(route, customers) {
-  const advisor = VM.user.role === "asesor";
-  const active = route.status === "en_curso";
+const fieldRouteTrack = (route) => ({ path: fieldCoordinates(route.points), stops: route.mapStops || [] });
+const fieldRouteStopCount = (route) => route.stops.filter((stop) => stop.registeredAt || stop.arrivedAt).length;
+const fieldRouteDeliveryCount = (route) => route.stops.filter((stop) => stop.deliveredAt).length;
+
+function fieldStopRecords(route, advisor, active) {
   const open = route.stops.some((stop) => stop.arrivedAt && !stop.departedAt);
-  const sites = customers.flatMap((customer) => customer.sites).filter((site) => !route.stops.some((stop) => stop.id === site.id));
-  const delivered = route.deliveredCount;
-  const actual = route.actualSeconds;
-  const difference = actual === null ? null : actual - route.estimateMinutes * 60;
-  const lastObservation = route.history.findLast((event) => event.action === "observar");
-  const stage = ({ propuesta: 0, observada: 0, aprobada: 1, en_curso: 2, finalizada: 3 })[route.status];
-  const canStart = advisor && route.status === "aprobada";
-  const canFinish = advisor && active && !open;
-  const stops = route.stops.map((stop) => {
+  return route.stops.map((stop) => {
+    const location = [stop.address, fieldLocationLabel(stop)].filter(Boolean).join(" · ");
+    if (stop.registeredAt) {
+      const label = { normal: "Registrada", cliente: "Visita", entrega: "Entrega" }[stop.kind];
+      return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong>
+        <p class="panel-meta">${fieldDate(stop.registeredAt)}${location ? " · " + esc(location) : ""}</p></div>
+        ${fieldPill(label, stop.deliveredAt ? "finalizada" : "en_curso")}</div></article>`;
+    }
     const status = stop.deliveredAt ? fieldPill("Entregada", "finalizada") : stop.departedAt ? fieldPill("Sin entrega", "observada") :
       stop.arrivedAt ? fieldPill("En visita", "en_curso") : fieldPill("Pendiente");
     let actions = "";
@@ -241,11 +240,36 @@ function fieldRoute(route, customers) {
     if (advisor && active && stop.arrivedAt && !stop.departedAt) {
       actions = `${stop.deliveredAt ? "" : fieldRouteAction(route, "entrega", "Confirmar entrega", stop.id, true)}${fieldRouteAction(route, "salida", "Registrar salida", stop.id)}`;
     }
-    const location = fieldLocationLabel(stop);
-    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(stop.address)}${location ? " · " + esc(location) : ""}</p></div>${status}</div>
+    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(location)}</p></div>${status}</div>
       ${stop.arrivedAt ? `<p class="panel-meta">Llegada ${fieldDate(stop.arrivedAt)}${stop.departedAt ? ` · Salida ${fieldDate(stop.departedAt)} · ${fieldDuration(stop.durationSeconds)}` : ""}</p>` : ""}
       ${actions ? `<div class="field-actions">${actions}</div>` : ""}</article>`;
-  }).join("");
+  }).join("") || fieldEmpty("Aún no hay paradas registradas en esta ruta.");
+}
+
+function fieldStopForm(route, customers) {
+  const sites = customers.flatMap((customer) => customer.sites.map((site) => ({ ...site, customerName: customer.name })));
+  const selected = sites.find((site) => site.id === VM.qs.get("sede"));
+  return `<form class="form field-form panel-subform" data-form="field-route-stop" data-id="${esc(route.id)}">
+    <label>Tipo de parada<select name="kind" data-route-stop-kind>
+      ${fieldOption("normal", "Parada normal", selected ? "cliente" : "normal")}
+      ${fieldOption("cliente", "Visita a cliente", selected ? "cliente" : "normal")}
+      ${fieldOption("entrega", "Entrega a cliente")}</select></label>
+    <label data-stop-site ${selected ? "" : "hidden"}>Cliente y sede<select name="siteId" ${selected ? "required" : "disabled"}>
+      <option value="">Selecciona una sede</option>${sites.map((site) => fieldOption(site.id,
+        [site.customerName, site.name, site.address].filter(Boolean).join(" · "), selected?.id)).join("")}</select></label>
+    <div class="panel-form-actions"><button class="btn" type="submit">Guardar parada con GPS</button>
+      <a class="btn ghost" href="#/panel/clientes/nuevo?ruta=${esc(route.id)}">Registrar cliente nuevo</a></div></form>`;
+}
+
+function fieldRoute(route, customers) {
+  const advisor = VM.user.role === "asesor";
+  const active = route.status === "en_curso";
+  const actual = route.actualSeconds;
+  const difference = actual === null ? null : actual - route.estimateMinutes * 60;
+  const lastObservation = route.history.findLast((event) => event.action === "observar");
+  const stage = ({ propuesta: 0, observada: 0, aprobada: 1, en_curso: 2, finalizada: 3 })[route.status];
+  const canStart = advisor && route.status === "aprobada";
+  const canFinish = advisor && active && !route.stops.some((stop) => stop.arrivedAt && !stop.departedAt);
   const body = `<div class="panel-stack">
     <section class="panel-card"><header class="panel-panel-heading"><h2>Resumen de ruta</h2>${fieldPill(FIELD_STATES[route.status], route.status)}</header>
       <div class="panel-route-state"><ol class="panel-stage-strip" aria-label="Etapas de la ruta">${["Propuesta", "Aprobación", "Entregas", "Cierre"].map((label, index) =>
@@ -253,7 +277,7 @@ function fieldRoute(route, customers) {
       <dl class="field-facts"><div><dt>Estimado</dt><dd>${fieldDuration(route.estimateMinutes * 60)}</dd></div>
         <div><dt>Tiempo real</dt><dd>${actual === null ? "Pendiente" : fieldDuration(actual)}</dd></div>
         <div><dt>Diferencia</dt><dd>${difference === null ? "Pendiente" : difference === 0 ? "A tiempo" : `${fieldDuration(Math.abs(difference))} ${difference > 0 ? "más" : "menos"}`}</dd></div>
-        <div><dt>Sedes con entrega</dt><dd>${delivered} de ${route.stops.length}</dd></div>
+        <div><dt>Entregas registradas</dt><dd data-field-deliveries>${fieldRouteDeliveryCount(route)}</dd></div>
         <div><dt>Distancia GPS</dt><dd data-field-distance>${fieldDistance(route.distanceMeters)}</dd></div></dl>
       ${lastObservation ? `<p class="field-note"><strong>Última observación de ${esc(lastObservation.by)}</strong><br>${esc(lastObservation.note)}</p>` : ""}
       ${!advisor && route.status === "propuesta" ? `<form class="form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><label>Observaciones<textarea name="note" rows="2" maxlength="500"></textarea></label>
@@ -262,34 +286,38 @@ function fieldRoute(route, customers) {
     </section>
     <section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2>
       ${fieldMapActions()}</header>
-      <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldCoordinates(route.points)))}">
-        <div data-field-track-drawing>${fieldTrackMarkup(route.points)}</div>
+      <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldRouteTrack(route)))}"
+        data-field-exact-end="${Boolean(route.gpsAtFinish)}"
+        data-field-stop-revision="${esc(route.history.at(-1)?.at)}">
+        <div data-field-track-drawing>${fieldTrackMarkup(route.points, route.mapStops)}</div>
         <div class="field-map-viewport" data-map-canvas role="region" aria-label="Recorrido GPS sobre el mapa de calles" hidden></div>
         <p class="panel-meta field-track-summary" data-map-status role="status"></p>
         <ul class="field-map-legend" data-map-legend aria-label="Leyenda del recorrido" hidden>
           <li class="field-map-start">Inicio</li>
-          <li class="field-map-end">${active ? "Última posición" : "Fin"}</li>
+          <li class="field-map-stop" data-map-stop-legend hidden>Paradas</li>
+          <li class="field-map-end">${route.gpsAtFinish ? "Fin" : "Última posición registrada"}</li>
         </ul>
         <p class="panel-meta field-track-summary" data-field-track-summary>${fieldTrackSummary(route.points)}</p>
         ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Compartir ubicación</button></form>
           <p class="panel-meta">Mantén Vinicius Rutas en primer plano para registrar el recorrido.</p>
           <p class="panel-meta" data-field-gps-status role="status"></p>` : ""}
       </div>
-    </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small>${fieldCount(route.stops.length, "sede programada", "sedes programadas")}</small></header>
-      <div class="panel-list panel-record-list">${stops || fieldEmpty(advisor ? "Agrega las sedes que vas a visitar." : "Esta ruta aún no tiene paradas programadas.")}</div>
-      ${advisor && route.status !== "finalizada" ? sites.length ? `<form class="form field-form panel-subform" data-form="field-route-action" data-id="${esc(route.id)}"><input type="hidden" name="action" value="agregar-parada"><label>Sede<select name="siteId" required>${sites.map((site) => fieldOption(site.id, `${site.name} · ${fieldLocationLabel(site)} · ${site.address}`)).join("")}</select></label><div class="panel-form-actions"><button class="btn ghost" type="submit">Agregar parada</button></div></form>` : `<div class="panel-subform"><a class="panel-crumb" href="#/panel/clientes">Registrar una sede en Clientes →</a></div>` : ""}
+    </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small data-field-stop-count>${fieldCount(fieldRouteStopCount(route), "parada registrada", "paradas registradas")}</small></header>
+      ${advisor && active ? fieldStopForm(route, customers) : ""}
+      <div class="panel-list panel-record-list" data-field-stop-records>${fieldStopRecords(route, advisor, active)}</div>
     </section><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
       ${route.history.slice().reverse().map((event) => `<li><strong>${FIELD_ACTIONS[event.action]}</strong><small>${fieldDate(event.at)} · ${esc(event.by)}</small>${event.note ? `<span>${esc(event.note)}</span>` : ""}</li>`).join("")}</ol></details></div>`;
   return adminShell(fieldLocationLabel(route), body, {
     back: { href: "#/panel/rutas", label: "Rutas de entrega" },
     description: `${route.kind === "ciudad" ? "Ciudad" : "Municipio"} · ${route.advisorName}`,
-    actions: canStart ? fieldRouteAction(route, "iniciar", "Iniciar ruta", "", true) : canFinish ? fieldRouteAction(route, "finalizar", "Finalizar ruta") : "",
+    actions: canStart ? fieldRouteAction(route, "iniciar", "Iniciar ruta", "", true) : advisor && active ?
+      `<button type="button" class="btn" data-route-goto-stop>Registrar parada</button>${canFinish ? fieldRouteAction(route, "finalizar", "Finalizar ruta") : ""}` : "",
   });
 }
 
-function fieldSiteInputs() {
+function fieldSiteInputs(location = {}) {
   return `<label>Nombre comercial<input name="business" maxlength="100" required></label><label>Dirección<input name="address" maxlength="170" required></label>
-    ${fieldLocationInputs()}<label>Persona de contacto<input name="contact" maxlength="90"></label>`;
+    ${fieldLocationInputs(location)}<label>Persona de contacto<input name="contact" maxlength="90"></label>`;
 }
 
 function contactPreferences(customer = {}) {
@@ -325,15 +353,17 @@ function customerRows(customers, filtered) {
     fieldEmpty(filtered ? "No se encontraron clientes con esos filtros." : "Todavía no hay clientes registrados.");
 }
 
-function fieldCustomerRegistration() {
-  return adminShell("Registrar cliente", `<section class="panel-card"><form class="form" data-form="field-customer"><fieldset><legend>Datos del cliente</legend><div class="field-form">
+function fieldCustomerRegistration(route) {
+  const back = route ? fieldLink("rutas", route.id) : "#/panel/clientes";
+  const location = route ? { ...route, city: route.locality } : {};
+  return adminShell("Registrar cliente", `<section class="panel-card"><form class="form" data-form="field-customer" data-return-route="${esc(route?.id)}"><fieldset><legend>Datos del cliente</legend><div class="field-form">
       <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
       <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
       <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
-      </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs()}</div></fieldset>
+      </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs(location)}</div></fieldset>
       ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button>
-      <a class="btn ghost" href="#/panel/clientes">Cancelar</a></div></form></section>`, {
-    back: { href: "#/panel/clientes", label: "Clientes y sedes" },
+      <a class="btn ghost" href="${back}">Cancelar</a></div></form></section>`, {
+    back: { href: back, label: route ? "Volver a la ruta" : "Clientes y sedes" },
   });
 }
 
@@ -437,13 +467,18 @@ async function fieldView(tab, id) {
   if (tab === "usuarios") return fieldUsers((await api(FIELD_API + "/users")).users);
   if (tab === "cobros") return fieldReceivables(await api(FIELD_API + "/receivables"));
   if (tab === "clientes") {
-    if (id === "nuevo") return fieldCustomerRegistration();
+    if (id === "nuevo") {
+      const routeId = VM.qs.get("ruta");
+      const info = VM.user.role === "asesor" && /^[a-f0-9]{24}$/.test(routeId) ?
+        await api(fieldEndpoint("routes", routeId)).catch(() => null) : null;
+      return fieldCustomerRegistration(info?.route.status === "en_curso" ? info.route : null);
+    }
     return id ? fieldCustomer(await api(fieldEndpoint("customers", id))) :
       fieldCustomers(await api(FIELD_API + "/customers?" + fieldCustomerQuery));
   }
   if (!id) {
-    const { routes, sites } = await api(FIELD_API + "/routes");
-    return fieldRoutes(routes, sites);
+    const { routes } = await api(FIELD_API + "/routes");
+    return fieldRoutes(routes);
   }
   const [{ route }, { customers }] = await Promise.all([api(fieldEndpoint("routes", id)),
     VM.user.role === "asesor" ? api(FIELD_API + "/customers") : { customers: [] }]);
@@ -467,7 +502,7 @@ function restoreFieldGps(id) {
   try { queue = JSON.parse(sessionStorage.getItem(cacheKey) || "[]"); } catch (_) { /* fresh route */ }
   const last = queue.at(-1);
   return { id, watch: null, cacheKey, queue, lastAt: last ? Date.parse(last.at) : 0,
-    last: last ? { latitude: last.lat, longitude: last.lng } : null, message: "Ubicación en pausa." };
+    last: last ? { latitude: last.lat, longitude: last.lng, accuracy: last.accuracy } : null, message: "Ubicación en pausa." };
 }
 
 function setFieldGpsStatus(state, message) {
@@ -564,6 +599,36 @@ function toggleFieldGps(id, startedAt) {
   startFieldGps(id, startedAt);
 }
 
+function fieldRoutePosition(id) {
+  return new Promise((resolve, reject) => {
+    const position = (coords) => ({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy });
+    function fallback() {
+      if (fieldGps?.id === id && fieldGps.last && Date.now() - fieldGps.lastAt <= 15000 && fieldGps.last.accuracy <= 100) {
+        resolve(position(fieldGps.last));
+      } else reject(new Error("No se obtuvo una ubicación GPS precisa. Activa la ubicación y vuelve a intentarlo."));
+    }
+    if (!navigator.geolocation || !window.isSecureContext) return fallback();
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      if (Number.isFinite(coords.accuracy) && coords.accuracy <= 100) resolve(position(coords));
+      else fallback();
+    }, fallback, { enableHighAccuracy: true, maximumAge: 0, timeout: 7000 });
+  });
+}
+
+async function rememberFieldStart(id) {
+  const gps = fieldGps;
+  if (gps?.id !== id || gps.lastAt) return;
+  try {
+    const point = await fieldRoutePosition(id);
+    if (gps !== fieldGps || gps?.id !== id || gps.closing || gps.watch == null || gps.lastAt) return;
+    gps.lastAt = Date.now();
+    gps.last = { latitude: point.lat, longitude: point.lng, accuracy: point.accuracy };
+    gps.queue.push({ ...point, id: crypto.randomUUID(), at: new Date(gps.lastAt).toISOString() });
+    cacheFieldGps(gps);
+    await flushFieldGps(gps);
+  } catch (_) { /* A later position from the GPS watch may be recorded. */ }
+}
+
 async function finishFieldRoute(id, endpoint, data) {
   const gps = fieldGps?.id === id ? fieldGps : restoreFieldGps(id);
   const wasSharing = gps.watch != null;
@@ -571,6 +636,8 @@ async function finishFieldRoute(id, endpoint, data) {
   pauseFieldGps(gps);
   setFieldGpsStatus(gps, "Guardando el recorrido antes de cerrar.");
   try {
+    const position = await fieldRoutePosition(id).catch(() => null);
+    if (position) data.position = position;
     if (gps.queue.length) {
       while (gps.queue.length) await flushFieldGps(gps);
     }
@@ -606,8 +673,8 @@ function mountFieldTrack() {
   const plot = document.querySelector("[data-field-track]");
   if (!plot) return;
   const id = plot.dataset.fieldTrack;
-  const coordinates = JSON.parse(plot.dataset.fieldPath);
-  fieldRouteMap = mountFieldRouteMap(plot, coordinates);
+  const track = JSON.parse(plot.dataset.fieldPath);
+  fieldRouteMap = mountFieldRouteMap(plot, track);
   if (plot.dataset.fieldActive !== "true") {
     if (fieldGps?.id === id) {
       pauseFieldGps(fieldGps);
@@ -616,6 +683,11 @@ function mountFieldTrack() {
     return;
   }
   const gpsForm = plot.querySelector('[data-form="field-gps"]');
+  const stopForm = document.querySelector('[data-form="field-route-stop"]');
+  if (VM.qs.has("sede") && stopForm?.elements.siteId.value) {
+    stopForm.scrollIntoView({ block: "center" });
+    stopForm.elements.kind.focus({ preventScroll: true });
+  }
   if (gpsForm && !fieldGps) {
     fieldGps = restoreFieldGps(id);
     navigator.permissions?.query({ name: "geolocation" }).then(({ state }) => {
@@ -624,7 +696,8 @@ function mountFieldTrack() {
       }
     }).catch(() => {});
   }
-  let pointCount = coordinates.length;
+  let pointCount = track.path.length;
+  let stopRevision = plot.dataset.fieldStopRevision;
   let syncing = false;
   if (fieldGps?.id === id) setFieldGpsStatus(fieldGps);
   fieldTrackPoll = setInterval(async () => {
@@ -635,13 +708,20 @@ function mountFieldTrack() {
       const { route } = await api(fieldEndpoint("routes", id));
       if (!plot.isConnected) return;
       if (route.status !== "en_curso") return render();
-      if (route.points.length > pointCount) {
+      const revision = route.history.at(-1)?.at;
+      if (route.points.length > pointCount || revision !== stopRevision) {
         pointCount = route.points.length;
-        plot.querySelector("[data-field-track-drawing]").innerHTML = fieldTrackMarkup(route.points);
+        plot.querySelector("[data-field-track-drawing]").innerHTML = fieldTrackMarkup(route.points, route.mapStops);
         plot.querySelector("[data-field-track-summary]").textContent = fieldTrackSummary(route.points);
-        fieldRouteMap?.update(fieldCoordinates(route.points));
+        fieldRouteMap?.update(fieldRouteTrack(route));
         const distance = document.querySelector("[data-field-distance]");
         if (distance) distance.textContent = fieldDistance(route.distanceMeters);
+      }
+      if (revision !== stopRevision) {
+        stopRevision = revision;
+        document.querySelector("[data-field-stop-records]").innerHTML = fieldStopRecords(route, Boolean(gpsForm), true);
+        document.querySelector("[data-field-stop-count]").textContent = fieldCount(fieldRouteStopCount(route), "parada registrada", "paradas registradas");
+        document.querySelector("[data-field-deliveries]").textContent = fieldRouteDeliveryCount(route);
       }
     } catch (error) {
       if (plot.isConnected && (error.status === 401 || error.status === 403)) render();
@@ -742,13 +822,28 @@ async function submitFieldForm(form, data, submitter) {
   } else if (kind === "field-password") {
     endpoint = "/api/auth/password";
     data = { current: form.elements.current.value, next: form.elements.next.value };
-  } else if (kind === "field-route-proposal" || kind === "field-route-action") {
+  } else if (kind === "field-route-proposal" || kind === "field-route-action" || kind === "field-route-stop") {
     endpoint = id ? fieldEndpoint("routes", id) : FIELD_API + "/routes";
     if (id) method = "PATCH";
     if (kind === "field-route-proposal") {
       data.estimateMinutes = Number(data.estimateMinutes);
       if (id) data.action = "reenviar";
-    } else data.action ||= submitter?.value;
+    } else if (kind === "field-route-stop") {
+      const signature = JSON.stringify(data);
+      if (form.fieldStopKey?.signature !== signature) {
+        const button = submitter || form.querySelector('button[type="submit"]');
+        button.textContent = "Buscando ubicación…";
+        try {
+          form.fieldStopKey = { signature, id: crypto.randomUUID(), position: await fieldRoutePosition(id) };
+        } finally {
+          button.textContent = "Guardar parada con GPS";
+        }
+      }
+      data = { ...data, action: "marcar-parada", requestId: form.fieldStopKey.id, position: form.fieldStopKey.position };
+    } else {
+      data.action ||= submitter?.value;
+      if (data.action === "entrega") data.position = await fieldRoutePosition(id).catch(() => null);
+    }
   } else if (kind === "field-calendar-link") {
     endpoint = FIELD_API + "/receivables/calendar";
     data.enabled = data.enabled === "true";
@@ -785,10 +880,19 @@ async function submitFieldForm(form, data, submitter) {
     : await api(endpoint, { method, body: data });
   if (!form.isConnected) return;
   if (result.user?.id === VM.user?.id && result.user) VM.user = result.user;
-  const destination = !id && result.route ? fieldLink("rutas", result.route.id) :
+  let destination = !id && result.route ? fieldLink("rutas", result.route.id) :
     !id && result.customer ? fieldLink("clientes", result.customer.id) : "";
+  if (kind === "field-customer" && form.dataset.returnRoute && result.customer?.sites[0]) {
+    destination = fieldLink("rutas", form.dataset.returnRoute) + "?sede=" + encodeURIComponent(result.customer.sites[0].id);
+  }
   if (data.action === "iniciar" && result.route) {
-    try { startFieldGps(result.route.id, Date.parse(result.route.startedAt)); } catch (error) { toast(error.message); }
+    try {
+      startFieldGps(result.route.id, Date.parse(result.route.startedAt));
+      rememberFieldStart(result.route.id);
+    } catch (error) { toast(error.message); }
+  }
+  if (kind === "field-route-stop" && VM.qs.has("sede")) {
+    history.replaceState(null, "", fieldLink("rutas", id));
   }
   toast("Cambios guardados");
   if (destination) location.hash = destination;
@@ -809,19 +913,10 @@ document.addEventListener("change", (event) => {
     form.querySelector('[value="apply"]').hidden = true;
     form.querySelector("[data-field-import-result]").replaceChildren();
   }
-  if (control.matches("[data-route-site]")) {
-    const option = control.selectedOptions[0];
-    if (option.value) {
-      form.elements.locality.value = option.dataset.locality;
-      for (const key of ["department", "zone"]) {
-        const select = form.elements[key];
-        const value = option.dataset[key];
-        if (value && ![...select.options].some((item) => item.value === value)) select.add(new Option(value, value));
-        select.value = value;
-      }
-      form.elements.kind.value = option.dataset.kind;
-      form.elements.kind.dispatchEvent(new Event("change", { bubbles: true }));
-    }
+  if (control.matches("[data-route-stop-kind]")) {
+    const site = form.elements.siteId;
+    site.closest("[data-stop-site]").hidden = site.disabled = control.value === "normal";
+    site.required = !site.disabled;
   }
   if (control.matches("[data-location-kind]")) {
     const zoned = control.value === "ciudad-zona";
@@ -852,6 +947,13 @@ document.addEventListener("change", (event) => {
 document.addEventListener("click", (event) => {
   const menu = document.querySelector(".panel-mobile-nav[open]");
   if (menu && !menu.contains(event.target)) menu.open = false;
+
+  if (event.target.closest("[data-route-goto-stop]")) {
+    const form = document.querySelector('[data-form="field-route-stop"]');
+    form.scrollIntoView({ block: "center" });
+    form.elements.kind.focus({ preventScroll: true });
+    return;
+  }
 
   const disclosure = event.target.closest("[data-panel-open], [data-panel-close]");
   if (disclosure) {

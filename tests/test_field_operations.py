@@ -125,6 +125,7 @@ class FieldOperationsTests(unittest.TestCase):
         data, _ = self.request("PATCH", endpoint, self.advisor, {"action": "finalizar"})
         self.assertEqual(data["route"]["status"], "finalizada")
         self.assertEqual(data["route"]["deliveredCount"], 1)
+        self.assertEqual(data["route"]["mapStops"][0]["lat"], 3.44)
         self.assertGreaterEqual(data["route"]["actualSeconds"], 0)
         self.request("POST", endpoint + "/points", self.advisor, {"points": [{**pos, "id": "punto-02"}]}, 409)
         self.request("GET", endpoint, self.admin)
@@ -201,6 +202,41 @@ class FieldOperationsTests(unittest.TestCase):
         data, _ = self.request("PATCH", path, self.advisor, {"action": "finalizar"})
         self.assertGreater(data["route"]["distanceMeters"], 20)
         self.assertGreaterEqual(data["route"]["actualSeconds"], 0)
+
+    def test_active_route_records_unplanned_stops_and_exact_close(self):
+        path = "/api/operations/routes"
+        draft = {"kind": "pueblo", "department": "Valle del Cauca", "locality": "Dagua", "estimateMinutes": 25}
+        endpoint = path + "/" + self.request("POST", path, self.advisor, draft, 201)[0]["route"]["id"]
+        stop = {"action": "marcar-parada", "kind": "normal", "requestId": "parada-1",
+                "position": {"lat": 3.441, "lng": -76.531, "accuracy": 9}}
+        self.request("PATCH", endpoint, self.advisor, stop, 409)
+        self.request("PATCH", endpoint, self.admin, {"action": "aprobar"})
+        self.request("PATCH", endpoint, self.advisor, {"action": "iniciar"})
+        origin = {"id": "inicio", "lat": 3.44, "lng": -76.53, "at": datetime.now(timezone.utc).isoformat()}
+        self.request("POST", endpoint + "/points", self.advisor, {"points": [origin]})
+        self.request("PATCH", endpoint, self.advisor, {**stop, "position": None}, 400)
+        self.request("PATCH", endpoint, self.admin, stop, 403)
+        for _ in range(2):
+            data = self.request("PATCH", endpoint, self.advisor, stop)[0]["route"]
+            self.assertEqual(len(data["stops"]), 1)
+            self.assertEqual(data["deliveredCount"], 0)
+        close = {"lat": 3.442, "lng": -76.532, "accuracy": 6}
+        final = self.request("PATCH", endpoint, self.advisor, {"action": "finalizar", "position": close})[0]["route"]
+        self.assertTrue(final["gpsAtFinish"])
+        self.assertEqual([point["lat"] for point in final["points"]], [3.44, 3.441, 3.442])
+        self.assertEqual([(item["name"], item["lat"]) for item in final["mapStops"]], [("Parada normal", 3.441)])
+        self.request("PATCH", endpoint, self.advisor, {**stop, "requestId": "parada-despues"}, 409)
+
+        second = path + "/" + self.request("POST", path, self.advisor, draft, 201)[0]["route"]["id"]
+        self.request("PATCH", second, self.admin, {"action": "aprobar"})
+        self.request("PATCH", second, self.advisor, {"action": "iniciar"})
+        site = self.create_customer()["sites"][0]
+        payload = {**stop, "kind": "entrega", "siteId": site["id"]}
+        self.request("PATCH", second, self.advisor, payload)
+        again = self.request("PATCH", second, self.advisor, {**payload, "requestId": "parada-2"})[0]["route"]
+        self.assertEqual(again["deliveredCount"], 2)
+        self.assertEqual([item["siteId"] for item in again["stops"]], [site["id"]] * 2)
+        self.assertEqual([item["name"] for item in again["mapStops"]], [site["name"]] * 2)
 
     def test_excel_preview_import_export_and_email_search(self):
         from openpyxl import Workbook, load_workbook
