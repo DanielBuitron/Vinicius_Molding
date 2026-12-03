@@ -298,6 +298,10 @@ class WhatsAppTests(unittest.TestCase):
             blue = server.wa_bot_answer("Foto de la patillera azul sin la caja", products, phone, shown["productId"])
             self.assertEqual(blue["media"][0]["path"], str(product_photos.whatsapp_image(
                 front.with_name("patillera-azul-frente.webp"), Path(folder))))
+            yellow = server.wa_bot_answer("Quiero ver la patillera amarilla", products, phone)
+            self.assertEqual(yellow["productId"], "patillera-amarilla")
+            self.assertEqual(yellow["media"][0]["path"], str(product_photos.whatsapp_image(
+                front.with_name("patillera-amarilla-frente.webp"), Path(folder))))
             consult = server.wa_bot_answer("Me llevo esa", products, phone, again["productId"])
             self.assertIn("confirmarte el precio de Patillera Plateada", consult["reply"])
             self.assertEqual(consult["cart"], [])
@@ -308,6 +312,43 @@ class WhatsAppTests(unittest.TestCase):
             exceeded = server.wa_bot_answer("Agrégala", [stocked, *products], phone, again["productId"], offer["cart"])
             self.assertIn("no hay más unidades", exceeded["reply"])
             self.assertEqual(exceeded["cart"], offer["cart"])
+
+    def test_variant_families_show_labeled_photos_and_remember_the_selection_context(self):
+        products = server.SEED_PRODUCTS
+        phone = "0000000000"
+        cases = (
+            ("patilleras", "Colores de patillera", ("Amarilla", "Azul", "Plateada"),
+             "la amarilla", "patillera-amarilla"),
+            ("muéstrame los cuadros", "Diseños de cuadro redondo", ("Barbershop", "Closed"),
+             "muéstrame el diseño Closed", "cuadro-redondo-closed"),
+            ("tapetes", "Diseños de tapete", ("Tijeras", "Barber", "Barbershop"),
+             "el Barbershop", "tapete-sin-iman-barbershop"),
+            ("tapetes magnéticos", "Diseños de tapete", ("Tijeras", "Barber"),
+             "el de tijeras", "tapete-con-iman-tijeras"),
+        )
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"):
+            for question, title, options, choice, expected_id in cases:
+                with self.subTest(question=question):
+                    shown = server.wa_bot_answer(question, products, phone, "cera-brillo")
+                    self.assertIn(title, shown["reply"])
+                    self.assertIsNone(shown["productId"])
+                    self.assertEqual(len(shown["media"]), len(options))
+                    for media, option in zip(shown["media"], options):
+                        self.assertIn(option, media["caption"])
+                        self.assertIn(option, shown["reply"])
+                    chat = {"lastProductId": "cera-brillo"}
+                    server.wa_remember_bot_selection(chat, shown)
+                    selected = server.wa_bot_answer(choice, products, phone, chat["lastProductId"],
+                                                    last_variant_family=chat["lastVariantFamily"])
+                    self.assertEqual(selected["productId"], expected_id)
+                    self.assertEqual(len(selected["media"]), 1)
+                    ambiguous = server.wa_bot_answer("Quiero comprar ese", products, phone,
+                                                     last_variant_family=chat["lastVariantFamily"])
+                    self.assertFalse(ambiguous["cart"])
+            inactive = {"id": "patillera-azul", "name": "Patillera Azul", "active": False}
+            visible = server.wa_bot_answer("patilleras", [*products, inactive], phone)
+            self.assertNotIn("Azul", visible["reply"])
+            self.assertEqual(len(visible["media"]), 2)
 
     def test_price_clarifies_ambiguous_products_and_missing_price(self):
         products = [*server.SEED_PRODUCTS, {"id": "tonico-23", "name": "Tónico minoxidil 23%", "price": 0}]

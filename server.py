@@ -1147,15 +1147,11 @@ def wa_products_in_category(products, category):
     return [item for item in (products or []) if item.get("category") == category and item.get("active", True)]
 
 
-def wa_list_products(products, title="Estos son"):
+def wa_list_products(products, title="Estos son", prompt="¿De cuál te mando foto o te agrego una?"):
     lines = [title + ":"]
     for item in products:
-        lines.append("• %s · %s · %s" % (
-            item.get("name") or "",
-            item.get("size") or "",
-            wa_catalog_price(item),
-        ))
-    lines.append("¿De cuál te mando foto o te agrego una?")
+        lines.append("• " + " · ".join(filter(None, (item.get("name"), item.get("size"), wa_catalog_price(item)))))
+    lines.append(prompt)
     return "\n".join(lines)
 
 
@@ -1244,23 +1240,72 @@ WA_CATALOG_ALIASES = {
     "splash": ("splash", "body splash"),
     "shaving-gel": ("shaving gel", "gel de afeitar"),
     "ducha-intima": ("baño íntimo", "bano intimo", "jabon intimo", "ducha intima"),
-    "patillera-plateada": ("patillera plata", "patillera gris", "recortadora plateada"),
-    "patillera-azul": ("recortadora azul",),
-    "patillera-amarilla": ("patillera amarilla neon", "recortadora amarilla"),
+    "patillera-plateada": ("patillera plata", "patillera gris", "recortadora plateada", "patilleras plateadas"),
+    "patillera-azul": ("recortadora azul", "patilleras azules"),
+    "patillera-amarilla": ("patillera amarilla neon", "recortadora amarilla", "patilleras amarillas"),
+    "cuadro-redondo-barbershop": ("cuadro barbershop", "cuadro diseno barbershop"),
+    "cuadro-redondo-closed": ("cuadro closed", "cuadro diseno closed"),
+    "tapete-con-iman-tijeras": ("tapete tijeras", "tapete diseno tijeras", "tapete magnetico tijeras"),
+    "tapete-con-iman-barber": ("tapete barber", "tapete diseno barber", "tapete magnetico barber"),
+    "tapete-sin-iman-barbershop": ("tapete barbershop", "tapete diseno barbershop", "tapete sin iman"),
 }
 
 
-WA_TRIMMER_MODELS = {f"patillera-{color.lower()}": color for color in ("Plateada", "Azul", "Amarilla")}
+# Match the variant IDs in web/js/catalog-accessories.js, including consultation-only options.
+WA_ACCESSORY_FAMILIES = {
+    "patillera": (r"\b(patilleras?|recortadoras?)\b", "Colores de patillera", "¿Qué color te interesa?", {
+        "patillera-amarilla": ("Patillera Amarilla", "amarilla", "amarilla neon"),
+        "patillera-azul": ("Patillera Azul", "azul"),
+        "patillera-plateada": ("Patillera Plateada", "plateada", "plata", "gris"),
+    }),
+    "tapete": (r"\btapetes?\b", "Diseños de tapete", "¿Qué diseño te interesa?", {
+        "tapete-con-iman-tijeras": ("Tapete magnético · Diseño Tijeras", "tijeras"),
+        "tapete-con-iman-barber": ("Tapete magnético · Diseño Barber", "barber"),
+        "tapete-sin-iman-barbershop": ("Tapete sin imán · Diseño Barbershop", "barbershop", "sin iman"),
+    }),
+    "cuadro": (r"\bcuadros?\b", "Diseños de cuadro redondo", "¿Qué diseño te interesa?", {
+        "cuadro-redondo-barbershop": ("Cuadro redondo · Diseño Barbershop", "barbershop"),
+        "cuadro-redondo-closed": ("Cuadro redondo · Diseño Closed", "closed"),
+    }),
+}
+WA_VARIANT_FAMILY = {pid: family for family, (_, _, _, models) in WA_ACCESSORY_FAMILIES.items() for pid in models}
+WA_LEGACY_VARIANTS = {"patillera", "cuadros", "tapete-iman", "tapete-sin-iman"}
 
 
 def wa_bot_products(inventory):
     known = {item["id"] for item in inventory}
-    products = [item for item in inventory if item.get("active", True) and item["id"] != "patillera"]
+    products = [item for item in inventory if item.get("active", True) and item["id"] not in WA_LEGACY_VARIANTS]
     # The storefront also lists these models before an inventory record is created.
-    products.extend({"id": pid, "name": f"Patillera {color}", "category": "accesorios", "price": 0,
+    products.extend({"id": pid, "name": name, "category": "accesorios", "price": 0,
                      "image": f"assets/estudio/principales/{pid}.webp"}
-                    for pid, color in WA_TRIMMER_MODELS.items() if pid not in known)
+                    for _, _, _, variants in WA_ACCESSORY_FAMILIES.values()
+                    for pid, (name, *_) in variants.items() if pid not in known)
     return products
+
+
+def wa_expand_variant_choice(q, family):
+    if family not in WA_ACCESSORY_FAMILIES:
+        return q
+    for pid, (_, *aliases) in WA_ACCESSORY_FAMILIES[family][3].items():
+        pattern = "|".join(map(re.escape, aliases))
+        choice = re.fullmatch(
+            r"(?P<lead>(?:(?:quiero|quisiera|ver|me|muestra|manda|envia|foto|de|del|la|el|diseno|color|"
+            r"agrega(?:r|me)?|anade|comprar|llevo|cuanto|cuesta|vale|precio|tienen|y|un[ao]?|dos|tres|\d+|"
+            r"patillera|recortadora|tapete|magnetico|con iman|sin iman|cuadro(?: redondo)?)\s+)*)"
+            rf"(?:{pattern})(?P<tail> (?:por favor|sin caja))?", q)
+        if choice:
+            return f"{choice['lead']}{wa_norm(pid)}{choice['tail'] or ''}"
+    return q
+
+
+def wa_variant_options(q, products, family):
+    if not family:
+        return []
+    by_id = {product["id"]: product for product in products}
+    ids = WA_ACCESSORY_FAMILIES[family][3]
+    if family == "tapete" and "sin iman" not in q and re.search(r"\b(magnetic[oa]s?|(?:con|de) iman)\b", q):
+        ids = [pid for pid in ids if pid.startswith("tapete-con-iman-")]
+    return [by_id[pid] for pid in ids if pid in by_id]
 
 
 def wa_catalog_mentions(q, products):
@@ -1286,8 +1331,6 @@ def wa_catalog_matches(q, products):
 
 
 def wa_catalog_group(q, products, category):
-    if re.search(r"\b(patilleras?|recortadoras?)\b", q):
-        return [product for product in products if product["id"] in WA_TRIMMER_MODELS]
     for pattern, title in ((r"\b(champus?|shampoos?)\b", "shampoo"), (r"\btonicos?\b", "tonico"),
                            (r"\bceras?\b", "cera")):
         if re.search(pattern, q):
@@ -1726,21 +1769,21 @@ WA_UNBOXED_ALTERNATIVES = {
     "soplador": ("assets/estudio/detalles/soplador-perfil.webp",),
     "soplador-200w": ("assets/estudio/detalles/soplador-perfil.webp",),
     "porta-cuallero": ("assets/estudio/detalles/porta-cuallero-inclinado.webp",),
-    "tapete-iman": ("assets/estudio/detalles/tapete-tijeras-real.webp",),
-    "tapete-sin-iman": ("assets/estudio/detalles/tapete-barbershop-real.webp",),
-    "cuadros": ("assets/estudio/principales/cuadro-redondo-closed.webp",),
 }
 
 
 def wa_product_photo_paths(product):
     pid = product["id"]
+    family = WA_VARIANT_FAMILY.get(pid)
     views = ("detalle-real", "envase-cerrado", "frente", "tres-cuartos", "reverso")
     if pid == "shampoo-proteccion":
         views = ("tres-cuartos", "reverso")  # This product's catalog front also includes the box.
     photographed = [f"{WA_PHOTO_DIR}/{pid}-{view}.webp" for view in views]
     unboxed = (*WA_UNBOXED_ALTERNATIVES.get(pid, ()), *photographed)
+    if family in ("tapete", "cuadro"):
+        unboxed += (f"assets/estudio/principales/{pid}.webp",)
     paths = [path for path in unboxed if (WEB / path).is_file()]
-    if paths or pid in WA_TRIMMER_MODELS:
+    if paths or family == "patillera":
         return paths
     album = product.get("photos")
     candidates = [product.get("image"), *(album if isinstance(album, list) else [])]
@@ -1776,7 +1819,7 @@ def wa_attach_product_image(result, product, reply=None, question=""):
     multiple = bool(re.search(r"\b(fotos|imagenes|otras|angulos)\b", question))
     if requested:
         photos = [f"{WA_PHOTO_DIR}/{product['id']}-{angle}.webp" for angle in requested]
-        if product["id"] in WA_TRIMMER_MODELS and requested[0] == "en-caja":
+        if WA_VARIANT_FAMILY.get(product["id"]) == "patillera" and requested[0] == "en-caja":
             photos.append(f"assets/estudio/principales/{product['id']}.webp")
     else:
         photos = wa_product_photo_paths(product)
@@ -1871,7 +1914,14 @@ def wa_revoke_campaign_consent(store, phone):
             customer["allowWhatsAppCampaigns"] = False
 
 
-def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name=""):
+def wa_remember_bot_selection(chat, answer):
+    selected = answer["productId"]
+    if "variantFamily" in answer or selected != chat.get("lastProductId"):
+        chat["lastVariantFamily"] = answer.get("variantFamily")
+    chat["lastProductId"] = selected
+
+
+def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, customer_name="", last_variant_family=None):
     q = wa_norm(text)
     greeting = r"^(hola|buenas tardes|buenas noches|buenos dias|buen dia|buenas|hey|hi)\b"
     remainder = re.sub(greeting, "", q, count=1).strip()
@@ -1898,6 +1948,11 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
                 wa_cart_options(result)
             return result
         q = {"confirm": "confirmar pedido", "cancel": "cancelar pedido", "correct": "corregir"}[action[1]]
+    remembered_family = last_variant_family or WA_VARIANT_FAMILY.get(last_product_id)
+    family = next((key for key, (pattern, _, _, _) in WA_ACCESSORY_FAMILIES.items() if re.search(pattern, q)), None)
+    if not family and remembered_family in WA_ACCESSORY_FAMILIES and re.search(r"\b(colores|disenos|modelos|opciones)\b", q):
+        family = remembered_family
+    q = wa_expand_variant_choice(q, family or remembered_family)
     category = wa_match_category(q)
     unboxed = bool(re.search(WA_UNBOXED_REQUEST, q))
     unboxed_followup = unboxed and not re.sub(
@@ -1913,7 +1968,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         "catalogo" in q
         or "todo el catalogo" in q
         or (("ver todo" in q or "muestra todo" in q) and "cotiz" not in q)
-    ) and "cotiz" not in q
+    ) and "cotiz" not in q and not family
     wants_image = unboxed or bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", browse_text))
     retry_image = any(k in q for k in (
         "no veo", "no me llega", "no llego", "no llega", "sin foto",
@@ -2022,6 +2077,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if wants_catalog or (wants_pdf and "catalogo" in q):
         result["openShop"] = True
         result["productId"] = None
+        result["variantFamily"] = None
         result["reply"] = "Aquí tienes el catálogo de Vinicius Molding."
         result["actions"] = WA_ADVISOR_ACTION
         return result
@@ -2031,6 +2087,14 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         result["reply"] = store_reply
         return result
     matches = wa_catalog_matches(q, products)
+    if family and not matches:
+        options = wa_variant_options(q, products, family)
+        _, title, prompt, _ = WA_ACCESSORY_FAMILIES[family]
+        result.update(productId=None, variantFamily=family,
+                      reply=wa_list_products(options, title, prompt) if options else "Por ahora no hay opciones de ese producto.")
+        if not asks_price:
+            wa_attach_category_gallery(result, options)
+        return result
     group = wa_catalog_group(q, products, category)
     target = matches[0] if len(matches) == 1 else None
     if not matches and not group and re.search(r"\bl(?:as|os) caras\b", q):
@@ -2056,7 +2120,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if asks_advice and not asks_price:
         if len(matches) > 1:
             result["reply"] = wa_list_products(matches, "Hay varias presentaciones")
-            result["productId"] = None
+            result.update(productId=None, variantFamily=None)
             return result
         result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None)
         if selected:
@@ -2078,6 +2142,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         if options:
             result["reply"] = wa_list_products(options, "Estas son las opciones del catálogo")
             result["productId"] = options[0]["id"] if len(options) == 1 else None
+            result["variantFamily"] = family
             if photo_request and not re.search(r"\b(una|la) foto (?:del?|de la)\b", q):
                 wa_attach_category_gallery(result, options)
         elif asks_price and wants_list:
@@ -2092,7 +2157,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             wa_update_cart(result, items, add=explicit_add)
         elif matches or group:
             result.update(reply=wa_list_products(matches or group, "Dime cuál quieres agregar y cuántas unidades"),
-                          productId=None)
+                          productId=None, variantFamily=family)
         else:
             result["reply"] = "¿Qué producto y cuántas unidades quieres agregar al carrito?"
         return result
@@ -2103,7 +2168,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
 
     if matches or group:
         result["reply"] = wa_list_products(matches or group)
-        result["productId"] = None
+        result.update(productId=None, variantFamily=family)
         return result
 
     if any(k in q for k in ("envio", "entrega", "domicilio", "cali")) and "enviar" not in q:
@@ -3642,13 +3707,13 @@ class Handler(BaseHTTPRequestHandler):
                     chat.get("lastProductId"),
                     chat.get("cart") or [],
                     chat.get("name") or name,
+                    chat.get("lastVariantFamily"),
                 )
                 reply = answer.get("reply") or ""
                 media = answer.get("media") or []
                 actions = answer.get("actions") or []
                 model_facts = answer.get("modelFacts")
-                if "productId" in answer:
-                    chat["lastProductId"] = answer.get("productId")
+                wa_remember_bot_selection(chat, answer)
                 if "cart" in answer:
                     chat["cart"] = answer.get("cart") or []
                 if answer.get("openShop"):
@@ -3783,9 +3848,9 @@ class Handler(BaseHTTPRequestHandler):
                                 chat.get("lastProductId"),
                                 chat.get("cart") or [],
                                 chat.get("name") or "",
+                                chat.get("lastVariantFamily"),
                             )
-                            if "productId" in answer:
-                                chat["lastProductId"] = answer.get("productId")
+                            wa_remember_bot_selection(chat, answer)
                             if "cart" in answer:
                                 chat["cart"] = answer.get("cart") or []
                             if answer.get("quoteRef"):
