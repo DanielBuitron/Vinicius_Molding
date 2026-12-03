@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import unicodedata
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 
@@ -365,6 +366,35 @@ def add_points(route, actor, body):
 def phone_key(value):
     digits = re.sub(r"[^0-9]", "", value)
     return digits[2:] if len(digits) == 12 and digits.startswith("57") else digits
+
+
+def search_customers(customers, search, document_type):
+    def folded(value):
+        letters = unicodedata.normalize("NFKD", value.casefold())
+        return " ".join("".join(letter for letter in letters if not unicodedata.combining(letter)).split())
+
+    query = folded(search or "")
+    digits = re.sub(r"\D", "", query) if re.fullmatch(r"[0-9+().\s-]+", query) else ""
+    tokens = query.split()
+    exact, partial = [], []
+    for row in customers:
+        if document_type and row["documentType"] != document_type:
+            continue
+        if not query:
+            partial.append(row)
+            continue
+        name = folded(row["name"])
+        document = folded(row["document"])
+        email = folded(row.get("email") or "")
+        phones = ()
+        if digits:
+            national = phone_key(row["phone"])
+            phones = (national, "57" + national) if len(national) == 10 and national.startswith("3") else (national,)
+        if query in (name, document, email) or digits in phones:
+            exact.append(row)
+        elif query in document or query in email or any(digits in number for number in phones) or all(token in name for token in tokens):
+            partial.append(row)
+    return exact + partial
 
 
 def customer_site(body):

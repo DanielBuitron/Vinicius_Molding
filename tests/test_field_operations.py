@@ -303,6 +303,37 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual(book.active[2][headers.index("Departamento")].value, "Valle del Cauca")
         book.close()
 
+    def test_live_directory_filters_and_exports_only_selected_customers(self):
+        from openpyxl import load_workbook
+
+        path = "/api/operations/customers"
+        base = {"documentType": "CC", "address": "Calle Demo", "city": "Cali", "business": "Sede de prueba"}
+        first = self.request("POST", path, self.advisor, {**base, "name": "Ángela Vásquez", "document": "00042010",
+                             "phone": "+57 3131234567", "email": "uno@example.invalid"}, 201)[0]["customer"]
+        second = self.request("POST", path, self.other, {**base, "name": "Ángela Díaz", "document": "00042011",
+                              "documentType": "CE", "phone": "3141234567", "email": "dos@example.invalid"}, 201)[0]["customer"]
+        third = self.request("POST", path, self.advisor, {**base, "name": "Álvaro Santos", "document": "00042012",
+                             "phone": "3151234567"}, 201)[0]["customer"]
+        for query, matches in (
+            ("q=angela+vasq", [first]), ("q=0004201&type=CE", [second]),
+            ("q=%2B57+313123", [first]), ("q=314123", [second]), ("q=UNO%40exam", [first]),
+        ):
+            with self.subTest(query=query):
+                result = self.request("GET", f"{path}?{query}", self.advisor)[0]
+                self.assertEqual([row["id"] for row in result["customers"]], [row["id"] for row in matches])
+        selected = {"ids": [second["id"], first["id"], second["id"]]}
+        self.request("POST", path + "/export", data=selected, expected=401)
+        self.request("POST", path + "/export", self.advisor, selected, 404)
+        self.request("POST", path + "/export", self.advisor, {"ids": []}, 400)
+        result = self.request("POST", path + "/export", self.admin, selected)[0]
+        book = load_workbook(io.BytesIO(base64.b64decode(result["file"])), read_only=True)
+        try:
+            records = list(book.active.iter_rows(min_row=2, max_col=3, values_only=True))
+            self.assertEqual([row[2] for row in records], [second["document"], first["document"]])
+            self.assertNotIn(third["document"], {row[2] for row in records})
+        finally:
+            book.close()
+
     def test_campaign_media_upload_and_preview_use_admin_session(self):
         from PIL import Image
         sample = io.BytesIO()

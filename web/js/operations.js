@@ -27,6 +27,8 @@ const fieldOption = (value, label, selected = "") => `<option value="${esc(value
 const fieldLink = (tab, id) => `#/panel/${tab}/${encodeURIComponent(id)}`;
 const fieldCount = (count, singular, plural) => `${count} ${count === 1 ? singular : plural}`;
 let fieldCustomerQuery = new URLSearchParams();
+const fieldSelectedCustomers = new Set();
+const fieldHasCustomerFilter = () => Boolean(fieldCustomerQuery.get("q")?.trim() || fieldCustomerQuery.get("type"));
 
 function fieldDuration(seconds) {
   if (seconds < 60) return `${seconds} s`;
@@ -349,12 +351,11 @@ function contactPreferences(customer = {}) {
   </fieldset>`;
 }
 
-function fieldWorkbook() {
+function fieldImportWorkbook() {
   return `<details class="panel-card panel-disclosure">
-    <summary>Importar o exportar clientes con Excel</summary>
+    <summary>Importar clientes desde Excel</summary>
     <div class="field-actions panel-subform">
       <button class="btn ghost" type="button" data-field-xlsx="template">Descargar plantilla</button>
-      <button class="btn ghost" type="button" data-field-xlsx="export">Exportar clientes</button>
     </div>
     <form class="form panel-subform" data-form="field-import">
       <label>Archivo Excel<input type="file" name="workbook" accept=".xlsx" required></label>
@@ -367,36 +368,45 @@ function fieldWorkbook() {
   </details>`;
 }
 
-function customerRows(customers, filtered) {
-  return customers.map((customer) => `<a class="panel-row" href="${fieldLink("clientes", customer.id)}"><div class="panel-row-main">
-    <strong class="panel-row-title">${esc(customer.name)}</strong>
-    <small>${esc(customer.documentType)} ${esc(customer.document)} · ${esc(customer.phone)}${customer.email ? " · " + esc(customer.email) : ""}</small></div>
-    <div class="panel-row-end"><small>${fieldCount(customer.sites.length, "sede", "sedes")}</small></div></a>`).join("") ||
-    fieldEmpty(filtered ? "No se encontraron clientes con esos filtros." : "Todavía no hay clientes registrados.");
+function fieldDirectoryResults(customers) {
+  const exporting = fieldIsAdmin() && (customers.length || fieldSelectedCustomers.size);
+  return `<p class="panel-meta" role="status">${fieldCount(customers.length, "coincidencia", "coincidencias")}</p>
+    ${exporting ? `<div class="field-actions directory-export" aria-label="Exportar clientes a Excel">
+      ${customers.length ? '<button class="btn ghost small" type="button" data-field-select-matches>Seleccionar coincidencias</button>' : ""}
+      <small data-field-selection-count role="status">${fieldCount(fieldSelectedCustomers.size, "seleccionado", "seleccionados")}</small>
+      <button class="btn ghost small" type="button" data-field-clear-selection ${fieldSelectedCustomers.size ? "" : "disabled"}>Limpiar selección</button>
+      <button class="btn ghost small" type="button" data-field-xlsx="export" ${fieldSelectedCustomers.size ? "" : "disabled"}>Exportar selección a Excel</button>
+    </div>` : ""}
+    <div class="panel-list">${customers.map(customer => `<div class="panel-row directory-row">
+      ${exporting ? `<input type="checkbox" data-field-select-customer value="${esc(customer.id)}"
+        aria-label="Seleccionar ${esc(customer.name)}" ${fieldSelectedCustomers.has(customer.id) ? "checked" : ""}>` : ""}
+      <a class="panel-row-main" href="${fieldLink("clientes", customer.id)}"><strong class="panel-row-title">${esc(customer.name)}</strong>
+        <small>${esc(customer.documentType)} ${esc(customer.document)} · ${esc(customer.phone)}${customer.email ? " · " + esc(customer.email) : ""}</small></a>
+      <div class="panel-row-end"><small>${fieldCount(customer.sites.length, "sede", "sedes")}</small></div>
+    </div>`).join("") || fieldEmpty("No se encontraron clientes con esos filtros.")}</div>`;
 }
 
 function fieldCustomerRegistration(route) {
   const back = route ? fieldLink("rutas", route.id) : "#/panel/clientes";
   const location = route ? { ...route, city: route.locality } : {};
-  return adminShell("Registrar cliente", `<section class="panel-card"><form class="form" data-form="field-customer" data-return-route="${esc(route?.id)}"><fieldset><legend>Datos del cliente</legend><div class="field-form">
+  return adminShell("Registrar cliente", `<div class="panel-stack">${fieldImportWorkbook()}<section class="panel-card"><form class="form" data-form="field-customer" data-return-route="${esc(route?.id)}"><fieldset><legend>Datos del cliente</legend><div class="field-form">
       <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
       <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
       <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
       </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs(location)}</div></fieldset>
       ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button>
-      <a class="btn ghost" href="${back}">Cancelar</a></div></form></section>`, {
+      <a class="btn ghost" href="${back}">Cancelar</a></div></form></section></div>`, {
     back: { href: back, label: route ? "Volver a la ruta" : "Clientes y sedes" },
   });
 }
 
-function fieldCustomers(data) {
-  const filtered = fieldCustomerQuery.get("q") || fieldCustomerQuery.get("type");
-  return adminShell("Clientes y sedes", `${fieldIsAdmin() ? fieldWorkbook() : ""}
-    <section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2><small data-field-client-count>${fieldCount(data.customers.length, "cliente", "clientes")}</small></header>
-      <form class="form field-form panel-search" data-form="field-search"><label>Nombre, documento, celular o correo<input name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
+function fieldCustomers(customers) {
+  const filtered = fieldHasCustomerFilter();
+  return adminShell("Clientes y sedes", `<section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2></header>
+      <form class="form field-form panel-search directory-search" data-form="field-search" role="search" aria-label="Buscar clientes"><label>Nombre, documento, celular o correo<input type="search" name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
         <label>Tipo de documento<select name="type"><option value="">Todos</option>${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc, fieldCustomerQuery.get("type"))).join("")}</select></label>
-        <div class="panel-form-actions"><button class="btn ghost" type="submit">Buscar</button>${filtered ? `<button class="btn ghost" data-field-clear-search type="button">Limpiar</button>` : ""}</div></form>
-      <div class="panel-list" data-field-customers>${customerRows(data.customers, filtered)}</div></section>`, {
+        <button class="btn ghost" data-field-clear-search type="button" ${filtered ? "" : "hidden"}>Limpiar filtros</button></form>
+      <div data-field-customers ${filtered ? "" : "hidden"}>${filtered ? fieldDirectoryResults(customers) : ""}</div></section>`, {
     description: "Consulta los contactos, las sedes y el historial de cada cliente.",
     actions: '<a class="btn" href="#/panel/clientes/nuevo">Registrar cliente</a>',
   });
@@ -504,8 +514,9 @@ async function fieldView(tab, id) {
         await api(fieldEndpoint("routes", routeId)).catch(() => null) : null;
       return fieldCustomerRegistration(info?.route.status === "en_curso" ? info.route : null);
     }
-    return id ? fieldCustomer(await api(fieldEndpoint("customers", id))) :
-      fieldCustomers(await api(FIELD_API + "/customers?" + fieldCustomerQuery));
+    if (id) return fieldCustomer(await api(fieldEndpoint("customers", id)));
+    const data = fieldHasCustomerFilter() ? await api(FIELD_API + "/customers?" + fieldCustomerQuery) : { customers: [] };
+    return fieldCustomers(data.customers);
   }
   if (!id) {
     const { routes } = await api(FIELD_API + "/routes");
@@ -688,7 +699,10 @@ async function finishFieldRoute(id, endpoint, data) {
 }
 
 function leaveFieldRoute(parts) {
-  if (parts[0] !== "panel") fieldCustomerQuery = new URLSearchParams();
+  if (parts[0] !== "panel") {
+    fieldCustomerQuery = new URLSearchParams();
+    fieldSelectedCustomers.clear();
+  }
   if (fieldGps && parts[0] !== "panel") {
     const previous = fieldGps;
     pauseFieldGps(previous);
@@ -777,57 +791,111 @@ async function importFieldCustomers(form, submitter) {
   const result = await api(FIELD_API + "/customers/import", {
     method: "POST", body: { file: await fileBase64(file), preview },
   });
-  if (!form.isConnected) return;
+  if (!form.isConnected || form.elements.workbook.files[0] !== file) return;
   const panel = form.querySelector("[data-field-import-result]");
   const rowText = result.errors.slice(0, 12).map(row => `<li>Fila ${row.row}. ${esc(row.message)}</li>`).join("");
   panel.innerHTML = `<p>${fieldCount(result.accepted, preview ? "fila válida" : "cliente importado", preview ? "filas válidas" : "clientes importados")}.
     ${result.errors.length} con observaciones.</p>${rowText ? `<ul>${rowText}</ul>` : ""}`;
   form.querySelector('[value="apply"]').hidden = !preview || !result.accepted;
-  if (!preview) {
-    form.reset();
-    const search = document.querySelector('[data-form="field-search"]');
-    if (search) await filterFieldCustomers(search);
-  }
+  if (!preview) form.reset();
 }
 
 let fieldCustomerSearch;
-async function filterFieldCustomers(form) {
-  fieldCustomerQuery = new URLSearchParams(new FormData(form));
+let fieldSearchTimer;
+
+function filterFieldCustomers(form, debounce = false) {
+  clearTimeout(fieldSearchTimer);
   fieldCustomerSearch?.abort();
+  fieldCustomerQuery = new URLSearchParams(new FormData(form));
+  const active = fieldHasCustomerFilter();
+  const results = form.nextElementSibling;
+  form.querySelector("[data-field-clear-search]").hidden = !active;
+  results.hidden = !active;
+  if (!active) {
+    results.replaceChildren();
+    return;
+  }
   fieldCustomerSearch = new AbortController();
   const { signal } = fieldCustomerSearch;
-  const { customers } = await api(FIELD_API + "/customers?" + fieldCustomerQuery, { signal });
-  if (signal.aborted || !form.isConnected) return;
-  const filtered = fieldCustomerQuery.get("q") || fieldCustomerQuery.get("type");
-  document.querySelector("[data-field-customers]").innerHTML = customerRows(customers, filtered);
-  document.querySelector("[data-field-client-count]").textContent = fieldCount(customers.length, "cliente", "clientes");
+  const path = FIELD_API + "/customers?" + fieldCustomerQuery;
+  results.innerHTML = '<p class="panel-meta" role="status">Buscando coincidencias…</p>';
+  const load = async () => {
+    if (signal.aborted || !form.isConnected) return;
+    try {
+      const { customers } = await api(path, { signal });
+      if (!signal.aborted && form.isConnected) results.innerHTML = fieldDirectoryResults(customers);
+    } catch (error) {
+      if (!signal.aborted && form.isConnected) results.innerHTML = `<p class="panel-meta" role="alert">${esc(error.message)}</p>`;
+    }
+  };
+  if (debounce) fieldSearchTimer = setTimeout(load, 250);
+  else return load();
+}
+
+function syncFieldCustomerSelection(results) {
+  const checkboxes = [...results.querySelectorAll("[data-field-select-customer]")];
+  for (const box of checkboxes) box.checked = fieldSelectedCustomers.has(box.value);
+  const count = fieldSelectedCustomers.size;
+  results.querySelector(".directory-export").hidden = !checkboxes.length && !count;
+  results.querySelector("[data-field-selection-count]").textContent = fieldCount(count, "seleccionado", "seleccionados");
+  results.querySelector("[data-field-clear-selection]").disabled = !count;
+  const exportButton = results.querySelector('[data-field-xlsx="export"]');
+  exportButton.disabled = !count || exportButton.dataset.downloading === "true";
+  const selectButton = results.querySelector("[data-field-select-matches]");
+  if (selectButton) selectButton.disabled = checkboxes.every(box => box.checked);
 }
 
 async function downloadFieldCustomers(mode) {
-  const { file } = await api(FIELD_API + "/customers/" + mode);
+  const selection = [...fieldSelectedCustomers];
+  const exportOptions = mode === "export" ? { method: "POST", body: { ids: selection } } : undefined;
+  if (exportOptions && !selection.length) return;
+  const { file } = await api(FIELD_API + "/customers/" + mode, exportOptions);
   const content = Uint8Array.from(atob(file), (character) => character.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([content], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = mode === "template" ? "Plantilla clientes Vinicius.xlsx" : "Clientes Vinicius.xlsx";
+  link.download = mode === "template" ? "Plantilla clientes Vinicius.xlsx" : "Clientes seleccionados Vinicius.xlsx";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-let fieldSearchTimer;
 document.addEventListener("input", (event) => {
   const input = event.target;
-  if (!input.matches('[data-form="field-search"] [name="q"], [data-form="field-search"] [name="type"]')) return;
-  clearTimeout(fieldSearchTimer);
-  const form = input.form;
-  fieldSearchTimer = setTimeout(() => filterFieldCustomers(form).catch(error => {
-    if (error.name !== "AbortError") toast(error.message);
-  }), 320);
+  if (input.matches('[data-form="field-search"] [name="q"]') && !event.isComposing) filterFieldCustomers(input.form, true);
 });
 
-document.addEventListener("click", (event) => {
+document.addEventListener("change", (event) => {
+  const control = event.target;
+  if (control.matches('[data-form="field-search"] [name="type"]')) filterFieldCustomers(control.form);
+  if (!control.matches("[data-field-select-customer]")) return;
+  if (control.checked) fieldSelectedCustomers.add(control.value);
+  else fieldSelectedCustomers.delete(control.value);
+  syncFieldCustomerSelection(control.closest("[data-field-customers]"));
+});
+
+document.addEventListener("click", async (event) => {
+  const selection = event.target.closest("[data-field-select-matches], [data-field-clear-selection]");
+  if (selection) {
+    const results = selection.closest("[data-field-customers]");
+    if (selection.hasAttribute("data-field-clear-selection")) fieldSelectedCustomers.clear();
+    else for (const box of results.querySelectorAll("[data-field-select-customer]")) fieldSelectedCustomers.add(box.value);
+    syncFieldCustomerSelection(results);
+    return;
+  }
   const button = event.target.closest("[data-field-xlsx]");
-  if (button) downloadFieldCustomers(button.dataset.fieldXlsx).catch(error => toast(error.message));
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  button.dataset.downloading = "true";
+  try { await downloadFieldCustomers(button.dataset.fieldXlsx); }
+  catch (error) { toast(error.message); }
+  finally {
+    delete button.dataset.downloading;
+    if (button.isConnected) {
+      const results = button.closest("[data-field-customers]");
+      if (results) syncFieldCustomerSelection(results);
+      else button.disabled = false;
+    }
+  }
 });
 
 async function submitFieldForm(form, data, submitter) {
@@ -1022,8 +1090,11 @@ document.addEventListener("click", (event) => {
   }
 
   if (event.target.closest("[data-field-clear-search]")) {
-    fieldCustomerQuery = new URLSearchParams();
-    render();
+    const form = event.target.closest("form");
+    form.elements.q.value = "";
+    form.elements.type.value = "";
+    filterFieldCustomers(form);
+    form.elements.q.focus();
     return;
   }
 

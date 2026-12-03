@@ -3023,7 +3023,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) > 3 or (record_id == "") or (len(parts) == 3 and not resource):
                     raise operations.OperationError(404, "Ruta no encontrada.")
                 status, payload = self.field_resource(store, actor, method, section, record_id, resource, query, body)
-                if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) != ("campaigns", "media"):
+                if method in ("POST", "PATCH") and not payload.get("preview") and (section, record_id) not in (("campaigns", "media"), ("customers", "export")):
                     collection_changed = resource in ("orders", "deliveries", "payments", "schedule", "collection", "consignment")
                     if section == "routes":
                         action = body.get("action")
@@ -3138,21 +3138,21 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and record_id in ("template", "export") and not resource:
                 rows = [row for row in customers if operations.can_review_customer_activity(row, actor)] if record_id == "export" else []
                 return 200, {"file": client_workbook.export_customers(rows)}
+            if method == "POST" and record_id == "export" and not resource:
+                ids = body.get("ids")
+                if not isinstance(ids, list) or not ids or any(not isinstance(item, str) or not re.fullmatch(r"[a-f0-9]{24}", item) for item in ids):
+                    raise operations.OperationError(400, "Selecciona los clientes que quieres exportar.")
+                permitted = {row["id"]: row for row in customers if operations.can_review_customer_activity(row, actor)}
+                if any(item not in permitted for item in ids):
+                    raise operations.OperationError(404, "Alguno de los clientes seleccionados no está disponible para exportar.")
+                return 200, {"file": client_workbook.export_customers(permitted[item] for item in dict.fromkeys(ids))}
             if method == "POST" and record_id == "import" and not resource:
                 return 200, client_workbook.import_customers(store, actor, body)
             if not record_id and method == "GET":
-                search = (query.get("q") or [""])[0].strip()
+                search = (query.get("q") or [""])[0]
                 kind = (query.get("type") or [""])[0]
-                if kind:
-                    customers = [row for row in customers if row["documentType"] == kind]
-                if search:
-                    phone = operations.phone_key(search) if re.fullmatch(r"[0-9+() \-]+", search) else ""
-                    query_text = search.casefold()
-                    customers = [row for row in customers if (phone and phone == row["phone"]) or
-                                 query_text == row["document"].casefold() or
-                                 query_text == (row.get("email") or "").casefold() or
-                                 query_text in row["name"].casefold()]
-                return 200, {"customers": [operations.customer_view(row, actor) for row in customers]}
+                matches = operations.search_customers(customers, search, kind)
+                return 200, {"customers": [operations.customer_view(row, actor) for row in matches]}
             if not record_id and method == "POST":
                 customer = operations.create_customer(store, actor, body)
                 return 201, {"customer": operations.customer_view(customer, actor)}

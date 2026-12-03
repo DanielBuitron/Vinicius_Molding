@@ -261,6 +261,11 @@ a.panel-row:hover .panel-row-title, .panel-row a:hover .panel-row-title { color:
 .panel-history strong { color: var(--panel-text); }
 .panel-history :is(small, span) { color: var(--panel-quiet); }
 .panel-search { margin-bottom: 14px; }
+.admin .directory-search { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; margin-bottom: 0; }
+.directory-search + [data-field-customers] { margin-top: 14px; }
+.directory-export { align-items: center; margin-top: 8px; }
+.directory-export[hidden] { display: none; }
+.directory-row input[data-field-select-customer] { width: 20px; height: 20px; margin: 0; flex: none; }
 .panel-order-details { display: grid; gap: 8px; }
 .panel-order-details ul { margin: 4px 0 0; padding-inline-start: 19px; color: var(--panel-quiet); }
 .panel-value { overflow-wrap: anywhere; }
