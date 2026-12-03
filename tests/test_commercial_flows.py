@@ -227,7 +227,7 @@ class WhatsAppTests(unittest.TestCase):
             products = server.SEED_PRODUCTS
             expected = server.WEB / "assets/estudio/fotografias/shampoo-proteccion-en-caja.webp"
             cases = (
-                ("Mándame fotos del shampoo blanco", None, "shampoo-proteccion", 3),
+                ("Mándame fotos del shampoo blanco", None, "shampoo-proteccion", 2),
                 ("Foto de la caja del shampoo protección capilar", None, "shampoo-proteccion", 1),
                 ("¿Y la caja?", "shampoo-proteccion", "shampoo-proteccion", 1),
                 ("¿Otra foto?", "shampoo-proteccion", "shampoo-proteccion", 1),
@@ -243,11 +243,71 @@ class WhatsAppTests(unittest.TestCase):
                         self.assertTrue(Path(attachment["path"]).is_file())
                     if "foto de la caja" in question.lower():
                         self.assertEqual(answer["media"][0]["path"], str(product_photos.whatsapp_image(expected, Path(folder))))
+                    if question == "Mándame fotos del shampoo blanco":
+                        directory = expected.parent
+                        self.assertEqual([attachment["path"] for attachment in answer["media"]], [
+                            str(product_photos.whatsapp_image(directory / f"shampoo-proteccion-{view}.webp", Path(folder)))
+                            for view in ("tres-cuartos", "reverso")
+                        ])
             answer = server.wa_bot_answer("Foto de la seda", products, "0000000000", "cera-brillo")
             self.assertFalse(answer["media"])
             answer = server.wa_bot_answer("Foto del reverso de la cera moldeadora", products, "0000000000")
             self.assertIn("no encuentro", answer["reply"])
             self.assertFalse(answer["media"])
+
+    def test_buys_the_displayed_product_by_reference(self):
+        products = server.SEED_PRODUCTS
+        phone = "0000000000"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"):
+            shown = server.wa_bot_answer("Tónico orgánico", products, phone)
+            self.assertEqual(shown["productId"], "tonico")
+            self.assertEqual(len(shown["media"]), 1)
+            self.assertEqual(shown["cart"], [])
+            bought = server.wa_bot_answer("Quiero comprar ese", products, phone, shown["productId"])
+            self.assertEqual(bought["reply"], "Listo, agregué.")
+            self.assertEqual([(r["id"], r["qty"], r["price"]) for r in bought["cart"]], [("tonico", 1, 67000)])
+            self.assertEqual(len(bought["actions"]), 3)
+            self.assertFalse(bought["media"])
+            repeated = server.wa_bot_answer("Quiero comprar el de la foto", products, phone, "tonico", bought["cart"])
+            self.assertEqual(repeated["cart"], bought["cart"])
+            more = server.wa_bot_answer("Agrega dos de ese", products, phone, "tonico", repeated["cart"])
+            self.assertEqual(more["cart"][0]["qty"], 3)
+            self.assertEqual(server.wa_bot_answer("Agrégalo", products, phone, "tonico")["cart"][0]["qty"], 1)
+            named = server.wa_bot_answer("Quiero comprar dos tónicos orgánicos y una cera y fibra", products, phone)
+            self.assertEqual([(r["id"], r["qty"]) for r in named["cart"]], [("tonico", 2), ("cera-fibra", 1)])
+            self.assertFalse(server.wa_bot_answer("¿Cómo puedo comprar ese?", products, phone, "tonico")["cart"])
+            self.assertFalse(server.wa_bot_answer("Quiero saber del tónico orgánico", products, phone)["cart"])
+            listed = server.wa_bot_answer("Quiero ver las ceras", products, phone, "tonico")
+            self.assertIsNone(listed["productId"])
+            which = server.wa_bot_answer("Quiero comprar ese", products, phone, listed["productId"])
+            self.assertIn("Qué producto", which["reply"])
+            self.assertFalse(which["cart"])
+
+    def test_sends_the_named_trimmer_without_packaging_and_respects_its_price(self):
+        legacy = {"id": "patillera", "name": "Patillera", "price": 0, "image": "assets/products/patillera.jpg"}
+        products = [legacy, *server.SEED_PRODUCTS]
+        phone = "0000000000"
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "DATA", Path(folder) / "store.json"):
+            front = server.WEB / "assets/estudio/fotografias/patillera-plateada-frente.webp"
+            expected = str(product_photos.whatsapp_image(front, Path(folder)))
+            shown = server.wa_bot_answer("Quiero ver la patillera plateada", products, phone)
+            self.assertEqual(shown["productId"], "patillera-plateada")
+            self.assertEqual(shown["media"][0]["path"], expected)
+            again = server.wa_bot_answer("Quiero ver el producto no la caja", products, phone, shown["productId"])
+            self.assertEqual(again["media"][0]["path"], expected)
+            blue = server.wa_bot_answer("Foto de la patillera azul sin la caja", products, phone, shown["productId"])
+            self.assertEqual(blue["media"][0]["path"], str(product_photos.whatsapp_image(
+                front.with_name("patillera-azul-frente.webp"), Path(folder))))
+            consult = server.wa_bot_answer("Me llevo esa", products, phone, again["productId"])
+            self.assertIn("confirmarte el precio de Patillera Plateada", consult["reply"])
+            self.assertEqual(consult["cart"], [])
+            self.assertEqual(consult["actions"], server.WA_ADVISOR_ACTION)
+            stocked = {"id": "patillera-plateada", "name": "Patillera Plateada", "price": 99000, "stock": 1}
+            offer = server.wa_bot_answer("Quiero comprar esa", [stocked, *products], phone, again["productId"])
+            self.assertEqual([(r["id"], r["qty"]) for r in offer["cart"]], [("patillera-plateada", 1)])
+            exceeded = server.wa_bot_answer("Agrégala", [stocked, *products], phone, again["productId"], offer["cart"])
+            self.assertIn("no hay más unidades", exceeded["reply"])
+            self.assertEqual(exceeded["cart"], offer["cart"])
 
     def test_price_clarifies_ambiguous_products_and_missing_price(self):
         products = [*server.SEED_PRODUCTS, {"id": "tonico-23", "name": "Tónico minoxidil 23%", "price": 0}]

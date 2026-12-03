@@ -1229,25 +1229,41 @@ def wa_find_product(q, products, last_id=None):
 
 
 WA_CATALOG_ALIASES = {
-    "cera-fibra": ("cera fibra", "cera de fibra", "cera morada"),
-    "cera-brillo": ("cera brillo", "brillo medio", "moldeadora", "cera roja"),
+    "cera-fibra": ("cera fibra", "cera de fibra", "cera morada", "ceras de fibra", "ceras y fibra"),
+    "cera-brillo": ("cera brillo", "brillo medio", "moldeadora", "cera roja", "ceras moldeadoras"),
     "cera-kids": ("kids", "cera para ninos", "cera infantil"),
     "pasta": ("pasta moldeadora", "pasta fijadora"),
     "pomada": ("pomada", "pomada mate"),
     "gel-cubre-canas": ("cubre canas", "cubrecanas"),
     "shampoo-proteccion": ("shampoo proteccion", "champu proteccion", "shampoo blanco", "shampoo anticaida", "proteccion capilar"),
     "shampoo-carbon": ("shampoo carbon", "shampoo negro", "shampoo anticaspa", "champu anticaspa", "carbon activo", "anticaspa"),
-    "tonico": ("tonico organico",),
+    "tonico": ("tonico organico", "tonicos organicos"),
     "tonico-minoxidil": ("minoxidil 12 5", "minoxidil 12"),
     "tonico-23": ("minoxidil 23",),
     "serum-barba": ("serum", "serum barba", "serum para barba"),
     "splash": ("splash", "body splash"),
     "shaving-gel": ("shaving gel", "gel de afeitar"),
     "ducha-intima": ("baño íntimo", "bano intimo", "jabon intimo", "ducha intima"),
+    "patillera-plateada": ("patillera plata", "patillera gris", "recortadora plateada"),
+    "patillera-azul": ("recortadora azul",),
+    "patillera-amarilla": ("patillera amarilla neon", "recortadora amarilla"),
 }
 
 
-def wa_catalog_matches(q, products):
+WA_TRIMMER_MODELS = {f"patillera-{color.lower()}": color for color in ("Plateada", "Azul", "Amarilla")}
+
+
+def wa_bot_products(inventory):
+    known = {item["id"] for item in inventory}
+    products = [item for item in inventory if item.get("active", True) and item["id"] != "patillera"]
+    # The storefront also lists these models before an inventory record is created.
+    products.extend({"id": pid, "name": f"Patillera {color}", "category": "accesorios", "price": 0,
+                     "image": f"assets/estudio/principales/{pid}.webp"}
+                    for pid, color in WA_TRIMMER_MODELS.items() if pid not in known)
+    return products
+
+
+def wa_catalog_mentions(q, products):
     matches = []
     for product in products:
         identifier = "" if product["id"] in ("tonico", "tonico-minoxidil") else wa_norm(product["id"])
@@ -1256,16 +1272,22 @@ def wa_catalog_matches(q, products):
         for alias in set(aliases) - {""}:
             for hit in re.finditer(r"\b" + re.escape(alias) + r"\b", q):
                 matches.append((hit.start(), hit.end(), product["id"]))
-    kept = {pid for start, end, pid in matches if not any(
+    return [(start, end, pid) for start, end, pid in matches if not any(
         other_start <= start and end <= other_end and other_end - other_start > end - start
         for other_start, other_end, _ in matches
-    )}
+    )]
+
+
+def wa_catalog_matches(q, products):
+    kept = {pid for _, _, pid in wa_catalog_mentions(q, products)}
     if not kept and re.search(r"\bminoxidil\b", q):
         return [product for product in products if "minoxidil" in wa_norm(product.get("name"))]
     return [product for product in products if product["id"] in kept]
 
 
 def wa_catalog_group(q, products, category):
+    if re.search(r"\b(patilleras?|recortadoras?)\b", q):
+        return [product for product in products if product["id"] in WA_TRIMMER_MODELS]
     for pattern, title in ((r"\b(champus?|shampoos?)\b", "shampoo"), (r"\btonicos?\b", "tonico"),
                            (r"\bceras?\b", "cera")):
         if re.search(pattern, q):
@@ -1497,39 +1519,78 @@ def wa_cart_remove(cart, product):
     return [row for row in wa_cart_clone(cart) if row.get("id") != pid]
 
 
+WA_QUANTITY_WORDS = {"un": 1, "una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5,
+                     "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "diez": 10}
+WA_PRODUCT_REFERENCE = r"(?:(?:ese|esa|eso)(?: producto)?|lo|la|el producto|(?:el|la) (?:de la (?:foto|imagen)|ultim[oa]|que me mostraste)|el producto de la (?:foto|imagen))"
+
+
 def wa_parse_qty_segment(segment):
-    raw = wa_norm(segment)
-    if not raw:
-        return 1, ""
-    match = re.match(r"^(\d+)\s*(?:x|de|unidades?|und|uds)?\s*(.+)$", raw)
-    if match:
-        return max(1, min(99, int(match.group(1)))), match.group(2).strip()
-    match = re.match(r"^(?:un|una|uno)\s+(.+)$", raw)
-    if match:
-        return 1, match.group(1).strip()
-    return 1, raw
+    segment = re.sub(r"^(\d+)x\s+", r"\1 ", segment)
+    word, _, name = segment.partition(" ")
+    if not name:
+        return 1, segment
+    if word in WA_QUANTITY_WORDS or word.isdecimal():
+        qty = WA_QUANTITY_WORDS.get(word, int(word[:3]) if word.isdecimal() else 1)
+        name = re.sub(r"^(?:x|unidades?|und|uds)\s+", "", name)
+        return qty, re.sub(r"^de\s+", "", name)
+    return 1, segment
 
 
-def wa_extract_cart_items(q, products):
+def wa_extract_cart_items(q, products, last=None):
     cleaned = re.sub(
-        r"\b(quiero|queremos|necesito|pedido|pedir|pedirme|agrega|agregar|anade|anadir|suma|sumar|mete|meter|pon|ponme|ponga|deja|dejar|dejame|dame|regalame|me regalas|al carrito|en el carrito|carrito|cotiza|cotizar|por favor)\b",
+        r"\b(quiero|quisiera|queremos|necesito|comprar|compro|pedido|pedir|pedirme|agrega(?:r|me|lo|la)?|anad(?:e|ir|eme|elo|ela)|suma|sumar|mete|meter|meteme|pon|ponme|ponga|deja|dejar|dejame|dame|regalame|me regalas|al carrito|en el carrito|carrito|cotiza|cotizar|por favor|me llevo|llevar|llevame)\b",
         " ",
         q,
     )
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if re.search(r"\b(?:agregalo|agregala|anadelo|anadela|metelo|metela|me lo llevo|me la llevo)\b", q):
+        cleaned = re.sub(r"\b(?:metel[oa]|me l[oa] llevo)\b", "", cleaned).strip() or "ese"
     if not cleaned:
         return []
-    parts = re.split(r"\s+(?:y|e|,|/)\s+", cleaned)
+    mentions = wa_catalog_mentions(cleaned, products)
+    parts = []
+    start = 0
+    for separator in re.finditer(r"\s+(?:y|e)\s+", cleaned):
+        if any(left < separator.start() and separator.end() < right for left, right, _ in mentions):
+            continue
+        parts.append(cleaned[start:separator.start()])
+        start = separator.end()
+    parts.append(cleaned[start:])
     found = []
     for part in parts:
         qty, name_q = wa_parse_qty_segment(part)
-        if not name_q:
-            continue
-        matches = wa_catalog_matches(name_q, products)
+        contextual = re.fullmatch(WA_PRODUCT_REFERENCE, name_q)
+        matches = ([last] if last else []) if contextual else wa_catalog_matches(name_q, products)
         if len(matches) != 1:
             return []
         found.append((matches[0], qty))
     return found
+
+
+def wa_update_cart(result, items, add=False, correcting=False, replace=False):
+    updated = [] if replace else result["cart"]
+    for product, qty in items:
+        name = product["name"]
+        if int(product.get("price") or 0) <= 0:
+            result.update(reply=f"Un asesor puede confirmarte el precio de {name}. ¿Quieres hablar con un asesor?",
+                          actions=WA_ADVISOR_ACTION, productId=product["id"])
+            return
+        if not add:
+            updated = wa_cart_remove(updated, product)
+        current = next((row["qty"] for row in updated if row["id"] == product["id"]), 0)
+        stock = int(product["stock"]) if product.get("stock") is not None else 99
+        available = min(99, stock) - current
+        if not 1 <= qty <= available:
+            if available > 0:
+                result["reply"] = f"Puedes agregar hasta {available} unidades de {name}. ¿Cuántas quieres?"
+            else:
+                result["reply"] = f"Por ahora no hay más unidades disponibles de {name}."
+            result["productId"] = product["id"]
+            return
+        updated = wa_cart_add(updated, product, qty)
+    result.update(cart=updated, productId=items[-1][0]["id"],
+                  reply="Listo, corregí el carrito." if correcting else "Listo, agregué.")
+    wa_cart_options(result)
 
 
 def wa_suggest_product(q, products):
@@ -1652,17 +1713,44 @@ def wa_bridge_deliver(phone, jid, text="", media=None):
 
 
 WA_PHOTO_VIEWS = (
-    (r"\b(cajas?|empaque)\b", ("en-caja", "caja")),
+    (r"\b(cajas?|empaque)\b", ("en-caja", "caja-triangular", "caja")),
     (r"\b(cerrad[oa]s?|tapa)\b", ("envase-cerrado",)),
     (r"\b(reverso|atras|trasera|posterior)\b", ("reverso",)),
-    (r"\b(abiert[oa]s?|contenido|textura)\b", ("detalle-real", "conjunto")),
+    (r"\b(abiert[oa]s?|contenido|textura)\b", ("detalle-real",)),
     (r"\b(lado|perfil|angulo|perspectiva)\b", ("tres-cuartos",)),
 )
 
+WA_UNBOXED_REQUEST = r"\b(?:(?:no (?:quiero (?:ver )?)?|sin |fuera de )(?:(?:la |el )?caja|(?:el )?empaque)|solo el producto|(?:ver el|foto del) producto)\b"
+WA_PHOTO_DIR = "assets/estudio/fotografias"
+WA_UNBOXED_ALTERNATIVES = {
+    "soplador": ("assets/estudio/detalles/soplador-perfil.webp",),
+    "soplador-200w": ("assets/estudio/detalles/soplador-perfil.webp",),
+    "porta-cuallero": ("assets/estudio/detalles/porta-cuallero-inclinado.webp",),
+    "tapete-iman": ("assets/estudio/detalles/tapete-tijeras-real.webp",),
+    "tapete-sin-iman": ("assets/estudio/detalles/tapete-barbershop-real.webp",),
+    "cuadros": ("assets/estudio/principales/cuadro-redondo-closed.webp",),
+}
 
-def wa_append_product_image(result, product, image=None):
-    image = image or wa_product_file(product)
-    if image is None:
+
+def wa_product_photo_paths(product):
+    pid = product["id"]
+    views = ("detalle-real", "envase-cerrado", "frente", "tres-cuartos", "reverso")
+    if pid == "shampoo-proteccion":
+        views = ("tres-cuartos", "reverso")  # This product's catalog front also includes the box.
+    photographed = [f"{WA_PHOTO_DIR}/{pid}-{view}.webp" for view in views]
+    unboxed = (*WA_UNBOXED_ALTERNATIVES.get(pid, ()), *photographed)
+    paths = [path for path in unboxed if (WEB / path).is_file()]
+    if paths or pid in WA_TRIMMER_MODELS:
+        return paths
+    album = product.get("photos")
+    candidates = [product.get("image"), *(album if isinstance(album, list) else [])]
+    return [path for path in candidates if isinstance(path, str) and not re.search(r"caja|empaque", Path(path).name, re.I)]
+
+
+def wa_append_product_image(result, product, path):
+    clean = path.split("?", 1)[0]
+    image = WEB / clean
+    if not product_photos.PHOTO_PATH.fullmatch(clean) or not image.is_file():
         return False
     if image.suffix.lower() == ".webp":
         try:
@@ -1682,35 +1770,19 @@ def wa_append_product_image(result, product, image=None):
 
 def wa_attach_product_image(result, product, reply=None, question=""):
     result["productId"] = product.get("id")
-    requested = next((angles for pattern, angles in WA_PHOTO_VIEWS if re.search(pattern, question)), ())
+    unboxed = re.search(WA_UNBOXED_REQUEST, question)
+    requested = () if unboxed else next((angles for pattern, angles in WA_PHOTO_VIEWS if re.search(pattern, question)), ())
     alternative = bool(re.search(r"\b(otra|otras|otro angulo)\b", question)) and not requested
     multiple = bool(re.search(r"\b(fotos|imagenes|otras|angulos)\b", question))
-    album = product.get("photos") or []
-    if not isinstance(album, list):
-        album = []
-    angles = requested or ("en-caja", "caja", "envase-cerrado", "reverso", "detalle-real", "conjunto", "tres-cuartos")
-    if not requested and product["id"] in ("shampoo-proteccion", "shampoo-carbon"):
-        angles = ("en-caja", "reverso")
-    prefix = f"assets/estudio/fotografias/{product['id']}-"
-    paths = [prefix + angle + ".webp" for angle in angles]
     if requested:
-        photos = [path for path in album if isinstance(path, str) and path.split("?", 1)[0] in paths] or paths
+        photos = [f"{WA_PHOTO_DIR}/{product['id']}-{angle}.webp" for angle in requested]
+        if product["id"] in WA_TRIMMER_MODELS and requested[0] == "en-caja":
+            photos.append(f"assets/estudio/principales/{product['id']}.webp")
     else:
-        photos = [product.get("image"), *album]
-        if multiple or alternative:
-            photos += paths
-    cover = (product.get("image") or "").split("?", 1)[0]
-    for path in dict.fromkeys(path for path in photos if isinstance(path, str)):
-        clean = path.split("?", 1)[0]
-        if alternative and clean == cover:
-            continue
-        image = WEB / clean
-        if product_photos.PHOTO_PATH.fullmatch(clean) and image.is_file():
-            wa_append_product_image(result, product, image)
-            if len(result["media"]) >= (4 if multiple and not requested else 1):
-                break
-    if not result["media"] and not (requested or alternative):
-        wa_append_product_image(result, product)
+        photos = wa_product_photo_paths(product)
+    for path in list(dict.fromkeys(photos))[int(alternative):]:
+        if wa_append_product_image(result, product, path) and len(result["media"]) >= (4 if multiple and not requested else 1):
+            break
     name = product.get("name") or "el producto"
     if not result["media"]:
         message = f"Por ahora no encuentro esa foto de {name}. Si quieres, te ayudo con la presentación o el modo de uso."
@@ -1721,13 +1793,10 @@ def wa_attach_product_image(result, product, reply=None, question=""):
 
 
 def wa_attach_category_gallery(result, products, limit=8):
-    count = 0
     for product in (products or [])[:limit]:
-        if wa_append_product_image(result, product):
-            count += 1
-            if not result.get("productId"):
-                result["productId"] = product.get("id")
-    return count
+        for path in wa_product_photo_paths(product):
+            if wa_append_product_image(result, product, path):
+                break
 
 
 def wa_attach_catalog_pdf(result, products):
@@ -1808,7 +1877,8 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     remainder = re.sub(greeting, "", q, count=1).strip()
     if remainder:
         q = remainder
-    products = [item for item in products if item.get("active", True)]
+    products = wa_bot_products(products)
+    last = next((product for product in products if product["id"] == last_product_id), None)
     phone = phone or "573235835137"
     cart = wa_cart_clone(cart)
     result = {
@@ -1829,16 +1899,22 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
             return result
         q = {"confirm": "confirmar pedido", "cancel": "cancelar pedido", "correct": "corregir"}[action[1]]
     category = wa_match_category(q)
+    unboxed = bool(re.search(WA_UNBOXED_REQUEST, q))
+    unboxed_followup = unboxed and not re.sub(
+        r"\b(quiero|quisiera|ver|me|puedes|por favor|foto|fotos|la|el|del|producto|muestra|manda|envia)\b",
+        "", re.sub(WA_UNBOXED_REQUEST, "", q),
+    ).strip()
+    browse_text = re.sub(r"\bde la (?:foto|imagen)\b", "", q)
     browse_intent = bool(re.search(
         r"\b(ver|mira|mirar|muestra|ensena|indica|mostrar|mostrarles|pasa|manda|envia|fotos?|imagen|imagenes|picture)\b",
-        q,
+        browse_text,
     )) or any(k in q for k in ("quiero ver", "necesito ver", "me muestra", "me indica", "me ense"))
     wants_catalog = (
         "catalogo" in q
         or "todo el catalogo" in q
         or (("ver todo" in q or "muestra todo" in q) and "cotiz" not in q)
     ) and "cotiz" not in q
-    wants_image = bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", q))
+    wants_image = unboxed or bool(re.search(r"\b(fotos?|imagen(?:es)?|picture|muestra|ensena)\b", browse_text))
     retry_image = any(k in q for k in (
         "no veo", "no me llega", "no llego", "no llega", "sin foto",
         "no aparece", "no salio", "otra vez la foto", "reenvia", "reenviar",
@@ -1855,16 +1931,16 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     wants_pdf = any(k in q for k in ("pdf", "documento", "archivo")) and ("catalogo" in q or "cotiz" in q or wants_quote)
     wants_cart_view = any(k in q for k in ("carrito", "que llevo", "mi pedido", "resumen"))
     wants_clear = q == "cancelar" or any(k in q for k in ("vaciar", "limpiar carrito", "borra todo", "borrar todo", "cancelar pedido"))
-    wants_remove = bool(re.search(r"\b(quita|quitar|elimina|eliminar|sacar|no quiero|no agregues|sin el|sin la)\b", q))
+    wants_remove = not unboxed and bool(re.search(r"\b(quita|quitar|elimina|eliminar|sacar|no quiero|no agregues|sin el|sin la)\b", q))
     wants_human = wa_requests_advisor(text)
-    explicit_add = any(k in q for k in (
-        "agrega", "agregar", "añade", "anade", "añadir", "anadir", "suma", "ponme",
-        "al carrito", "en el carrito", "meteme", "llevame",
-    )) or bool(re.search(r"\b\d+\s*(x|de)\s*\w+", q)) or bool(re.search(r"\b(quiero|necesito|dame|regalame)\s+\d+\b", q))
+    explicit_add = bool(re.search(r"\b(?:agrega(?:r|me|lo|la)?|anad(?:e|ir|eme|elo|ela)|suma|sumar|ponme|metel[oa]|meteme|llevame)\b|^\d+(?:x| de)\s+", q))
+    buy = bool(re.search(r"\b(?:quiero|quisiera|queremos|necesito) (?:comprar|llevar|pedir)\b|^(?:comprar|compro|me (?:l[oa] )?llevo)\b", q))
+    purchase_help = bool(re.search(r"\b(?:como|donde) (?:puedo |se puede )?(?:comprar|compro|agregar|agrego|pedir|pido)\b", q))
     asks_advice = whatsapp_advice.advice_question(q) or bool(re.search(r"\bseda\b", q))
     asks_price = bool(re.search(r"\b(precio|precios|cuesta|cuestan|cuanto vale|cuanto valen)\b", q))
-    soft_add = bool(re.search(r"\b(quiero|queremos|necesito|dame|regalame)\b", q)) and not browse_intent and not wants_list
-    wants_add = (explicit_add or (soft_add and not asks_advice)) and not (asks_price or browse_intent or wants_list or wants_image)
+    asks_details = bool(re.search(r"\b(saber|conocer|informacion|detalles)\b", q))
+    soft_add = bool(re.search(r"\b(quiero|quisiera|queremos|necesito|dame|regalame)\b", q))
+    wants_add = (explicit_add or buy or soft_add) and not (asks_advice or asks_price or asks_details or browse_intent or wants_list or wants_image)
 
     if not q or (re.match(greeting, q) and not remainder):
         result["reply"] = "¡Hola! Soy el asistente de Vinicius Molding. ¿Qué te gustaría lograr con tu peinado o qué producto quieres conocer?"
@@ -1889,19 +1965,19 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         result["reply"] = "Cancelé el carrito. Puedes empezar de nuevo cuando quieras."
         return result
 
+    if purchase_help:
+        result["reply"] = "Dime el producto y cuántas unidades quieres. Puedes agregarlos aquí mismo y revisar el carrito antes de confirmar."
+        return result
+
     if q == "corregir":
         result["reply"] = wa_cart_text(cart) + "\nDime qué producto quieres quitar o cuántas unidades quieres dejar."
         return result
 
     only = re.search(r"\b(?:solo|solamente|unicamente)\s+(.+)$", q)
     if only and not (asks_advice or asks_price or browse_intent or wants_image or wants_catalog or wants_quote):
-        items = wa_extract_cart_items(only[1], products)
+        items = wa_extract_cart_items(only[1], products, last)
         if items:
-            updated = cart if re.match(r"^(y|del|de la)\b", q) else []
-            for item, qty in items:
-                updated = wa_cart_add(wa_cart_remove(updated, item), item, qty)
-            result.update(cart=updated, productId=items[-1][0]["id"], reply="Listo, corregí el carrito.")
-            wa_cart_options(result)
+            wa_update_cart(result, items, correcting=True, replace=not re.match(r"^(y|del|de la)\b", q))
             return result
         suggestion = wa_suggest_product(only[1], products)
         result["reply"] = f"¿Te refieres a {suggestion['name']}?" if suggestion else "Dime el nombre y la cantidad de cada producto que quieres dejar."
@@ -1945,22 +2021,22 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
 
     if wants_catalog or (wants_pdf and "catalogo" in q):
         result["openShop"] = True
+        result["productId"] = None
         result["reply"] = "Aquí tienes el catálogo de Vinicius Molding."
         result["actions"] = WA_ADVISOR_ACTION
         return result
 
     store_reply = whatsapp_advice.store_answer(q)
-    if store_reply and not explicit_add and not re.search(r"\b(fotos?|imagen(?:es)?)\b", q):
+    if store_reply and not (wants_add or wants_image):
         result["reply"] = store_reply
         return result
     matches = wa_catalog_matches(q, products)
-    last = next((product for product in products if product["id"] == last_product_id), None)
     group = wa_catalog_group(q, products, category)
     target = matches[0] if len(matches) == 1 else None
     if not matches and not group and re.search(r"\bl(?:as|os) caras\b", q):
         result["reply"] = "¿Te refieres a las ceras para peinar? Tenemos cera moldeadora, cera y fibra y cera Kids."
         return result
-    if not matches and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
+    if not matches and not unboxed and (wants_add or (not group and (browse_intent or asks_advice or asks_price))):
         proposal = wa_suggest_product(q, products)
         if proposal:
             result.update(reply=f"¿Te refieres a {proposal['name']}?", productId=proposal["id"])
@@ -1968,19 +2044,19 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
     if last and q in ("si", "correcto", "esa", "ese", "si esa", "si ese"):
         result["reply"], _ = whatsapp_advice.product_answer(q, products, last, None)
         return result
-    photo_request = wants_image or retry_image or (browse_intent and (target or group))
     followup = not matches and not group and bool(re.fullmatch(
         r"(?:(?:y|me|puedes|por favor|la|el|una|unas|las|otra|otras|manda|envia|pasa|muestra|ensena|"
         r"foto|fotos|imagen|imagenes|de|del|su|sus|ver|caja|reverso|contenido|cerrado|cerrada|otra vez|"
         r"angulo|angulos|cuanto|cuesta|vale|precio|tiene|y de ese)\b\s*)+", q))
-    if not target and (followup or (retry_image and not matches and not group)):
+    if not target and (followup or ((retry_image or unboxed_followup) and not matches and not group)):
         target = last
-    if target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS):
-        photo_request = True
+    photo_request = wants_image or retry_image or (browse_intent and (target or group)) or (
+        target and followup and any(re.search(pattern, q) for pattern, _ in WA_PHOTO_VIEWS))
 
-    if asks_advice and not explicit_add and not asks_price:
+    if asks_advice and not asks_price:
         if len(matches) > 1:
             result["reply"] = wa_list_products(matches, "Hay varias presentaciones")
+            result["productId"] = None
             return result
         result["reply"], selected = whatsapp_advice.product_answer(q, products, target, last if not group else None)
         if selected:
@@ -2001,6 +2077,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         options = matches or group
         if options:
             result["reply"] = wa_list_products(options, "Estas son las opciones del catálogo")
+            result["productId"] = options[0]["id"] if len(options) == 1 else None
             if photo_request and not re.search(r"\b(una|la) foto (?:del?|de la)\b", q):
                 wa_attach_category_gallery(result, options)
         elif asks_price and wants_list:
@@ -2010,17 +2087,15 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
         return result
 
     if wants_add:
-        items = wa_extract_cart_items(q, products)
+        items = wa_extract_cart_items(q, products, last)
         if items:
-            for product, qty in items:
-                if not explicit_add:
-                    cart = wa_cart_remove(cart, product)
-                cart = wa_cart_add(cart, product, qty)
-                result["productId"] = product.get("id")
-            result["cart"] = cart
-            result["reply"] = "Listo, agregué."
-            wa_cart_options(result)
-            return result
+            wa_update_cart(result, items, add=explicit_add)
+        elif matches or group:
+            result.update(reply=wa_list_products(matches or group, "Dime cuál quieres agregar y cuántas unidades"),
+                          productId=None)
+        else:
+            result["reply"] = "¿Qué producto y cuántas unidades quieres agregar al carrito?"
+        return result
 
     if target:
         wa_attach_product_image(result, target, reply=target["name"] + " · " + wa_catalog_price(target))
@@ -2028,6 +2103,7 @@ def wa_bot_answer(text, products, phone, last_product_id=None, cart=None, custom
 
     if matches or group:
         result["reply"] = wa_list_products(matches or group)
+        result["productId"] = None
         return result
 
     if any(k in q for k in ("envio", "entrega", "domicilio", "cali")) and "enviar" not in q:
@@ -3571,7 +3647,7 @@ class Handler(BaseHTTPRequestHandler):
                 media = answer.get("media") or []
                 actions = answer.get("actions") or []
                 model_facts = answer.get("modelFacts")
-                if answer.get("productId"):
+                if "productId" in answer:
                     chat["lastProductId"] = answer.get("productId")
                 if "cart" in answer:
                     chat["cart"] = answer.get("cart") or []
@@ -3708,7 +3784,7 @@ class Handler(BaseHTTPRequestHandler):
                                 chat.get("cart") or [],
                                 chat.get("name") or "",
                             )
-                            if answer.get("productId"):
+                            if "productId" in answer:
                                 chat["lastProductId"] = answer.get("productId")
                             if "cart" in answer:
                                 chat["cart"] = answer.get("cart") or []
