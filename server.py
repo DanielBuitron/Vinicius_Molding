@@ -3232,6 +3232,9 @@ class Handler(BaseHTTPRequestHandler):
             if section == "receivables" and record_id and parts[2:] == ["reminder"] and method == "POST":
                 self.send_collection_reminder(record_id)
                 return
+            if section == "receivables" and record_id and parts[2:] == ["invitation.ics"] and method == "GET":
+                self.download_collection_invitation(record_id)
+                return
             with LOCK:
                 store = load_store()
                 roles = ("admin",) if section in ("users", "campaigns") else operations.ROLES
@@ -3264,6 +3267,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
         except operations.OperationError as error:
             self.send_json(error.status, {"error": str(error)})
+
+    def download_collection_invitation(self, entry_id):
+        now = receivables.local_now()
+        with LOCK:
+            store = load_store()
+            actor = self.require_user(store, operations.ROLES)
+            if not actor:
+                return
+            entry = next((row for row in receivables.calendar_entries(store, actor, as_of=now.date())["dues"]
+                          if row["id"] == entry_id), None)
+            event = None
+            if entry:
+                customer = operations.find(store["fieldCustomers"], entry["customerId"], "Cliente no encontrado.")
+                prior = store.get("collectionInvitations", {}).get(entry_id, {})
+                previous = prior.get("event") if prior.get("method") == "REQUEST" else None
+                event = receivables.invitation_event(entry, customer, now, previous)
+        if not event:
+            raise operations.OperationError(404, "No hay un evento de cobro disponible para descargar.")
+        self.send_bytes(200, receivables.invitation_calendar(event, now), "text/calendar; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="recordatorio-vinicius.ics"', "Cache-Control": "no-store"})
 
     def send_collection_reminder(self, entry_id):
         day = receivables.local_now().date()
@@ -5387,9 +5410,12 @@ def run_collection_queue():
     with LOCK:
         store = load_store()
         interrupted = [notice for notice in store.get("collectionNotices", {}).values() if notice["state"] == "enviando"]
-        if interrupted:
+        calendar = [record for record in store.get("collectionInvitations", {}).values() if record["state"] == "enviando"]
+        if interrupted or calendar:
             for notice in interrupted:
                 notice["state"] = "incierto"
+            for record in calendar:
+                receivables.complete_calendar_invitation(record, "incierto")
             save_store(store)
     _collection_signal.set()
     while True:
@@ -5398,8 +5424,37 @@ def run_collection_queue():
         try:
             while next_collection_notice():
                 time.sleep(1)
+            while next_collection_invitation():
+                time.sleep(1)
         except Exception:
             sys.stdout.write("La agenda de cobros volverá a revisar sus avisos pendientes.\n")
+
+
+def next_collection_invitation():
+    settings = campaigns.smtp_settings()
+    sender = receivables.calendar_sender(settings)
+    if not sender:
+        return False
+    now = receivables.local_now()
+    with LOCK:
+        store = load_store()
+        record = receivables.claim_calendar_invitation(store, now, sender)
+        if not record:
+            return False
+        save_store(store)
+    state = "enviado"
+    try:
+        campaigns.send_email(receivables.invitation_email(record, settings["from"], now))
+    except (campaigns.smtplib.SMTPResponseException, campaigns.smtplib.SMTPRecipientsRefused, ValueError):
+        state = "fallido"
+    except (campaigns.smtplib.SMTPException, OSError):
+        state = "incierto"
+    with LOCK:
+        store = load_store()
+        current = store["collectionInvitations"][record["event"]["id"]]
+        receivables.complete_calendar_invitation(current, state)
+        save_store(store)
+    return True
 
 
 def run_staff_push():

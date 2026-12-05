@@ -5,6 +5,15 @@ const collectionDelivery = {
   enviado: "Enviado al cliente", fallido: "Envío fallido", incierto: "Envío por verificar",
 };
 
+const calendarInviteStatus = {
+  pendiente: "Invitación de calendario pendiente",
+  enviando: "Enviando invitación de calendario",
+  enviado: "Invitación de calendario enviada",
+  fallido: "Falló el envío de la invitación",
+  incierto: "Envío de calendario por verificar",
+  sin_correo: "Correo pendiente de configuración",
+};
+
 const collectionLink = day => "#/panel/cobros" + (day ? "?fecha=" + day : "");
 const collectionSelectedDay = () => /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(VM.qs?.get("fecha") || "")
   ? VM.qs.get("fecha") : "";
@@ -55,12 +64,18 @@ function collectionReminderAction(row, today) {
   const isCurrent = !row.noticeOn || row.noticeOn === today;
   const automatic = row.automation && ["email", "whatsapp"].includes(row.reminderChannel);
   const status = isCurrent && (row.manualReminderState || row.automaticReminderState);
+  const calendar = row.calendarInviteState ? `
+    <small>${calendarInviteStatus[row.calendarInviteState]} · ${esc(row.calendarInviteDay)}</small>
+    ${["sin_correo", "fallido"].includes(row.calendarInviteState) ? `<a class="btn ghost small" download
+      href="${esc(apiUrl("/api/operations/receivables/" + encodeURIComponent(row.id) + "/invitation.ics"))}">Descargar evento</a>` : ""}
+  ` : "";
   if (automatic) {
     const channel = row.reminderChannel === "email" ? "correo" : "WhatsApp";
     return `<div class="collection-row-action">
       <small>${collectionDelivery[status] || ("Recordatorio automático por " + channel)}</small>
       ${status === "fallido" && row.reminderPhone ? `<button type="button" class="btn ghost small"
         data-collection-send="${esc(row.id)}">Reintentar por WhatsApp</button>` : ""}
+      ${calendar}
     </div>`;
   }
   return `<div class="collection-row-action">
@@ -68,6 +83,7 @@ function collectionReminderAction(row, today) {
         ${["enviado", "enviando", "incierto"].includes(status) ? `<small>${collectionDelivery[status]}</small>` :
           `<button type="button" class="btn ghost small" data-collection-send="${esc(row.id)}">Enviar mensaje de recordatorio</button>`}` :
         '<small>Sin número de WhatsApp válido</small>'}
+      ${calendar}
     </div>`;
 }
 

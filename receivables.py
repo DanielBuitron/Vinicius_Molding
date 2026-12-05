@@ -1,8 +1,12 @@
 """Payment dates, calendar entries and automatic reminders."""
 
+import hashlib
 import re
 from datetime import date, datetime, time, timedelta, timezone
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import format_datetime, make_msgid
+from urllib.parse import quote
 
 import campaigns
 import operations
@@ -61,6 +65,60 @@ def automatic_states(store, day):
     return states
 
 
+def calendar_mailbox(value):
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        address = Address(addr_spec=value.strip())
+    except (IndexError, ValueError):
+        return ""
+    return address.addr_spec if address.domain and address.username and address.addr_spec.isascii() else ""
+
+
+def calendar_sender(settings):
+    if not settings.get("host") or not settings.get("from"):
+        return ""
+    message = EmailMessage()
+    try:
+        message["From"] = settings["from"]
+        addresses = message["From"].addresses
+    except (TypeError, ValueError):
+        return ""
+    return calendar_mailbox(addresses[0].addr_spec) if len(addresses) == 1 else ""
+
+
+def invitation_event(entry, customer, now, previous=None):
+    email = calendar_mailbox(customer.get("email"))
+    if not entry["automation"] or not email or customer.get("collectionChannel") == "panel":
+        return None
+    due = date.fromisoformat(entry["dueOn"])
+    today = now.date()
+    reminders = reminder_dates(entry, today)
+    if due > today or (due == today and now.time() < time(9)):
+        day = due.isoformat()
+    elif previous and previous["dueOn"] == entry["dueOn"] and previous["email"] == email:
+        day = previous["day"]
+    else:
+        first_day = today if now.time() < time(9) else today + timedelta(days=1)
+        day = next((value.isoformat() for value in reminder_dates(entry, first_day) if value >= first_day), "")
+    if not day:
+        return None
+    return {"id": entry["id"], "email": email, "dueOn": entry["dueOn"], "day": day,
+            "alarms": [value.isoformat() for value in reminders if value < due]}
+
+
+def calendar_invitation_state(store, entry, customer, now, sender):
+    prior = store.get("collectionInvitations", {}).get(entry["id"], {})
+    previous = prior.get("event") if prior.get("method") == "REQUEST" else None
+    event = invitation_event(entry, customer, now, previous)
+    if not event:
+        return {}
+    state = "pendiente" if sender else "sin_correo"
+    if previous == event and (not sender or prior.get("organizer") == sender):
+        state = prior["state"]
+    return {"calendarInviteState": state, "calendarInviteDay": event["day"]}
+
+
 def reminder_dates(entry, as_of):
     due = date.fromisoformat(entry["dueOn"])
     frequency = entry["frequency"]
@@ -77,9 +135,11 @@ def reminder_dates(entry, as_of):
 
 
 def calendar_entries(store, actor=None, *, as_of=None):
-    as_of = as_of or local_now().date()
+    now = local_now()
+    as_of = as_of or now.date()
     customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
     states = automatic_states(store, as_of.isoformat()) if actor is not None else {}
+    sender = calendar_sender(campaigns.smtp_settings()) if actor is not None else ""
     dues, reviews, undated, reminders = [], [], [], []
     for order in store.get("fieldOrders", []):
         customer = customers.get(order["customerId"])
@@ -108,6 +168,7 @@ def calendar_entries(store, actor=None, *, as_of=None):
                 entry["reminderChannel"] = collection_channel(customer)
                 entry["manualReminderState"] = manual_state(store, entry["id"], as_of.isoformat())
                 entry["automaticReminderState"] = states.get(entry["id"], "")
+                entry.update(calendar_invitation_state(store, entry, customer, now, sender))
             dues.append(entry)
             reminders.extend({**entry, "noticeOn": day.isoformat()} for day in reminder_dates(entry, as_of))
         unplanned = balance - sum(due["balance"] for due in open_dues)
@@ -118,6 +179,106 @@ def calendar_entries(store, actor=None, *, as_of=None):
     key = lambda item: (item["dueOn"], item["id"])
     return {"dues": sorted(dues, key=key), "reviews": sorted(reviews, key=key), "undated": undated,
             "reminders": sorted(reminders, key=lambda row: (row["noticeOn"], row["dueOn"], row["id"]))}
+
+
+def claim_calendar_invitation(store, now, sender):
+    records = store.setdefault("collectionInvitations", {})
+    entries = {row["id"]: row for row in calendar_entries(store, as_of=now.date())["dues"]}
+    customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
+    for entry_id in dict.fromkeys([*records, *entries]):
+        prior = records.get(entry_id, {})
+        if prior.get("state") == "enviando":
+            continue
+        entry = entries.get(entry_id)
+        previous = prior.get("event") if prior.get("method") == "REQUEST" else None
+        target = invitation_event(entry, customers[entry["customerId"]], now, previous) if entry else None
+        active = prior.get("active")
+        if active and active["organizer"] == sender and (not target or target["email"] != active["event"]["email"]):
+            method, event = "CANCEL", active["event"]
+        elif target:
+            method, event = "REQUEST", target
+        else:
+            continue
+        if (method, event, sender) == (prior.get("method"), prior.get("event"), prior.get("organizer")):
+            continue
+        record = {"event": event, "method": method, "organizer": sender, "state": "enviando",
+                  "sequence": prior.get("sequence", -1) + 1, "active": active}
+        records[entry_id] = record
+        return record
+    return None
+
+
+def complete_calendar_invitation(record, state):
+    if record["method"] == "REQUEST" and state in ("enviado", "incierto"):
+        record["active"] = {"event": record["event"], "organizer": record["organizer"]}
+    if record["method"] == "CANCEL" and state == "enviado":
+        record.update(state="cancelado", active=None)
+    else:
+        record["state"] = state
+
+
+def event_timestamp(day):
+    return datetime.combine(date.fromisoformat(day), time(9), COLOMBIA).astimezone(timezone.utc)
+
+
+def invitation_calendar(event, now, *, method="", organizer="", sequence=0):
+    label = "Recordatorio de pago Vinicius Molding"
+    reason = "Fecha de pago registrada: " + date.fromisoformat(event["dueOn"]).strftime("%d/%m/%Y")
+    utc = "%Y%m%dT%H%M%SZ"
+    start = event_timestamp(event["day"])
+    identity = "\n".join((event["id"], event["email"], organizer))
+    uid = hashlib.sha256(identity.encode()).hexdigest()[:32] + "@viniciusmolding.com"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vinicius Molding//Cobros//ES", "CALSCALE:GREGORIAN"]
+    if method:
+        lines.append("METHOD:" + method)
+    lines.extend(["BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + now.astimezone(timezone.utc).strftime(utc),
+                  "DTSTART:" + start.strftime(utc), "DTEND:" + (start + timedelta(minutes=15)).strftime(utc),
+                  f"SEQUENCE:{sequence}", "SUMMARY:" + label, "DESCRIPTION:" + reason,
+                  "CLASS:PRIVATE", "TRANSP:TRANSPARENT",
+                  "STATUS:" + ("CANCELLED" if method == "CANCEL" else "CONFIRMED")])
+    if method:
+        attendee = "ATTENDEE;RSVP=TRUE:" if method == "REQUEST" else "ATTENDEE:"
+        lines.extend(["ORGANIZER:mailto:" + quote(organizer, safe="@"),
+                      attendee + "mailto:" + quote(event["email"], safe="@")])
+    if method != "CANCEL":
+        for day in event["alarms"]:
+            if event_timestamp(day) < now:
+                continue
+            lines.extend(["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + label,
+                          "TRIGGER;VALUE=DATE-TIME:" + event_timestamp(day).strftime(utc), "END:VALARM"])
+    lines.extend(["END:VEVENT", "END:VCALENDAR"])
+    folded = []
+    for line in lines:
+        # All iCalendar fields above use ASCII. A continuation starts with one space.
+        while len(line) > 75:
+            folded.append(line[:75])
+            line = " " + line[75:]
+        folded.append(line)
+    return "\r\n".join([*folded, ""]).encode("ascii")
+
+
+def invitation_email(record, configured_from, now):
+    event = record["event"]
+    method = record["method"]
+    message = EmailMessage()
+    message["From"] = configured_from
+    message["To"] = event["email"]
+    message["Date"] = format_datetime(now)
+    message["Message-ID"] = make_msgid(domain=record["organizer"].rsplit("@", 1)[1])
+    day = date.fromisoformat(event["day"]).strftime("%d/%m/%Y")
+    due = date.fromisoformat(event["dueOn"]).strftime("%d/%m/%Y")
+    if method == "CANCEL":
+        message["Subject"] = "Aviso de calendario cancelado · Vinicius Molding"
+        message.set_content(f"Se canceló el recordatorio de pago que habíamos agendado para el {day}.")
+    else:
+        message["Subject"] = "Invitación de calendario · Vinicius Molding"
+        message.set_content(f"Fecha de pago registrada: {due}.\n\n"
+                            f"Te invitamos a agregar a tu calendario el recordatorio del {day} "
+                            "a las 9:00 a. m., hora de Colombia.")
+    data = invitation_calendar(event, now, method=method, organizer=record["organizer"], sequence=record["sequence"])
+    message.add_attachment(data, maintype="text", subtype="calendar", filename="recordatorio-vinicius.ics",
+                           params={"method": method, "charset": "UTF-8", "component": "VEVENT"})
+    return message
 
 
 def assign_date(store, actor, order, body):

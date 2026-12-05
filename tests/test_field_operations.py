@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -695,6 +696,92 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertIn("08/03/2027 por la entrega del 01/03/2027", message)
         self.assertIn("Total a recoger: $500.000 COP.", message)
         self.assertIn("Saldo total pendiente con Vinicius Molding: $900.000 COP.", message)
+
+    def test_customer_calendar_invitation_sends_updates_and_cancellation(self):
+        contact = {"name": "Cliente Calendario", "documentType": "CC", "document": "000412",
+                   "phone": "3000000012", "email": "usuario+agenda@example.invalid",
+                   "business": "Sede de prueba", "address": "Calle 1", "city": "Cali"}
+        day = datetime(2026, 12, 5, 10, tzinfo=server.receivables.COLOMBIA)
+        settings = {"host": "smtp.example.invalid", "from": "Vinicius Molding <pagos@example.invalid>"}
+        with patch.object(server.receivables, "local_now", return_value=day), \
+                patch.object(server.campaigns, "smtp_settings", return_value=settings), \
+                patch.object(server.campaigns, "send_email") as send:
+            customer = self.request("POST", "/api/operations/customers", self.advisor, contact, 201)[0]["customer"]
+            endpoint = "/api/operations/customers/" + customer["id"]
+            order = self.request("POST", endpoint + "/deliveries", self.advisor, {
+                "total": 150000, "terms": "credito", "frequency": "semanal",
+            }, 201)[0]["order"]
+            self.assertEqual(self.request("GET", "/api/operations/receivables", self.admin)[0]["dues"][0]["calendarInviteState"],
+                             "pendiente")
+            self.assertTrue(server.next_collection_invitation())
+            self.assertFalse(server.next_collection_invitation())
+            message = send.call_args.args[0]
+            self.assertEqual(message["To"], "usuario+agenda@example.invalid")
+            part = list(message.iter_attachments())[0]
+            self.assertEqual((part.get_content_type(), part.get_param("method")), ("text/calendar", "REQUEST"))
+            invite = part.get_payload(decode=True).decode()
+            self.assertIn("ATTENDEE;RSVP=TRUE:mailto:usuario%2Bagenda@example.invalid", invite)
+            self.assertIn("ORGANIZER:mailto:pagos@example.invalid", invite)
+            self.assertIn("DTSTART:20261212T140000Z", invite)
+            self.assertIn("TRIGGER;VALUE=DATE-TIME:20261210T140000Z", invite)
+            self.assertIn("TRIGGER;VALUE=DATE-TIME:20261211T140000Z", invite)
+            first_uid = next(line for line in invite.splitlines() if line.startswith("UID:"))
+            self.assertEqual(self.request("GET", "/api/operations/receivables", self.admin)[0]["dues"][0]["calendarInviteState"],
+                             "enviado")
+
+            with server.LOCK:
+                store = server.load_store()
+                entry = next(row for row in store["fieldOrders"] if row["id"] == order["id"])
+                entry["commitments"][0]["dueOn"] = "2026-12-14"
+                server.save_store(store)
+            self.assertTrue(server.next_collection_invitation())
+            change = list(send.call_args.args[0].iter_attachments())[0].get_payload(decode=True).decode()
+            self.assertIn(first_uid, change)
+            self.assertIn("SEQUENCE:1", change)
+            self.assertIn("DTSTART:20261214T140000Z", change)
+            self.request("POST", "/api/operations/orders/" + order["id"] + "/payments", self.advisor,
+                         {"amount": 150000, "paidOn": "2026-12-05", "method": "Efectivo"}, 201)
+            self.assertTrue(server.next_collection_invitation())
+            self.assertFalse(server.next_collection_invitation())
+            part = list(send.call_args.args[0].iter_attachments())[0]
+            cancel = part.get_payload(decode=True).decode()
+            self.assertEqual(part.get_param("method"), "CANCEL")
+            self.assertIn(first_uid, cancel)
+            self.assertIn("SEQUENCE:2", cancel)
+            self.assertIn("STATUS:CANCELLED", cancel)
+            self.assertEqual(send.call_count, 3)
+
+    def test_overdue_calendar_event_can_be_downloaded_while_email_is_unconfigured(self):
+        contact = {"name": "Cliente Demo", "documentType": "CC", "document": "000413",
+                   "phone": "3000000013", "email": "cliente@example.invalid",
+                   "business": "Sede de prueba", "address": "Calle 1", "city": "Cali"}
+        start = datetime(2026, 12, 3, 9, tzinfo=server.receivables.COLOMBIA)
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "smtp_settings", return_value={}), \
+                patch.object(server.campaigns, "send_email") as send:
+            customer = self.request("POST", "/api/operations/customers", self.advisor, contact, 201)[0]["customer"]
+            endpoint = "/api/operations/customers/" + customer["id"]
+            self.request("POST", endpoint + "/deliveries", self.advisor, {"total": 100000, "terms": "saldo"}, 201)
+            clock.return_value = start + timedelta(days=2, hours=2)
+            row = self.request("GET", "/api/operations/receivables", self.advisor)[0]["dues"][0]
+            self.assertEqual((row["calendarInviteState"], row["calendarInviteDay"]), ("sin_correo", "2026-12-07"))
+            self.assertFalse(server.next_collection_invitation())
+            send.assert_not_called()
+            route = "/api/operations/receivables/" + row["id"] + "/invitation.ics"
+            self.request("GET", route, expected=401)
+            self.request("GET", route, self.other, expected=404)
+            with closing(HTTPConnection(*self.http.server_address, timeout=5)) as connection:
+                connection.request("GET", route, headers={"Cookie": self.advisor})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn("text/calendar", response.getheader("Content-Type"))
+                self.assertIn("recordatorio-vinicius.ics", response.getheader("Content-Disposition"))
+                calendar = response.read().decode()
+                self.assertIn("DTSTART:20261207T140000Z", calendar)
+                self.assertIn("Fecha de pago registrada: 03/12/2026", calendar)
+                self.assertNotIn(contact["email"], calendar)
+            self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "panel"})
+            self.request("GET", route, self.advisor, expected=404)
 
     def test_consignment_value_and_recurring_balance_are_separate(self):
         customer = self.create_customer()
