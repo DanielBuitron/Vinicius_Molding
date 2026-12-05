@@ -109,7 +109,7 @@ def invitation_event(entry, customer, now, previous=None):
 
 def calendar_invitation_state(store, entry, customer, now, sender):
     prior = store.get("collectionInvitations", {}).get(entry["id"], {})
-    previous = prior.get("event") if prior.get("method") == "REQUEST" else None
+    previous = prior_invitation_event(prior, now)
     event = invitation_event(entry, customer, now, previous)
     if not event:
         return {}
@@ -117,6 +117,15 @@ def calendar_invitation_state(store, entry, customer, now, sender):
     if previous == event and (not sender or prior.get("organizer") == sender):
         state = prior["state"]
     return {"calendarInviteState": state, "calendarInviteDay": event["day"]}
+
+
+def prior_invitation_event(prior, now):
+    if prior.get("method") != "REQUEST":
+        return None
+    event = prior["event"]
+    if prior["state"] == "pendiente" and event_timestamp(event["day"]) <= now:
+        return None
+    return event
 
 
 def reminder_dates(entry, as_of):
@@ -190,7 +199,7 @@ def claim_calendar_invitation(store, now, sender):
         if prior.get("state") == "enviando":
             continue
         entry = entries.get(entry_id)
-        previous = prior.get("event") if prior.get("method") == "REQUEST" else None
+        previous = prior_invitation_event(prior, now)
         target = invitation_event(entry, customers[entry["customerId"]], now, previous) if entry else None
         active = prior.get("active")
         if active and active["organizer"] == sender and (not target or target["email"] != active["event"]["email"]):
@@ -199,10 +208,15 @@ def claim_calendar_invitation(store, now, sender):
             method, event = "REQUEST", target
         else:
             continue
-        if (method, event, sender) == (prior.get("method"), prior.get("event"), prior.get("organizer")):
-            continue
+        same = (method, event, sender) == (prior.get("method"), prior.get("event"), prior.get("organizer"))
+        if same:
+            retry_at = prior.get("retryAt")
+            if prior["state"] != "pendiente" or not retry_at or datetime.fromisoformat(retry_at) > now:
+                continue
+        sequence = prior["sequence"] if same else prior.get("sequence", -1) + 1
         record = {"event": event, "method": method, "organizer": sender, "state": "enviando",
-                  "sequence": prior.get("sequence", -1) + 1, "active": active}
+                  "sequence": sequence, "active": active,
+                  "attempts": (prior.get("attempts", 0) if same else 0) + 1}
         records[entry_id] = record
         return record
     return None
@@ -221,7 +235,7 @@ def event_timestamp(day):
     return datetime.combine(date.fromisoformat(day), time(9), COLOMBIA).astimezone(timezone.utc)
 
 
-def invitation_calendar(event, now, *, method="", organizer="", sequence=0):
+def invitation_calendar(event, now, *, method, organizer, sequence):
     label = "Recordatorio de pago Vinicius Molding"
     reason = "Fecha de pago registrada: " + date.fromisoformat(event["dueOn"]).strftime("%d/%m/%Y")
     utc = "%Y%m%dT%H%M%SZ"
@@ -229,17 +243,15 @@ def invitation_calendar(event, now, *, method="", organizer="", sequence=0):
     identity = "\n".join((event["id"], event["email"], organizer))
     uid = hashlib.sha256(identity.encode()).hexdigest()[:32] + "@viniciusmolding.com"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vinicius Molding//Cobros//ES", "CALSCALE:GREGORIAN"]
-    if method:
-        lines.append("METHOD:" + method)
+    lines.append("METHOD:" + method)
     lines.extend(["BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + now.astimezone(timezone.utc).strftime(utc),
                   "DTSTART:" + start.strftime(utc), "DTEND:" + (start + timedelta(minutes=15)).strftime(utc),
                   f"SEQUENCE:{sequence}", "SUMMARY:" + label, "DESCRIPTION:" + reason,
                   "CLASS:PRIVATE", "TRANSP:TRANSPARENT",
                   "STATUS:" + ("CANCELLED" if method == "CANCEL" else "CONFIRMED")])
-    if method:
-        attendee = "ATTENDEE;RSVP=TRUE:" if method == "REQUEST" else "ATTENDEE:"
-        lines.extend(["ORGANIZER:mailto:" + quote(organizer, safe="@"),
-                      attendee + "mailto:" + quote(event["email"], safe="@")])
+    attendee = "ATTENDEE;RSVP=TRUE:" if method == "REQUEST" else "ATTENDEE:"
+    lines.extend(["ORGANIZER:mailto:" + quote(organizer, safe="@"),
+                  attendee + "mailto:" + quote(event["email"], safe="@")])
     if method != "CANCEL":
         for day in event["alarms"]:
             if event_timestamp(day) < now:
@@ -276,7 +288,7 @@ def invitation_email(record, configured_from, now):
                             f"Te invitamos a agregar a tu calendario el recordatorio del {day} "
                             "a las 9:00 a. m., hora de Colombia.")
     data = invitation_calendar(event, now, method=method, organizer=record["organizer"], sequence=record["sequence"])
-    message.add_attachment(data, maintype="text", subtype="calendar", filename="recordatorio-vinicius.ics",
+    message.add_alternative(data, maintype="text", subtype="calendar",
                            params={"method": method, "charset": "UTF-8", "component": "VEVENT"})
     return message
 

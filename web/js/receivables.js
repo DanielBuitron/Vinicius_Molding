@@ -6,12 +6,12 @@ const collectionDelivery = {
 };
 
 const calendarInviteStatus = {
-  pendiente: "Invitación de calendario pendiente",
+  pendiente: "Invitación de calendario en cola automática",
   enviando: "Enviando invitación de calendario",
   enviado: "Invitación de calendario enviada",
   fallido: "Falló el envío de la invitación",
   incierto: "Envío de calendario por verificar",
-  sin_correo: "Correo pendiente de configuración",
+  sin_correo: "Esperando conexión del correo de Vinicius",
 };
 
 const collectionLink = day => "#/panel/cobros" + (day ? "?fecha=" + day : "");
@@ -64,11 +64,9 @@ function collectionReminderAction(row, today) {
   const isCurrent = !row.noticeOn || row.noticeOn === today;
   const automatic = row.automation && ["email", "whatsapp"].includes(row.reminderChannel);
   const status = isCurrent && (row.manualReminderState || row.automaticReminderState);
-  const calendar = row.calendarInviteState ? `
-    <small>${calendarInviteStatus[row.calendarInviteState]} · ${esc(row.calendarInviteDay)}</small>
-    ${["sin_correo", "fallido"].includes(row.calendarInviteState) ? `<a class="btn ghost small" download
-      href="${esc(apiUrl("/api/operations/receivables/" + encodeURIComponent(row.id) + "/invitation.ics"))}">Descargar evento</a>` : ""}
-  ` : "";
+  const calendar = row.calendarInviteState
+    ? `<small>${calendarInviteStatus[row.calendarInviteState]} · ${esc(row.calendarInviteDay)}</small>`
+    : "";
   if (automatic) {
     const channel = row.reminderChannel === "email" ? "correo" : "WhatsApp";
     return `<div class="collection-row-action">

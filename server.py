@@ -3232,9 +3232,6 @@ class Handler(BaseHTTPRequestHandler):
             if section == "receivables" and record_id and parts[2:] == ["reminder"] and method == "POST":
                 self.send_collection_reminder(record_id)
                 return
-            if section == "receivables" and record_id and parts[2:] == ["invitation.ics"] and method == "GET":
-                self.download_collection_invitation(record_id)
-                return
             with LOCK:
                 store = load_store()
                 roles = ("admin",) if section in ("users", "campaigns") else operations.ROLES
@@ -3267,26 +3264,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
         except operations.OperationError as error:
             self.send_json(error.status, {"error": str(error)})
-
-    def download_collection_invitation(self, entry_id):
-        now = receivables.local_now()
-        with LOCK:
-            store = load_store()
-            actor = self.require_user(store, operations.ROLES)
-            if not actor:
-                return
-            entry = next((row for row in receivables.calendar_entries(store, actor, as_of=now.date())["dues"]
-                          if row["id"] == entry_id), None)
-            event = None
-            if entry:
-                customer = operations.find(store["fieldCustomers"], entry["customerId"], "Cliente no encontrado.")
-                prior = store.get("collectionInvitations", {}).get(entry_id, {})
-                previous = prior.get("event") if prior.get("method") == "REQUEST" else None
-                event = receivables.invitation_event(entry, customer, now, previous)
-        if not event:
-            raise operations.OperationError(404, "No hay un evento de cobro disponible para descargar.")
-        self.send_bytes(200, receivables.invitation_calendar(event, now), "text/calendar; charset=utf-8",
-                        {"Content-Disposition": 'attachment; filename="recordatorio-vinicius.ics"', "Cache-Control": "no-store"})
 
     def send_collection_reminder(self, entry_id):
         day = receivables.local_now().date()
@@ -5445,13 +5422,23 @@ def next_collection_invitation():
     state = "enviado"
     try:
         campaigns.send_email(receivables.invitation_email(record, settings["from"], now))
-    except (campaigns.smtplib.SMTPResponseException, campaigns.smtplib.SMTPRecipientsRefused, ValueError):
+    except campaigns.smtplib.SMTPResponseException as error:
+        state = "pendiente" if 400 <= error.smtp_code < 500 else "fallido"
+    except campaigns.smtplib.SMTPRecipientsRefused as error:
+        codes = [code for code, _ in error.recipients.values()]
+        state = "pendiente" if codes and all(400 <= code < 500 for code in codes) else "fallido"
+    except ConnectionRefusedError:
+        state = "pendiente"
+    except ValueError:
         state = "fallido"
     except (campaigns.smtplib.SMTPException, OSError):
         state = "incierto"
     with LOCK:
         store = load_store()
         current = store["collectionInvitations"][record["event"]["id"]]
+        if state == "pendiente":
+            delay = timedelta(minutes=min(60, 2 ** min(current["attempts"], 6)))
+            current["retryAt"] = (receivables.local_now() + delay).isoformat()
         receivables.complete_calendar_invitation(current, state)
         save_store(store)
     return True
