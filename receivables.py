@@ -10,6 +10,7 @@ import operations
 
 COLOMBIA = timezone(timedelta(hours=-5))
 CHANNELS = ("panel", "email", "whatsapp")
+DELIVERY_CLAIMED = {"enviando", "enviado", "incierto"}
 
 
 def local_now():
@@ -39,6 +40,27 @@ def customer_channel(customer, value):
     return value
 
 
+def collection_channel(customer):
+    return customer.get("collectionChannel") or ("whatsapp" if contact_channel(customer, "whatsapp") else "panel")
+
+
+def manual_state(store, entry_id, day):
+    record = store.get("collectionManualReminders", {}).get(entry_id, {})
+    return record.get("state", "") if record.get("day") == day else ""
+
+
+def automatic_states(store, day):
+    states = {}
+    for notice in store.get("collectionNotices", {}).values():
+        if day not in (notice.get("attemptDay"), notice.get("noticeOn")) or notice["channel"] == "panel":
+            continue
+        entry_ids = notice["entryIds"] if notice["phase"] == "reminder" else [notice["entryId"]]
+        for item in entry_ids:
+            if item not in states or states[item] not in DELIVERY_CLAIMED:
+                states[item] = notice["state"]
+    return states
+
+
 def reminder_dates(entry, as_of):
     due = date.fromisoformat(entry["dueOn"])
     frequency = entry["frequency"]
@@ -57,6 +79,7 @@ def reminder_dates(entry, as_of):
 def calendar_entries(store, actor=None, *, as_of=None):
     as_of = as_of or local_now().date()
     customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
+    states = automatic_states(store, as_of.isoformat()) if actor is not None else {}
     dues, reviews, undated, reminders = [], [], [], []
     for order in store.get("fieldOrders", []):
         customer = customers.get(order["customerId"])
@@ -81,9 +104,10 @@ def calendar_entries(store, actor=None, *, as_of=None):
                      "followUntilPaid": follow_until_paid, "terms": order.get("terms", ""),
                      "automation": due.get("automatic", order.get("automaticCollection", False))}
             if actor is not None:
-                manual = store.get("collectionManualReminders", {}).get(entry["id"], {})
                 entry["reminderPhone"] = contact_channel(customer, "whatsapp")
-                entry["manualReminderState"] = manual.get("state", "") if manual.get("day") == as_of.isoformat() else ""
+                entry["reminderChannel"] = collection_channel(customer)
+                entry["manualReminderState"] = manual_state(store, entry["id"], as_of.isoformat())
+                entry["automaticReminderState"] = states.get(entry["id"], "")
             dues.append(entry)
             reminders.extend({**entry, "noticeOn": day.isoformat()} for day in reminder_dates(entry, as_of))
         unplanned = balance - sum(due["balance"] for due in open_dues)
@@ -138,29 +162,31 @@ def plan_notices(store, now=None):
         else:
             continue
         customer = customers[entry["customerId"]]
-        channel = customer.get("collectionChannel", "panel")
+        channel = collection_channel(customer)
         external = bool(not repeating and not review and entry["automation"] and contact_channel(customer, channel)
-                        and (phase != "scheduled" or entry["dueOn"] > today))
+                        and (phase != "scheduled" or (entry["dueOn"] > today and customer.get("collectionChannel") == channel))
+                        and (entry["dueOn"] >= today or customer.get("collectionChannel") == channel))
+        state = "pendiente" if external else "panel"
         key = notice_key(entry, phase)
         if key in notices:
             notice = notices[key]
-            if notice["state"] in ("panel", "pendiente") and notice["channel"] != channel:
-                notice.update(channel=channel, state="pendiente" if external else "panel")
+            if notice["state"] in ("panel", "pendiente") and (notice["channel"], notice["state"]) != (channel, state):
+                notice.update(channel=channel, state=state)
                 changed = True
             continue
         notices[key] = {"entryId": entry["id"], "phase": phase, "customerId": customer["id"],
                         "at": now.astimezone(timezone.utc).isoformat(), "readBy": [],
-                        "state": "pendiente" if external else "panel", "channel": channel}
+                        "state": state, "channel": channel}
         changed = True
     daily = {}
     if now.time() >= time(9):
         for entry in entries["reminders"]:
-            if entry["noticeOn"] == today:
+            if entry["automation"] and entry["noticeOn"] == today:
                 daily.setdefault(entry["customerId"], []).append(entry["id"])
     for customer_id, entry_ids in daily.items():
         key = f"recordatorio:{customer_id}:{today}"
         customer = customers[customer_id]
-        channel = customer.get("collectionChannel", "panel")
+        channel = collection_channel(customer)
         state = "pendiente" if contact_channel(customer, channel) else "panel"
         existing = notices.get(key)
         if not existing:
@@ -241,7 +267,7 @@ def calendar_feed(entries, updated):
     return ("\r\n".join([*lines, "END:VCALENDAR", ""])).encode("utf-8")
 
 
-def send_notice(notice, entry, customer, settings, whatsapp):
+def send_notice(notice, entry, customer, settings, whatsapp, linked_send=None):
     channel = notice["channel"]
     address = contact_channel(customer, channel)
     name = customer["name"]
@@ -267,14 +293,18 @@ def send_notice(notice, entry, customer, settings, whatsapp):
         balance = money(entry["balance"]) + " COP"
         summary = f"El saldo pendiente del pedido {ref} es {balance}. La fecha acordada es el {day}."
         variables = [name, day, balance, ref]
+    text = f"Hola {name}.\n\n{summary}\n\nSi ya realizaste el pago, puedes compartir el comprobante con el equipo de Vinicius Molding."
     if channel == "email":
         email = EmailMessage()
         email["From"] = campaigns.smtp_settings()["from"]
         email["To"] = address
         email["Subject"] = "Vinicius Molding · " + notice_title(phase)
-        email.set_content(f"Hola {name}.\n\n{summary}\n\nSi ya realizaste el pago, puedes compartir el comprobante con el equipo de Vinicius Molding.")
+        email.set_content(text)
         campaigns.send_email(email)
     elif channel == "whatsapp":
+        if linked_send:
+            linked_send(address, text)
+            return
         template = settings[phase]
         language = settings["language"]
         if not re.fullmatch(r"[a-z0-9_]+", template) or not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", language):

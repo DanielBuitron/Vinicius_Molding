@@ -930,6 +930,22 @@ def bridge_status():
     return {"ok": False, "status": "offline", "connected": False, "hasQr": False}
 
 
+def collection_whatsapp_account():
+    session = bridge_status()
+    if session.get("connected"):
+        account = (session.get("me") or {}).get("id") or ""
+        return re.sub(r":\d+(?=@)", "", account)
+    return ""
+
+
+def send_linked_collection_message(account, phone, message):
+    result = bridge_request("/send", "POST", {
+        "account": account, "to": phone, "jid": phone + "@s.whatsapp.net", "text": message,
+    }, timeout=15)
+    if not isinstance(result, dict) or not result.get("ok"):
+        raise OSError("WhatsApp no confirmó el envío.")
+
+
 def linked_workspace(*, since="", include_chats=False):
     try:
         query = urllib.parse.urlencode({"since": since, "directory": "0" if include_chats else "1"})
@@ -3250,19 +3266,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(error.status, {"error": str(error)})
 
     def send_collection_reminder(self, entry_id):
-        today = receivables.local_now().date().isoformat()
+        day = receivables.local_now().date()
+        today = day.isoformat()
         with LOCK:
             store = load_store()
             actor = self.require_user(store, operations.ROLES)
             if not actor:
                 return
-            entry = next((row for row in receivables.calendar_entries(store, actor)["dues"] if row["id"] == entry_id), None)
+            entry = next((row for row in receivables.calendar_entries(store, actor, as_of=day)["dues"]
+                          if row["id"] == entry_id), None)
             if not entry:
                 raise operations.OperationError(404, "No hay un saldo pendiente para ese cobro.")
             phone = entry["reminderPhone"]
             if not phone:
                 raise operations.OperationError(400, "El cliente necesita un número de WhatsApp válido en su ficha.")
-            if entry["manualReminderState"] in ("enviando", "enviado", "incierto"):
+            if any(entry[field] in receivables.DELIVERY_CLAIMED for field in ("manualReminderState", "automaticReminderState")):
                 raise operations.OperationError(409, "Ya se solicitó un recordatorio para este cobro hoy.")
             customer = operations.find(store["fieldCustomers"], entry["customerId"], "Cliente no encontrado.")
             message = receivables.manual_reminder_message(store, entry, customer, today)
@@ -3275,13 +3293,12 @@ class Handler(BaseHTTPRequestHandler):
         status = 502
         try:
             ensure_wa_bridge()
-            session = bridge_status()
-            account = re.sub(r":\d+(?=@)", "", (session.get("me") or {}).get("id") or "")
-            if not (session.get("connected") and account):
+            account = collection_whatsapp_account()
+            if not account:
                 state, status = "fallido", 503
                 error = "WhatsApp está desconectado. Vincula la cuenta desde el panel de Administración."
-            elif bridge_request("/send", "POST", {"account": account, "to": phone,
-                                                   "jid": phone + "@s.whatsapp.net", "text": message}, timeout=15).get("ok"):
+            else:
+                send_linked_collection_message(account, phone, message)
                 state, status = "enviado", 200
         except (OSError, ValueError):
             pass
@@ -3364,7 +3381,10 @@ class Handler(BaseHTTPRequestHandler):
                           and operations.can_view_field_order(row, customer, actor)]
                 for order in orders:
                     order.pop("items", None)
-                return 200, {"customer": operations.customer_view(customer, actor), "orders": orders}
+                view = operations.customer_view(customer, actor)
+                if operations.can_review_customer_activity(customer, actor):
+                    view["collectionChannel"] = receivables.collection_channel(customer)
+                return 200, {"customer": view, "orders": orders}
             if record_id and method == "PATCH" and resource == "permissions":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 if not operations.can_review_customer_activity(customer, actor):
@@ -5294,43 +5314,64 @@ def next_collection_notice():
                  "due": os.environ.get("VM_COLLECTION_WA_DUE_TEMPLATE") or settings.get("dueTemplate", ""),
                  "reminder": os.environ.get("VM_COLLECTION_WA_REMINDER_TEMPLATE") or settings.get("reminderTemplate", ""),
                  "language": os.environ.get("VM_COLLECTION_WA_LANGUAGE") or settings.get("language") or "es_CO"}
+    account = collection_whatsapp_account()
+    now = receivables.local_now()
+    today = now.date().isoformat()
     selected = None
     with LOCK:
         store = load_store()
-        dirty = receivables.plan_notices(store)
+        dirty = receivables.plan_notices(store, now)
         notices = store["collectionNotices"]
-        candidates = [(key, notice) for key, notice in notices.items() if notice["state"] == "pendiente"
-                      and providers.get(notice["channel"])
-                      and (notice["channel"] != "whatsapp" or templates.get(notice["phase"]))]
+        candidates = [(key, notice) for key, notice in notices.items() if notice["state"] == "pendiente"]
         if candidates:
-            active = {item["id"]: item for item in receivables.calendar_entries(store)["dues"]}
+            active = {item["id"]: item for item in receivables.calendar_entries(store, as_of=now.date())["dues"]}
             customers = {item["id"]: item for item in store.get("fieldCustomers", [])}
             for key, notice in candidates:
-                customer = customers.get(notice["customerId"])
-                if notice["phase"] == "reminder":
-                    dues = [active[item] for item in notice["entryIds"] if item in active]
-                    balance = sum(operations.order_summary(order)["balance"] for order in store.get("fieldOrders", [])
-                                  if order["customerId"] == notice["customerId"])
-                    entry = {"dues": dues, "customerBalance": balance} if dues else None
-                else:
-                    entry = active.get(notice["entryId"])
-                if not entry or not customer or customer.get("collectionChannel") != notice["channel"] or not receivables.contact_channel(customer, notice["channel"]):
+                channel = notice["channel"]
+                enabled = providers.get(channel)
+                use_linked = channel == "whatsapp" and not (enabled and templates.get(notice["phase"]))
+                if not (account if use_linked else enabled):
+                    continue
+                if use_linked and notice["phase"] == "due" and (
+                        notice["entryId"] in active and active[notice["entryId"]]["dueOn"] < today):
                     notice["state"] = "omitido"
                     dirty = True
                     continue
-                notice["state"] = "enviando"
+                customer = customers.get(notice["customerId"])
+                ids = notice["entryIds"] if notice["phase"] == "reminder" else [notice["entryId"]]
+                if channel == "whatsapp":
+                    states = {item: receivables.manual_state(store, item, today) for item in ids}
+                    if "enviando" in states.values():
+                        continue
+                    ids = [item for item in ids if states[item] not in receivables.DELIVERY_CLAIMED]
+                dues = [active[item] for item in ids if item in active]
+                if not dues or not customer or receivables.collection_channel(customer) != channel or not receivables.contact_channel(customer, channel):
+                    notice["state"] = "omitido"
+                    dirty = True
+                    continue
+                if notice["phase"] == "reminder":
+                    balance = sum(operations.order_summary(order)["balance"] for order in store.get("fieldOrders", [])
+                                  if order["customerId"] == notice["customerId"])
+                    notice["entryIds"] = [row["id"] for row in dues]
+                    entry = {"dues": dues, "customerBalance": balance}
+                else:
+                    entry = dues[0]
+                notice.update(state="enviando", attemptDay=today)
                 dirty = True
-                selected = key, notice, entry, customer
+                selected = key, notice, entry, customer, use_linked
                 break
         if dirty:
             save_store(store)
     if selected is None:
         return False
-    key, notice, entry, customer = selected
+    key, notice, entry, customer, use_linked = selected
     result = "enviado"
+    send_linked = (lambda phone, text: send_linked_collection_message(account, phone, text)) if use_linked else None
     try:
-        receivables.send_notice(notice, entry, customer, templates, wa)
-    except (urllib.error.HTTPError, campaigns.smtplib.SMTPResponseException, ValueError):
+        receivables.send_notice(notice, entry, customer, templates, wa, send_linked)
+    except urllib.error.HTTPError as error:
+        result = "incierto" if use_linked and error.code >= 500 else "fallido"
+    except (campaigns.smtplib.SMTPResponseException, ValueError):
         result = "fallido"
     except (urllib.error.URLError, OSError, campaigns.smtplib.SMTPException):
         result = "incierto"

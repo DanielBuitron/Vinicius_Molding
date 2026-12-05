@@ -25,6 +25,7 @@ class FieldOperationsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         for mock in (patch.object(server, "DATA", Path(directory.name) / "store.json"),
                      patch.object(server, "read_config", return_value={}), patch.object(server, "_LOGIN_FAILS", {}),
+                     patch.object(server, "BRIDGE_URL", "http://127.0.0.1:1"),
                      patch.dict(os.environ, {"VM_ADMIN_PASSWORD": "prueba-admin-local"})):
             mock.start()
             self.addCleanup(mock.stop)
@@ -524,6 +525,79 @@ class FieldOperationsTests(unittest.TestCase):
             self.assertEqual(send.call_count, 2)
             self.request("POST", payment_url, self.advisor, {"amount": 80000, "paidOn": "2027-02-03", "method": "Efectivo"}, 201)
             self.request("POST", endpoint, self.advisor, {}, 404)
+
+    def test_due_reminder_uses_linked_whatsapp_without_meta_or_a_manual_click(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        agenda = "/api/operations/receivables"
+        start = datetime(2026, 12, 3, 9, tzinfo=server.receivables.COLOMBIA)
+        connected = {"connected": True, "me": {"id": "573000000000:7@s.whatsapp.net"}}
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server, "bridge_status", return_value={}) as bridge, \
+                patch.object(server, "bridge_request", return_value={"ok": True}) as send, \
+                patch.object(server.campaigns, "deliver_whatsapp") as cloud:
+            due = self.request("POST", endpoint + "/deliveries", self.advisor,
+                               {"total": 100000, "terms": "saldo"}, 201)[0]["order"]
+            self.assertEqual(self.request("GET", endpoint, self.admin)[0]["customer"]["collectionChannel"], "whatsapp")
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=2, minutes=-1)
+            bridge.return_value = connected
+            self.assertFalse(server.next_collection_notice())
+            clock.return_value = start + timedelta(days=2)
+            bridge.return_value = {}
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(self.request("GET", agenda, self.admin)[0]["dues"][0]["automaticReminderState"], "pendiente")
+            send.assert_not_called()
+            payment_url = "/api/operations/orders/" + due["id"] + "/payments"
+            self.request("POST", payment_url, self.advisor,
+                         {"amount": 20000, "paidOn": "2026-12-05", "method": "Efectivo"}, 201)
+            bridge.return_value = connected
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[:2], ("/send", "POST"))
+            payload = send.call_args.args[2]
+            self.assertEqual(payload["account"], "573000000000@s.whatsapp.net")
+            self.assertEqual(payload["to"], "573001002000")
+            self.assertIn("Venció el 03/12/2026", payload["text"])
+            self.assertIn("Total a recoger: $80.000 COP", payload["text"])
+            self.assertIn("Saldo total pendiente con Vinicius Molding: $80.000 COP", payload["text"])
+            row = self.request("GET", agenda, self.admin)[0]["dues"][0]
+            self.assertEqual(row["automaticReminderState"], "enviado")
+            self.request("POST", agenda + "/" + row["id"] + "/reminder", self.admin, {}, 409)
+
+            self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "panel"})
+            clock.return_value = start + timedelta(days=4)
+            self.assertFalse(server.next_collection_notice())
+            self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "whatsapp"})
+            self.assertTrue(server.next_collection_notice())
+            self.request("POST", payment_url, self.advisor,
+                         {"amount": 80000, "paidOn": "2026-12-07", "method": "Efectivo"}, 201)
+            clock.return_value = start + timedelta(days=6)
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(send.call_count, 2)
+            cloud.assert_not_called()
+
+    def test_automatic_reminder_excludes_balance_already_reminded_manually_today(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        agenda = "/api/operations/receivables"
+        start = datetime(2026, 12, 3, 9, tzinfo=server.receivables.COLOMBIA)
+        connected = {"connected": True, "me": {"id": "573000000000@s.whatsapp.net"}}
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server, "bridge_status", return_value=connected), \
+                patch.object(server, "ensure_wa_bridge"), patch.object(server, "bridge_request", return_value={"ok": True}) as send:
+            for amount in (100000, 30000):
+                self.request("POST", endpoint + "/deliveries", self.advisor, {"total": amount, "terms": "saldo"}, 201)
+            row = next(item for item in self.request("GET", agenda, self.admin)[0]["dues"] if item["balance"] == 100000)
+            clock.return_value = start + timedelta(days=2, minutes=-1)
+            self.request("POST", agenda + "/" + row["id"] + "/reminder", self.admin, {})
+            clock.return_value = start + timedelta(days=2)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("Total a recoger: $30.000 COP", send.call_args.args[2]["text"])
+            self.assertIn("Saldo total pendiente con Vinicius Molding: $130.000 COP", send.call_args.args[2]["text"])
 
     def test_panel_alerts_and_quotes_can_be_read_and_removed_per_user(self):
         customer = self.create_customer()

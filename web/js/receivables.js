@@ -51,8 +51,18 @@ function collectionCalendar(data, selected, today) {
   </section>`;
 }
 
-function collectionReminderAction(row) {
-  const status = row.manualReminderState;
+function collectionReminderAction(row, today) {
+  const isCurrent = !row.noticeOn || row.noticeOn === today;
+  const automatic = row.automation && ["email", "whatsapp"].includes(row.reminderChannel);
+  const status = isCurrent && (row.manualReminderState || row.automaticReminderState);
+  if (automatic) {
+    const channel = row.reminderChannel === "email" ? "correo" : "WhatsApp";
+    return `<div class="collection-row-action">
+      <small>${collectionDelivery[status] || ("Recordatorio automático por " + channel)}</small>
+      ${status === "fallido" && row.reminderPhone ? `<button type="button" class="btn ghost small"
+        data-collection-send="${esc(row.id)}">Reintentar por WhatsApp</button>` : ""}
+    </div>`;
+  }
   return `<div class="collection-row-action">
       ${row.reminderPhone ? `<small>WhatsApp +${esc(row.reminderPhone)}</small>
         ${["enviado", "enviando", "incierto"].includes(status) ? `<small>${collectionDelivery[status]}</small>` :
@@ -68,7 +78,7 @@ function collectionRows(rows, today, review = false) {
       <strong class="panel-row-title">${esc(row.siteName)}</strong></a><small>${esc(row.dueOn)}${review ?
         (row.merchandiseRemaining ? " · " + fieldMoney(row.merchandiseRemaining) + " en consignación" : "") :
         " · " + fieldMoney(row.balance)}</small></div>
-      ${fieldPill(...state)}${review ? "" : collectionReminderAction(row)}</article>`;
+      ${fieldPill(...state)}${review ? "" : collectionReminderAction(row, today)}</article>`;
   }).join("");
 }
 
@@ -99,7 +109,7 @@ function fieldReceivables(data) {
       ${reminders.length ? `<h3>Recordatorios de cobro</h3><div class="panel-list">${reminders.slice(0, selected ? reminders.length : 12).map(row =>
         `<article class="panel-row"><div class="panel-row-main"><a href="${fieldLink("clientes", row.customerId)}"><strong class="panel-row-title">${esc(row.siteName)}</strong></a>
         <small>Aviso ${esc(row.noticeOn)} · Cobro ${esc(row.dueOn)} · ${fieldMoney(row.balance)}</small></div>
-        ${selected && !dues.some(due => due.id === row.id) ? collectionReminderAction(row) : ""}</article>`).join("")}</div>` : ""}
+        ${!dues.some(due => due.id === row.id) ? collectionReminderAction(row, today) : ""}</article>`).join("")}</div>` : ""}
       ${reviews.length ? `<h3>Revisión de consignaciones</h3><div class="panel-list">${collectionRows(reviews, today, true)}</div>` : ""}
     </section>
   </div>
