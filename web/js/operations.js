@@ -171,7 +171,8 @@ function fieldRoutes(routes) {
     <option value="">Todos los asesores</option>
     ${[...advisors].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => fieldOption(id, name)).join("")}
     </select></label>` : "";
-  const body = `<div class="panel-stack">${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal()) : ""}
+  const pushControl = fieldAppInstalled() ? `<section class="panel-card" aria-label="Avisos del dispositivo">${fieldPushControl()}</section>` : "";
+  const body = `<div class="panel-stack">${pushControl}${advisor ? fieldCreatePanel("new-route", "Proponer ruta", fieldProposal()) : ""}
     <div data-route-metrics>${fieldRouteMetrics(counts)}</div>
     <section class="panel-card" data-route-list><header class="panel-panel-heading"><h2>${advisor ? "Mis rutas" : "Rutas del equipo"}</h2>${advisorSelector}</header>
       <div class="panel-filter" role="group" aria-label="Filtrar rutas por estado">${filters.map(([id, label]) =>
@@ -184,7 +185,8 @@ function fieldRoutes(routes) {
       <p class="panel-empty" role="status" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas con estos filtros." : "Todavía no hay rutas registradas."}</p></section></div>`;
   return adminShell("Rutas de entrega", body, {
     description: advisor ? "Propón recorridos y registra tus entregas." : "Revisa propuestas y consulta las entregas del equipo.",
-    actions: advisor ? fieldCreateButton("new-route", "Proponer ruta") : "",
+    actions: advisor ? `<a class="btn ghost" href="#/panel/notificaciones" data-field-notices>Avisos${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}</a>
+      ${fieldCreateButton("new-route", "Proponer ruta")}` : "",
   });
 }
 

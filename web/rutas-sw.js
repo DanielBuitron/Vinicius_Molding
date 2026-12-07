@@ -1,5 +1,6 @@
 const offlinePage = new URL("rutas-sin-conexion.html", self.registration.scope).href;
 const offlineCache = "vinicius-rutas-offline-v1";
+const noticeHref = (href) => /^#\/panel(?:\/|$)/.test(href || "") ? href : "#/panel/notificaciones";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(offlineCache).then((cache) => cache.add(offlinePage)).then(() => self.skipWaiting()));
@@ -18,7 +19,7 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("push", (event) => {
   try {
     const notice = event.data.json();
-    const href = /^#\/panel(?:\/|$)/.test(notice.href || "") ? notice.href : "#/panel/notificaciones";
+    const href = noticeHref(notice.href);
     event.waitUntil(self.registration.showNotification(notice.title || "Vinicius Molding", {
       body: notice.body, tag: notice.id, icon: "assets/rutas-192.png", data: { href },
     }));
@@ -27,12 +28,12 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = new URL("?app=rutas" + (event.notification.data?.href || "#/panel/notificaciones"), self.registration.scope);
+  const url = new URL("?app=rutas" + noticeHref(event.notification.data?.href), self.registration.scope);
   event.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (windows) => {
     const open = windows.find(client => client.url.startsWith(self.registration.scope) && client.url.includes("app=rutas"));
     if (open) {
-      await open.navigate(url.href);
-      return open.focus();
+      const navigated = await open.navigate(url.href).catch(() => null);
+      if (navigated) return navigated.focus();
     }
     return clients.openWindow(url.href);
   }));

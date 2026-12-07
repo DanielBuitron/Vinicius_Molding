@@ -5,7 +5,8 @@ function adminShell(title, body, opts = {}) {
   const group = (label, links) => `<nav class="panel-nav-group" aria-label="${label}"><p>${label}</p>${links}</nav>`;
   const admin = fieldIsAdmin();
   const management = admin ? group("Administración", item("usuarios", "Usuarios y roles")) : "";
-  const alerts = `${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}${item("cotizaciones", "Cotizaciones")}`;
+  const alerts = admin ? `${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}${item("cotizaciones", "Cotizaciones")}` : "";
+  const followUp = alerts ? group("Seguimiento", alerts) : "";
   const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
     ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}`) : "";
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
@@ -19,10 +20,10 @@ function adminShell(title, body, opts = {}) {
         <a class="panel-brand" href="${fieldPanelHome()}"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
         <details class="panel-mobile-nav">
           <summary>Menú</summary>
-          <div class="panel-mobile-menu">${group("Seguimiento", alerts)}${management}${shop}${account}</div>
+          <div class="panel-mobile-menu">${followUp}${management}${shop}${account}</div>
         </details>
         <div class="panel-primary">${group("Operaciones", item("rutas", "Rutas") + item("clientes", "Clientes") + item("cobros", "Cobros"))}</div>
-        <div class="panel-desktop-nav">${group("Seguimiento", alerts)}${management}${shop}</div>
+        <div class="panel-desktop-nav">${followUp}${management}${shop}</div>
         <div class="panel-desktop-account">${account}</div>
       </aside>
       <main class="admin-main ${waMode ? "admin-main-wa" : ""}" id="panel-content">
@@ -33,7 +34,7 @@ function adminShell(title, body, opts = {}) {
             <h1>${esc(title)}</h1>
             ${opts.description ? `<p class="panel-description">${esc(opts.description)}</p>` : ""}
           </div>
-          <div class="panel-heading-actions"><nav class="panel-shortcuts" aria-label="Accesos del panel">${alerts}</nav>${opts.actions || ""}</div>
+          <div class="panel-heading-actions">${alerts ? `<nav class="panel-shortcuts" aria-label="Accesos del panel">${alerts}</nav>` : ""}${opts.actions || ""}</div>
         </div>
         ${body}`}
       </main>
@@ -509,10 +510,11 @@ function inboxQuote(quote) {
 }
 
 function viewNotifications(payload) {
+  const admin = fieldIsAdmin();
   const data = payload || VM.notifData || {};
   const notes = data.notifications || [];
   const quotes = data.quotes || [];
-  const inQuotes = inboxTab === "quotes";
+  const inQuotes = admin && inboxTab === "quotes";
   const rows = inQuotes ? quotes : notes;
   const pageSize = 6;
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -530,16 +532,14 @@ function viewNotifications(payload) {
           data-href="${esc(note.href || "#/panel/notificaciones")}">Abrir</button>
           ${note.read ? "" : `<button type="button" class="btn ghost small" data-act="notif-read" data-id="${esc(note.id)}">Marcar leída</button>`}
           <button type="button" class="btn ghost small" data-act="notif-remove" data-id="${esc(note.id)}">Eliminar</button>
-          ${!fieldIsAdmin() && note.type === "advisor" && /^\d{10,13}$/.test(note.meta?.phone || "") ?
-            `<a class="btn ghost small" href="https://wa.me/${esc(note.meta.phone)}" target="_blank" rel="noopener">Contactar al cliente</a>` : ""}
       </div>
     </article>`).join("");
-  return adminShell("Notificaciones", `<div class="panel-stack"><section class="panel-card panel-inbox">
+  return adminShell(admin ? "Notificaciones" : "Avisos de operaciones", `<div class="panel-stack"><section class="panel-card panel-inbox">
     <header class="panel-panel-heading">
-      <div class="inbox-actions" aria-label="Listas de seguimiento">
+      ${admin ? `<div class="inbox-actions" aria-label="Listas de seguimiento">
         <button class="btn ghost" data-act="notif-tab" data-tab="alerts" aria-pressed="${!inQuotes}">Alertas · ${Number(data.unread || 0)} sin leer</button>
         <button class="btn ghost" data-act="notif-tab" data-tab="quotes" aria-pressed="${inQuotes}">Cotizaciones recientes</button>
-      </div>
+      </div>` : `<strong>${Number(data.unread || 0)} sin leer</strong>`}
       ${!inQuotes && data.unread ? '<button type="button" class="btn ghost small" data-act="notif-read-all">Marcar todas como leídas</button>' : ""}
     </header>
     <div class="panel-list" aria-label="${inQuotes ? "Cotizaciones recientes" : "Alertas"}">
@@ -550,7 +550,7 @@ function viewNotifications(payload) {
       <small>${inboxPage + 1} de ${pages}</small>
       <button type="button" class="btn ghost small" data-act="notif-page" data-page="${inboxPage + 1}" ${inboxPage + 1 >= pages ? "disabled" : ""}>Siguiente</button>
     </div>` : ""}
-    </section>${fieldPushControl()}</div>`);
+    </section>${fieldPushControl()}</div>`, admin ? {} : { back: { href: "#/panel/rutas", label: "Rutas" } });
 }
 
 function viewWompi() {

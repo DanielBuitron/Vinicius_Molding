@@ -1,5 +1,6 @@
 let renderSeq = 0;
 let bootCatalog, bootConfig, bootSession, bootComments;
+let panelAfterLogin;
 const storeAssets = new Map();
 const storeScriptUrl = document.currentScript.src;
 const fieldPanelHome = () => VM.user?.role === "admin" && !fieldAppLaunch && !fieldAppInstalled() ? "#/panel/resumen" : "#/panel/rutas";
@@ -28,7 +29,7 @@ function loadStoreAsset(file) {
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=7", "js/operations.js?v=19", "js/admin.js?v=289",
+    "js/receivables.js?v=7", "js/operations.js?v=20", "js/admin.js?v=290",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -248,7 +249,7 @@ async function pollNotificationsOnce() {
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
     const target = "notificaciones";
-    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}'], .panel-shortcuts a[href='#/panel/${target}']`)) {
+    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}'], .panel-shortcuts a[href='#/panel/${target}'], [data-field-notices]`)) {
       let badge = link.querySelector(".side-badge");
       if (!VM.notifUnread) badge?.remove();
       else {
@@ -266,10 +267,7 @@ async function pollNotificationsOnce() {
 function startNotificationsPoll() {
   stopNotificationsPoll();
   if (!VM.user || !VM.token) return;
-  if (VM.pushUser !== VM.user.id) {
-    VM.pushUser = VM.user.id;
-    fieldKeepPushRegistration().catch(() => {});
-  }
+  fieldKeepPushRegistration().catch(() => {});
   pollNotificationsOnce();
   VM.notifPollTimer = setInterval(pollNotificationsOnce, fieldIsAdmin() ? 4000 : 15000);
 }
@@ -534,7 +532,8 @@ async function render() {
 
   if (page === "login") {
     if (VM.user) {
-      location.hash = fieldPanelHome();
+      location.hash = panelAfterLogin || fieldPanelHome();
+      panelAfterLogin = undefined;
       return;
     }
     paint(viewLogin(), "site");
@@ -587,6 +586,7 @@ async function render() {
 
   if (page === "panel") {
     if (!VM.user) {
+      panelAfterLogin = location.hash;
       location.hash = "#/login";
       return;
     }
@@ -608,8 +608,10 @@ async function render() {
       if (seq !== renderSeq) return;
       leaveFieldRoute([]);
       if (err.status === 401) {
+        panelAfterLogin = location.hash;
         VM.user = null;
         VM.token = "";
+        fieldPushUser = undefined;
         localStorage.removeItem("vm_token");
         localStorage.removeItem("vm_user");
         location.hash = "#/login";
@@ -676,6 +678,7 @@ async function render() {
 async function adminView() {
   const tab = VM.parts[1] || "resumen";
   if (FIELD_TABS.includes(tab) && (tab !== "usuarios" || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
+  if (!fieldIsAdmin() && tab !== "notificaciones") return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
   if (tab === "cotizaciones") {
     const reference = VM.parts[2];
     const query = reference ? "?" + new URLSearchParams({ ref: reference }) : "";
@@ -685,7 +688,6 @@ async function adminView() {
     }
     return viewWhatsappQuotes(data);
   }
-  if (!fieldIsAdmin() && tab !== "notificaciones") return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
   if (tab === "campanas") {
     location.replace("#/panel/whatsapp/envios");
     return '<div class="boot"><p>Abriendo WhatsApp…</p></div>';
@@ -1469,6 +1471,11 @@ function bind() {
       try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch (err) { /* sale igual */ }
       VM.token = "";
       VM.user = null;
+      VM.notifUnread = 0;
+      VM.notifData = null;
+      VM.notifSeen = {};
+      fieldPushUser = undefined;
+      panelAfterLogin = undefined;
       localStorage.removeItem("vm_token");
       localStorage.removeItem("vm_user");
       location.hash = "#/inicio";
@@ -1599,7 +1606,8 @@ function bind() {
           VM.user = result.user;
           localStorage.removeItem("vm_token");
           localStorage.removeItem("vm_user");
-          location.hash = fieldPanelHome();
+          location.hash = panelAfterLogin || fieldPanelHome();
+          panelAfterLogin = undefined;
         } catch (err) {
           message.textContent = err.message;
           message.hidden = false;

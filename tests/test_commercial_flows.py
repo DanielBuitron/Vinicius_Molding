@@ -810,19 +810,19 @@ class WhatsAppTests(unittest.TestCase):
             self.assertEqual([(row["id"], row["source"]) for row in saved["whatsappQuotes"]], [(ref, "web")])
             self.assertFalse(saved["whatsappChats"][phone]["autoReply"])
 
-    def test_staff_notices_include_shared_handoffs_and_only_the_advisors_own_routes(self):
+    def test_staff_notices_keep_commercial_handoffs_in_administration(self):
         store = {"notifications": [
             {"id": "1", "type": "advisor", "href": "#/panel/whatsapp?chat=123", "readBy": ["ana"]},
             {"id": "2", "type": "quote", "href": "#/panel/cotizaciones/VM-COT-000000"},
-            {"id": "3", "type": "route", "href": "#/panel/rutas/mi-ruta", "meta": {"advisorId": "ana"}},
+            {"id": "3", "type": "route", "href": "#/panel/rutas/mi-ruta", "meta": {"advisorId": "ana"}, "readBy": ["ana"]},
             {"id": "4", "type": "route", "href": "#/panel/rutas/otra", "meta": {"advisorId": "otro"}},
             {"id": "5", "type": "order", "href": "#/panel/pedidos"},
         ]}
         with patch.object(server.receivables, "visible_notices", return_value=[]):
             advisor = server.staff_notices(store, {"id": "ana", "role": "asesor"})
             admin = server.staff_notices(store, {"id": "admin", "role": "admin"})
-        self.assertEqual([row["id"] for row in advisor], ["1", "2", "3"])
-        self.assertEqual(advisor[0]["href"], "#/panel/notificaciones")
+        self.assertEqual([row["id"] for row in advisor], ["3"])
+        self.assertEqual(advisor[0]["href"], "#/panel/rutas/mi-ruta")
         self.assertTrue(advisor[0]["read"])
         self.assertEqual([row["id"] for row in admin], list("12345"))
         self.assertFalse(admin[0]["read"])

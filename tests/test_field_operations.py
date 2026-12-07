@@ -612,6 +612,9 @@ class FieldOperationsTests(unittest.TestCase):
                 server.wa_record_quote(store, {"phone": customer["phone"], "name": customer["name"], "cart": []}, ref)
                 server.save_store(store)
             panel = self.request("GET", endpoint, self.advisor)[0]
+            self.assertNotIn("quotes", panel)
+            self.assertNotIn("advisorWaiting", panel)
+            self.assertEqual({item["type"] for item in panel["notifications"]}, {"cobro"})
             alert = next(item for item in panel["notifications"] if item["type"] == "cobro")
             self.assertEqual(alert["href"], "#/panel/cobros?fecha=2027-02-02")
             self.assertEqual(alert["day"], "2027-02-02")
@@ -619,17 +622,64 @@ class FieldOperationsTests(unittest.TestCase):
             own_alerts = self.request("GET", endpoint, self.advisor)[0]["notifications"]
             self.assertTrue(next(item for item in own_alerts if item["id"] == alert["id"])["read"])
             self.request("POST", endpoint, self.advisor, {"id": alert["id"], "remove": True})
-            self.request("POST", endpoint, self.advisor, {"quoteId": ref})
-            self.assertTrue(self.request("GET", "/api/staff/quotes", self.advisor)[0]["quotes"][0]["read"])
-            self.request("POST", endpoint, self.advisor, {"quoteId": ref, "remove": True})
+            self.request("POST", endpoint, self.advisor, {"quoteId": ref}, 403)
+            self.request("GET", "/api/staff/quotes", self.advisor, expected=403)
+            self.request("GET", "/api/staff/quotes?ref=" + ref, self.advisor, expected=403)
+            self.request("GET", "/api/staff/quotes?pdf=1&ref=" + ref, self.advisor, expected=403)
             own_panel = self.request("GET", endpoint, self.advisor)[0]
             self.assertNotIn(alert["id"], [item["id"] for item in own_panel["notifications"]])
-            self.assertEqual(own_panel["quotes"], [])
-            self.assertEqual(self.request("GET", "/api/staff/quotes?ref=" + ref, self.advisor)[0]["quote"]["id"], ref)
             admin_panel = self.request("GET", endpoint, self.admin)[0]
             self.assertFalse(admin_panel["quotes"][0]["read"])
             self.assertFalse(next(item for item in admin_panel["notifications"] if item["id"] == alert["id"])["read"])
+            self.request("POST", endpoint, self.admin, {"quoteId": ref})
+            self.assertTrue(self.request("GET", "/api/staff/quotes", self.admin)[0]["quotes"][0]["read"])
+            self.request("POST", endpoint, self.admin, {"quoteId": ref, "remove": True})
+            self.assertEqual(self.request("GET", "/api/staff/quotes", self.admin)[0]["quotes"], [])
+            self.assertEqual(self.request("GET", "/api/staff/quotes?ref=" + ref, self.admin)[0]["quote"]["id"], ref)
             self.assertEqual(len(self.request("GET", "/api/operations/receivables", self.advisor)[0]["dues"]), 1)
+
+    def test_installed_push_uses_the_same_role_and_route_scope_as_the_panel(self):
+        push_path = "/api/staff/push"
+        urls = {}
+        for role, cookie in (("admin", self.admin), ("asesor", self.advisor), ("otro", self.other)):
+            endpoint = "https://fcm.googleapis.com/fcm/send/prueba-" + role
+            keys = {"p256dh": base64.urlsafe_b64encode(bytes(65)).decode(),
+                    "auth": base64.urlsafe_b64encode(bytes(16)).decode()}
+            self.request("POST", push_path, cookie, {"subscription": {"endpoint": endpoint, "keys": keys}})
+            urls[endpoint] = role
+
+        customer = self.create_customer()
+        routes = "/api/operations/routes"
+        body = {"kind": "pueblo", "locality": "Dagua", "estimateMinutes": 50}
+        route = self.request("POST", routes, self.advisor, body, 201)[0]["route"]
+        self.request("PATCH", routes + "/" + route["id"], self.admin, {"action": "aprobar"})
+        when = datetime(2027, 2, 2, 10, tzinfo=server.receivables.COLOMBIA)
+        with patch.object(server.receivables, "local_now", return_value=when):
+            self.request("POST", "/api/operations/customers/" + customer["id"] + "/deliveries",
+                         self.advisor, {"total": 100000, "terms": "saldo"}, 201)
+            with server.LOCK:
+                store = server.load_store()
+                for kind, title in (("shop", "Catálogo abierto"), ("advisor", "Pide hablar con un asesor"),
+                                    ("order", "Nuevo pedido web"), ("quote", "Nueva cotización")):
+                    server.wa_push_notification(store, kind, title, "", meta={"advisorId": self.advisor_user["id"]})
+                server.save_store(store)
+            with patch.object(server.time, "sleep", side_effect=[None] * 10 + [StopIteration]), \
+                    patch.object(server.staff_push, "deliver", return_value="sent") as deliver:
+                with self.assertRaises(StopIteration):
+                    server.run_staff_push()
+
+            for role, cookie in (("admin", self.admin), ("asesor", self.advisor), ("otro", self.other)):
+                panel = self.request("GET", "/api/admin/notifications", cookie)[0]
+                sent = [call.args[1] for call in deliver.call_args_list if urls[call.args[0]["endpoint"]] == role]
+                self.assertCountEqual([row["id"] for row in sent], [row["id"] for row in panel["notifications"]])
+                if role == "asesor":
+                    self.assertEqual({row["type"] for row in panel["notifications"]}, {"route", "cobro"})
+                    self.assertIn("#/panel/rutas/" + route["id"], [row["href"] for row in sent])
+                elif role == "otro":
+                    self.assertEqual([row["href"] for row in sent], ["#/panel/clientes/" + customer["id"]])
+                else:
+                    self.assertTrue({"route", "cobro", "customer", "advisor", "quote", "shop", "order"} <=
+                                    {row["type"] for row in panel["notifications"]})
 
     def test_delivery_amount_only_and_automatic_reminders(self):
         customer = self.create_customer()

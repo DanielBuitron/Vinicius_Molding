@@ -1972,13 +1972,14 @@ def staff_notices(store, actor):
     for note in store.get("notifications", []):
         if actor["id"] in note.get("dismissedBy", []):
             continue
-        meta = note.get("meta") or {}
-        if actor["role"] == "asesor" and not (note["type"] in ("advisor", "quote") or meta.get("advisorId") == actor["id"]):
-            continue
+        if actor["role"] == "asesor":
+            meta = note.get("meta") or {}
+            assigned_route = note["type"] == "route" and meta.get("advisorId") == actor["id"]
+            new_customer = note["type"] == "customer" and meta.get("registeredBy") != actor["id"]
+            if not (assigned_route or new_customer):
+                continue
         visible = {**note, "read": actor["id"] in note.get("readBy", []) or
                    (actor["role"] == "admin" and note.get("read", False))}
-        if actor["role"] == "asesor" and visible["href"].startswith("#/panel/whatsapp"):
-            visible["href"] = "#/panel/notificaciones"
         notes.append(visible)
     return sorted(notes, key=lambda note: note.get("at", ""), reverse=True)
 
@@ -3254,6 +3255,15 @@ class Handler(BaseHTTPRequestHandler):
                                      "iniciar": "Ruta iniciada", "finalizar": "Ruta finalizada"}.get(action, "Ruta por revisar")
                             wa_push_notification(store, "route", title, route.get("locality") or "Ruta comercial",
                                                  "#/panel/rutas/" + route["id"], {"advisorId": route.get("advisorId")})
+                    elif section == "customers" and method == "POST" and not resource:
+                        registered = {"registeredBy": actor["id"]}
+                        if customer := payload.get("customer"):
+                            wa_push_notification(store, "customer", "Nuevo cliente registrado", customer["name"],
+                                                 "#/panel/clientes/" + customer["id"], registered)
+                        elif record_id == "import" and payload["accepted"]:
+                            count = payload["accepted"]
+                            wa_push_notification(store, "customer", "Directorio de clientes actualizado",
+                                                 f"Registros importados: {count}", "#/panel/clientes", registered)
                     if collection_changed:
                         receivables.plan_notices(store)
                     save_store(store)
@@ -4463,10 +4473,13 @@ class Handler(BaseHTTPRequestHandler):
             if not actor:
                 return
             notes = staff_notices(store, actor)
+            unread = sum(1 for note in notes if not note.get("read"))
+            if actor["role"] == "asesor":
+                self.send_json(200, {"ok": True, "unread": unread, "notifications": notes[:80]})
+                return
             quotes = [staff_quote_view(quote, actor) for quote in store.get("whatsappQuotes", [])
                       if actor["id"] not in quote.get("dismissedBy", [])]
             chats = list((store.get("whatsappChats") or {}).values())
-            unread = sum(1 for note in notes if not note.get("read"))
             waiting = sum(1 for chat in chats if chat.get("needsAdvisor"))
             self.send_json(200, {"ok": True, "autoReply": wa_cfg()["autoReply"], "unread": unread,
                                  "advisorWaiting": waiting, "notifications": notes[:80], "quotes": quotes[:40]})
@@ -4481,16 +4494,19 @@ class Handler(BaseHTTPRequestHandler):
             actor = self.require_user(store, operations.ROLES)
             if not actor:
                 return
-            cfg = read_config()
+            ref = str(body.get("quoteId") or "").strip()
+            if actor["role"] != "admin" and (ref or "autoReply" in body):
+                self.send_json(403, {"error": "Tu rol no tiene acceso a esta sección."})
+                return
+            cfg = read_config() if actor["role"] == "admin" else None
             if "autoReply" in body:
-                if self.mobile_panel_request() or actor["role"] != "admin":
+                if self.mobile_panel_request():
                     self.send_json(403, {"error": "Configura WhatsApp con la cuenta de administración desde un computador."})
                     return
                 wa = cfg.setdefault("whatsappApi", {})
                 wa["autoReply"] = str(body.get("autoReply")).lower() in ("1", "true", "yes", "on", "si", "sí")
                 write_config(cfg)
             note_id = str(body.get("id") or "").strip()
-            ref = str(body.get("quoteId") or "").strip()
             if ref:
                 quote = next((row for row in store.get("whatsappQuotes", []) if row["id"] == ref), None)
                 if not quote:
@@ -4508,13 +4524,13 @@ class Handler(BaseHTTPRequestHandler):
                     if reminder_id in eligible and (body.get("markAll") or reminder_id == note_id):
                         mark_staff_item(reminder, actor, "dismissedBy" if body.get("remove") else "readBy")
             save_store(store)
-        self.send_json(200, {"ok": True, "autoReply": wa_cfg(cfg)["autoReply"]})
+        self.send_json(200, {"ok": True, **({"autoReply": wa_cfg(cfg)["autoReply"]} if cfg is not None else {})})
 
     def staff_quotes(self, query):
         reference = (query.get("ref") or [""])[0]
         with LOCK:
             store = load_store()
-            actor = self.require_user(store, operations.ROLES)
+            actor = self.require_user(store)
             if not actor:
                 return
             rows = store.get("whatsappQuotes", [])
