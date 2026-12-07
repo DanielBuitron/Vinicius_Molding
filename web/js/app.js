@@ -28,8 +28,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=7", "js/operations.js?v=21", "js/admin.js?v=291",
+    "css/panel.css?v=19", "js/route-map.js?v=5", "js/campaigns.js?v=4",
+    "js/receivables.js?v=8", "js/operations.js?v=22", "js/admin.js?v=291",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }

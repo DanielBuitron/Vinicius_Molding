@@ -275,13 +275,14 @@ class FieldOperationsTests(unittest.TestCase):
         second = path + "/" + self.request("POST", path, self.advisor, draft, 201)[0]["route"]["id"]
         self.request("PATCH", second, self.admin, {"action": "aprobar"})
         self.request("PATCH", second, self.advisor, {"action": "iniciar"})
-        site = self.create_customer()["sites"][0]
+        customer = self.create_customer()
+        site = customer["sites"][0]
         payload = {**stop, "kind": "entrega", "siteId": site["id"]}
         self.request("PATCH", second, self.advisor, payload)
         again = self.request("PATCH", second, self.advisor, {**payload, "requestId": "parada-2"})[0]["route"]
         self.assertEqual(again["deliveredCount"], 2)
         self.assertEqual([item["siteId"] for item in again["stops"]], [site["id"]] * 2)
-        self.assertEqual([item["name"] for item in again["mapStops"]], [site["name"]] * 2)
+        self.assertEqual([item["name"] for item in again["mapStops"]], [customer["name"]] * 2)
 
     def test_stop_saves_delivery_once_and_can_attach_a_balance_after_closing(self):
         customer = self.create_customer()
@@ -317,6 +318,46 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual(sorted(order["total"] for order in orders), [100000, 500000])
         due = self.request("GET", "/api/operations/receivables", self.advisor)[0]["dues"]
         self.assertEqual(sorted(row["balance"] for row in due), [100000, 500000])
+
+    def test_stop_records_customer_delivery_new_balance_and_collection_without_selecting_a_site(self):
+        customer = self.create_customer()
+        routes = "/api/operations/routes"
+        deliveries = "/api/operations/customers/" + customer["id"] + "/deliveries"
+        route_id = self.request("POST", routes, self.advisor, {"kind": "ciudad", "locality": "Cali",
+                                                            "estimateMinutes": 30}, 201)[0]["route"]["id"]
+        endpoint = routes + "/" + route_id
+        self.request("PATCH", endpoint, self.admin, {"action": "aprobar"})
+        self.request("PATCH", endpoint, self.advisor, {"action": "iniciar"})
+        base = {"action": "marcar-parada", "customerId": customer["id"],
+                "position": {"lat": 3.44, "lng": -76.53, "accuracy": 8}}
+        visit = self.request("PATCH", endpoint, self.advisor,
+                             {**base, "kind": "normal", "requestId": "visita-cliente"})[0]["route"]
+        self.assertEqual(visit["stops"][0]["customerName"], customer["name"])
+        self.assertEqual(visit["mapStops"][0]["name"], customer["name"])
+        delivery = self.request("PATCH", endpoint, self.advisor, {**base, "kind": "entrega", "requestId": "mercancia",
+                                "delivery": {"total": 150000, "terms": "credito", "frequency": "semanal"}})[0]["route"]
+        self.assertEqual(delivery["stops"][-1]["delivery"]["total"], 150000)
+        self.assertEqual(delivery["deliveredCount"], 1)
+        debt = {**base, "kind": "saldo", "requestId": "saldo", "delivery": {"terms": "saldo", "total": 100000}}
+        order = self.request("PATCH", endpoint, self.advisor, debt)[0]["route"]["stops"][-1]["delivery"]
+        self.request("PATCH", endpoint, self.advisor, debt)
+        other_order = self.request("POST", deliveries, self.other, {"terms": "saldo", "total": 83000}, 201)[0]["order"]
+        payment = {**base, "kind": "cobro", "requestId": "pago", "payment": {"orderId": order["id"], "amount": 40000,
+                                                                         "method": "Efectivo"}}
+        self.request("PATCH", endpoint, self.advisor, {**payment, "payment": {**payment["payment"], "orderId": other_order["id"]}}, 403)
+        self.request("PATCH", endpoint, self.advisor, {**payment, "payment": {**payment["payment"], "amount": 100001}}, 400)
+        for _ in range(2):
+            route = self.request("PATCH", endpoint, self.advisor, payment)[0]["route"]
+            self.assertEqual(len(route["stops"]), 4)
+            self.assertEqual(route["stops"][-1]["payment"]["remaining"], 60000)
+        self.request("PATCH", endpoint, self.advisor, {**payment, "payment": {**payment["payment"], "amount": 50000}}, 409)
+        agenda = self.request("GET", "/api/operations/receivables", self.advisor)[0]
+        self.assertTrue(all(row["customerName"] == customer["name"] for row in agenda["dues"]))
+        self.assertEqual(next(row for row in agenda["dues"] if row["orderId"] == order["id"])["balance"], 60000)
+        self.request("PATCH", endpoint, self.advisor, {**payment, "requestId": "pago-restante",
+                                                       "payment": {**payment["payment"], "amount": 60000}})
+        agenda = self.request("GET", "/api/operations/receivables", self.advisor)[0]
+        self.assertNotIn(order["id"], [row["orderId"] for row in agenda["dues"]])
 
     def test_excel_preview_import_export_and_email_search(self):
         from openpyxl import Workbook, load_workbook

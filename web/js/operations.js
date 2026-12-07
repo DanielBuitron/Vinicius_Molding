@@ -181,7 +181,7 @@ function fieldRoutes(routes) {
         data-route-advisor-id="${esc(route.advisorId)}" data-route-status="${esc(route.status)}" data-route-delivered="${esc(route.deliveredCount)}" href="${fieldLink("rutas", route.id)}">
         <div class="panel-row-main"><strong class="panel-row-title">${esc(fieldLocationLabel(route))}</strong>
           <small>${advisor ? (route.kind === "ciudad" ? "Ciudad" : "Municipio") : esc(route.advisorName)} · ${fieldDate(route.createdAt)}</small></div>
-        <div class="panel-row-end">${fieldPill(FIELD_STATES[route.status], route.status)}<small>${fieldDuration(route.estimateMinutes * 60)} de recorrido estimado · ${fieldCount(route.deliveredCount, "sede con entrega", "sedes con entrega")}</small></div></a>`).join("")}</div>
+        <div class="panel-row-end">${fieldPill(FIELD_STATES[route.status], route.status)}<small>${fieldDuration(route.estimateMinutes * 60)} de recorrido estimado · ${fieldCount(route.deliveredCount, "entrega", "entregas")}</small></div></a>`).join("")}</div>
       <p class="panel-empty" role="status" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas con estos filtros." : "Todavía no hay rutas registradas."}</p></section></div>`;
   return adminShell("Rutas de entrega", body, {
     description: advisor ? "Propón recorridos y registra tus entregas." : "Revisa propuestas y consulta las entregas del equipo.",
@@ -229,13 +229,19 @@ const fieldRouteStopCount = (route) => route.stops.filter((stop) => stop.registe
 const fieldRouteDeliveryCount = (route) => route.stops.filter((stop) => stop.deliveredAt).length;
 
 function fieldStopDelivery(route, stop, advisor) {
+  if (stop.payment) {
+    const { orderId, amount, method, remaining } = stop.payment;
+    return `<div class="field-actions"><strong>Recogido ${fieldMoney(amount)} · ${esc(method)}</strong>
+      <small>Saldo después del pago ${fieldMoney(remaining)}</small>
+      <a class="panel-crumb" href="${fieldLink("clientes", stop.customerId)}?cobro=${encodeURIComponent(orderId)}">Ver registro del pago</a></div>`;
+  }
   const entry = stop.delivery;
   if (entry) {
     const labels = { contado: "Contado", credito: "Crédito", consignacion: "Consignación", saldo: "Saldo por cobrar" };
     return `<div class="field-actions"><strong>${esc(labels[entry.terms])} · ${fieldMoney(entry.total)}</strong>
       <a class="panel-crumb" href="${fieldLink("clientes", entry.customerId)}">Ver en la ficha del cliente</a></div>`;
   }
-  if (!advisor || (!stop.siteId && !(stop.deliveredAt && !stop.registeredAt))) return "";
+  if (!advisor || !stop.customerId || !(stop.registeredAt || stop.deliveredAt)) return "";
   return `<details class="panel-subform panel-disclosure"><summary>Registrar entrega o saldo</summary>
     <form class="form" data-form="field-route-stop-delivery" data-id="${esc(route.id)}">
       <input type="hidden" name="stopId" value="${esc(stop.id)}">
@@ -248,9 +254,10 @@ function fieldStopRecords(route, advisor, active) {
   const open = route.stops.some((stop) => stop.arrivedAt && !stop.departedAt);
   return route.stops.map((stop) => {
     const location = [stop.address, fieldLocationLabel(stop)].filter(Boolean).join(" · ");
+    const title = stop.customerName || stop.name;
     if (stop.registeredAt) {
-      const label = { normal: "Registrada", cliente: "Visita", entrega: "Entrega" }[stop.kind];
-      return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong>
+      const label = { normal: "Registrada", cliente: "Visita", entrega: "Entrega de mercancía", saldo: "Saldo por cobrar", cobro: "Recojo de dinero" }[stop.kind];
+      return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(title)}</strong>
         <p class="panel-meta">${fieldDate(stop.registeredAt)}${location ? " · " + esc(location) : ""}</p></div>
         ${fieldPill(label, stop.deliveredAt ? "finalizada" : "en_curso")}</div>
         ${fieldStopDelivery(route, stop, advisor)}</article>`;
@@ -262,29 +269,65 @@ function fieldStopRecords(route, advisor, active) {
     if (advisor && active && stop.arrivedAt && !stop.departedAt) {
       actions = `${stop.deliveredAt ? "" : fieldRouteAction(route, "entrega", "Confirmar entrega", stop.id, true)}${fieldRouteAction(route, "salida", "Registrar salida", stop.id)}`;
     }
-    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(stop.name)}</strong><p class="panel-meta">${esc(location)}</p></div>${status}</div>
+    return `<article class="field-record"><div class="panel-stop-heading"><div><strong class="panel-row-title">${esc(title)}</strong><p class="panel-meta">${esc(location)}</p></div>${status}</div>
       ${stop.arrivedAt ? `<p class="panel-meta">Llegada ${fieldDate(stop.arrivedAt)}${stop.departedAt ? ` · Salida ${fieldDate(stop.departedAt)} · ${fieldDuration(stop.durationSeconds)}` : ""}</p>` : ""}
       ${actions ? `<div class="field-actions">${actions}</div>` : ""}${fieldStopDelivery(route, stop, advisor)}</article>`;
   }).join("") || fieldEmpty("Aún no hay paradas registradas en esta ruta.");
 }
 
 function fieldStopForm(route, customers) {
-  const sites = customers.flatMap((customer) => customer.sites.map((site) => ({ ...site, customerName: customer.name })));
-  const selected = sites.find((site) => site.id === VM.qs.get("sede"));
+  const selected = customers.find((customer) => customer.id === VM.qs.get("cliente") ||
+    customer.sites.some((site) => site.id === VM.qs.get("sede")));
   return `<form class="form field-form panel-subform" data-form="field-route-stop" data-id="${esc(route.id)}">
     <label>Tipo de parada<select name="kind" data-route-stop-kind>
       ${fieldOption("normal", "Parada normal", selected ? "cliente" : "normal")}
       ${fieldOption("cliente", "Visita a cliente", selected ? "cliente" : "normal")}
-      ${fieldOption("entrega", "Entrega a cliente")}</select></label>
-    <label data-stop-site ${selected ? "" : "hidden"}>Cliente y sede<select name="siteId" ${selected ? "required" : "disabled"}>
-      <option value="">Selecciona una sede</option>${sites.map((site) => fieldOption(site.id,
-        [site.customerName, site.name, site.address].filter(Boolean).join(" · "), selected?.id)).join("")}</select></label>
-    <details class="field-stop-delivery panel-subform panel-disclosure" data-stop-delivery ${selected ? "" : "hidden"}>
-      <summary>Registrar entrega o saldo (opcional)</summary>
-      <fieldset class="field-form" ${selected ? "" : "disabled"}>${fieldDeliveryFields(true)}</fieldset>
-    </details>
+      ${fieldOption("entrega", "Entrega de mercancía")}${fieldOption("saldo", "Saldo por cobrar")}
+      ${fieldOption("cobro", "Recojo de dinero")}</select></label>
+    <label>Cliente<select name="customerId" ${selected ? "required" : ""}>
+      <option value="">Selecciona el cliente</option>${customers.map((customer) =>
+        fieldOption(customer.id, customer.name + (customer.document ? " · " + customer.document : ""), selected?.id)).join("")}</select></label>
+    <fieldset class="field-form" data-stop-kind="entrega" hidden disabled>${fieldDeliveryFields(true)}</fieldset>
+    <fieldset class="field-form" data-stop-kind="saldo" hidden disabled>
+      <label>Saldo que quedó por cobrar (COP)<input name="balance" type="number" inputmode="numeric" min="1" max="999999999" required></label>
+    </fieldset>
+    <fieldset class="field-form" data-stop-kind="cobro" hidden disabled>
+      <label>Saldo al que se aplica el pago<select name="orderId" required><option value="">Selecciona el saldo</option></select></label>
+      <label>Dinero recogido (COP)<input name="amount" type="number" inputmode="numeric" min="1" max="999999999" required></label>
+      <label>Medio de pago<select name="method"><option>Efectivo</option><option>Transferencia</option><option>Otro</option></select></label>
+      <small class="panel-meta" data-stop-payment-status role="status"></small>
+    </fieldset>
     <div class="panel-form-actions"><button class="btn" type="submit">Guardar parada con GPS</button>
       <a class="btn ghost" href="#/panel/clientes/nuevo?ruta=${esc(route.id)}">Registrar cliente nuevo</a></div></form>`;
+}
+
+async function updateStopPaymentChoices(form) {
+  const customerId = form.elements.customerId.value;
+  const select = form.elements.orderId;
+  const amount = form.elements.amount;
+  const status = form.querySelector("[data-stop-payment-status]");
+  const request = {};
+  form.stopPaymentRequest = request;
+  select.replaceChildren(new Option("Selecciona el saldo", ""));
+  amount.value = "";
+  status.textContent = "";
+  if (form.elements.kind.value !== "cobro" || !customerId) return;
+  status.textContent = "Consultando saldos pendientes…";
+  try {
+    const { orders } = await api(fieldEndpoint("customers", customerId));
+    if (form.stopPaymentRequest !== request || !form.isConnected) return;
+    const pending = orders.filter((order) => order.balance > 0 && order.recordedBy === VM.user.id);
+    for (const order of pending) {
+      const option = new Option(`${order.deliveredOn} · ${fieldMoney(order.balance)} pendientes`, order.id);
+      option.dataset.balance = order.balance;
+      select.add(option);
+    }
+    if (pending.length === 1) select.value = pending[0].id;
+    amount.max = select.selectedOptions[0]?.dataset.balance || 999999999;
+    status.textContent = pending.length ? "" : "Este cliente no tiene saldos que puedas cobrar desde tu cuenta.";
+  } catch (error) {
+    if (form.stopPaymentRequest === request && form.isConnected) status.textContent = error.message;
+  }
 }
 
 function fieldRoute(route, customers) {
@@ -419,7 +462,7 @@ function fieldOrder(order, admin) {
     const remaining = order.merchandiseRemaining;
     const editable = admin || order.recordedBy === VM.user.id;
     return `<details class="field-record panel-disclosure"><summary class="panel-record-summary">
-      <span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>Consignación · ${esc(order.deliveredOn)}</small></span>
+      <span class="panel-record-title"><strong>Consignación</strong><small>${esc(order.deliveredOn)}</small></span>
       ${fieldPill(remaining ? fieldMoney(remaining) + " en mercancía" : "Conciliada", remaining ? "propuesta" : "finalizada")}</summary>
       <p class="panel-meta">Mercancía entregada ${fieldMoney(order.total)} · Revisar ${esc(order.reviewOn)}</p>
       ${editable ? `<form class="form field-form panel-subform" data-form="field-consignment" data-id="${esc(order.id)}">
@@ -432,9 +475,9 @@ function fieldOrder(order, admin) {
   const terms = order.frequency ? `Crédito ${frequency[order.frequency]}` : order.terms === "saldo" ? "Saldo por cobrar" : order.terms === "contado" ? "Contado" :
     order.mode === "consignacion" ? "Consignación" : "Entrega";
   const canRecordPayment = admin || order.recordedBy === VM.user.id;
-  return `<details class="field-record panel-disclosure" data-field-order="${esc(order.id)}" ${VM.qs.get("cobro") === order.id ? "open" : ""}><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>${esc(order.deliveredOn)}</small></span>
+  return `<details class="field-record panel-disclosure" data-field-order="${esc(order.id)}" ${VM.qs.get("cobro") === order.id ? "open" : ""}><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(terms)}</strong><small>${esc(order.deliveredOn)}</small></span>
     ${fieldPill(order.balance ? `Saldo ${fieldMoney(order.balance)}` : "Pagado", order.balance ? "propuesta" : "finalizada")}</summary>
-    <p class="panel-meta">${esc(terms)} · Total ${fieldMoney(order.total)}${order.reviewOn ? ` · Revisar ${esc(order.reviewOn)}` : ""}</p>
+    <p class="panel-meta">Total ${fieldMoney(order.total)}${order.reviewOn ? ` · Revisar ${esc(order.reviewOn)}` : ""}</p>
     <div class="panel-order-details">
     ${order.dues.length ? `<div><strong>Vencimientos</strong><ul>${order.dues.map((due) => `<li>${esc(due.dueOn)} · ${fieldMoney(due.balance)} pendientes de ${fieldMoney(due.amount)}</li>`).join("")}</ul></div>` : ""}
     ${order.payments.length ? `<div><strong>Abonos recibidos</strong><ul>${order.payments.map((row) => `<li>${esc(row.paidOn)} · ${fieldMoney(row.amount)} · ${esc(row.method)} · ${esc(row.by)}</li>`).join("")}</ul></div>` : ""}</div>
@@ -940,9 +983,12 @@ async function submitFieldForm(form, data, submitter) {
           button.textContent = "Guardar parada con GPS";
         }
       }
-      data = { action: "marcar-parada", kind: data.kind, siteId: data.siteId,
+      const delivery = data.kind === "saldo" ? { terms: "saldo", total: Number(data.balance) } :
+        data.terms ? fieldDeliveryData(data) : null;
+      const payment = data.kind === "cobro" ? { orderId: data.orderId, amount: Number(data.amount), method: data.method } : null;
+      data = { action: "marcar-parada", kind: data.kind, customerId: data.customerId,
         requestId: form.fieldStopKey.id, position: form.fieldStopKey.position,
-        ...(data.terms ? { delivery: fieldDeliveryData(data) } : {}) };
+        ...(delivery ? { delivery } : {}), ...(payment ? { payment } : {}) };
     } else if (kind === "field-route-stop-delivery") {
       data = { action: "registrar-valor-parada", stopId: data.stopId, delivery: fieldDeliveryData(data) };
     } else {
@@ -987,8 +1033,8 @@ async function submitFieldForm(form, data, submitter) {
   if (result.user?.id === VM.user?.id && result.user) VM.user = result.user;
   let destination = !id && result.route ? fieldLink("rutas", result.route.id) :
     !id && result.customer ? fieldLink("clientes", result.customer.id) : "";
-  if (kind === "field-customer" && form.dataset.returnRoute && result.customer?.sites[0]) {
-    destination = fieldLink("rutas", form.dataset.returnRoute) + "?sede=" + encodeURIComponent(result.customer.sites[0].id);
+  if (kind === "field-customer" && form.dataset.returnRoute && result.customer) {
+    destination = fieldLink("rutas", form.dataset.returnRoute) + "?cliente=" + encodeURIComponent(result.customer.id);
   }
   if (data.action === "iniciar" && result.route) {
     try {
@@ -996,10 +1042,10 @@ async function submitFieldForm(form, data, submitter) {
       rememberFieldStart(result.route.id);
     } catch (error) { toast(error.message); }
   }
-  if (kind === "field-route-stop" && VM.qs.has("sede")) {
+  if (kind === "field-route-stop" && (VM.qs.has("cliente") || VM.qs.has("sede"))) {
     history.replaceState(null, "", fieldLink("rutas", id));
   }
-  toast(data.delivery && kind === "field-route-stop" ? "Parada y registro guardados" : "Cambios guardados");
+  toast((data.delivery || data.payment) && kind === "field-route-stop" ? "Parada y registro guardados" : "Cambios guardados");
   if (destination) location.hash = destination;
   else render();
 }
@@ -1019,12 +1065,18 @@ document.addEventListener("change", (event) => {
     form.querySelector("[data-field-import-result]").replaceChildren();
   }
   if (control.matches("[data-route-stop-kind]")) {
-    const site = form.elements.siteId;
-    site.closest("[data-stop-site]").hidden = site.disabled = control.value === "normal";
-    site.required = !site.disabled;
-    const record = form.querySelector("[data-stop-delivery]");
-    record.hidden = record.querySelector("fieldset").disabled = site.disabled;
-    record.open = control.value === "entrega";
+    form.elements.customerId.required = control.value !== "normal";
+    for (const fields of form.querySelectorAll("[data-stop-kind]")) {
+      fields.hidden = fields.disabled = fields.dataset.stopKind !== control.value;
+    }
+    updateStopPaymentChoices(form);
+  }
+  if (form.dataset.form === "field-route-stop" && control.name === "customerId") {
+    updateStopPaymentChoices(form);
+  }
+  if (form.dataset.form === "field-route-stop" && control.name === "orderId") {
+    form.elements.amount.max = control.selectedOptions[0]?.dataset.balance || 999999999;
+    form.elements.amount.value = "";
   }
   if (control.matches("[data-location-kind]")) {
     const zoned = control.value === "ciudad-zona";

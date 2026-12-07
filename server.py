@@ -3248,7 +3248,7 @@ class Handler(BaseHTTPRequestHandler):
                     if section == "routes":
                         action = body.get("action")
                         collection_changed = collection_changed or action == "registrar-valor-parada" or (
-                            action == "marcar-parada" and "delivery" in body)
+                            action == "marcar-parada" and ("delivery" in body or "payment" in body))
                         route = payload.get("route")
                         if route and (method == "POST" and not record_id or action in (
                                 "aprobar", "observar", "reenviar", "iniciar", "finalizar")):
@@ -3358,7 +3358,7 @@ class Handler(BaseHTTPRequestHandler):
             if record_id:
                 route = operations.find(routes, record_id, "Ruta no encontrada.")
                 if method == "GET" and not resource:
-                    return 200, {"route": operations.route_detail(route)}
+                    return 200, {"route": operations.route_detail(route, store)}
                 if method == "PATCH" and not resource:
                     return 200, {"route": operations.change_route(store, actor, route, body)}
                 if method == "POST" and resource == "points":

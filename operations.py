@@ -133,11 +133,17 @@ def route_summary(route):
             "actualSeconds": seconds_between(route["startedAt"], route["finishedAt"]) if route.get("finishedAt") else None}
 
 
-def route_detail(route):
+def route_detail(route, store):
     samples = route["points"]
     stops = []
+    records = []
     points = list(samples)
-    for stop in route["stops"]:
+    customers = {customer["id"]: customer for customer in store.get("fieldCustomers", [])}
+    owners = {site["id"]: customer for customer in customers.values() for site in customer["sites"]}
+    for original in route["stops"]:
+        customer = customers.get(original.get("customerId")) or owners.get(original.get("siteId") or original["id"])
+        stop = {**original, "customerId": customer["id"], "customerName": customer["name"]} if customer else original
+        records.append(stop)
         at = stop.get("registeredAt") or stop.get("deliveredAt") or stop.get("arrivedAt")
         position = stop.get("position")
         if position:
@@ -149,13 +155,14 @@ def route_detail(route):
             if gap(nearest) <= 60:
                 position = nearest
         if position:
-            stops.append({"name": stop["name"], "lat": position["lat"], "lng": position["lng"], "at": at})
+            stops.append({"name": stop.get("customerName") or stop["name"],
+                          "lat": position["lat"], "lng": position["lng"], "at": at})
     points.sort(key=lambda item: item["at"])
     if route.get("endPoint"):
         points.append(route["endPoint"])
     stops.sort(key=lambda item: item["at"])
     metres = sum(point_distance(start, end) for start, end in zip(points, points[1:]))
-    return {**route_summary(route), "stops": route["stops"], "points": points, "history": route["history"],
+    return {**route_summary(route), "stops": records, "points": points, "history": route["history"],
             "mapStops": stops, "gpsAtFinish": bool(route.get("endPoint")), "distanceMeters": round(metres)}
 
 
@@ -202,11 +209,13 @@ def record_stop_delivery(store, actor, route, stop, data):
     if not isinstance(data, dict):
         raise OperationError(400, "Revisa los datos de la entrega o el saldo.")
     at = stop.get("deliveredAt") or stop.get("registeredAt")
-    site_id = stop.get("siteId") or (stop["id"] if stop.get("deliveredAt") else "")
-    if not at or not site_id:
+    site_id = stop.get("siteId") or (stop["id"] if stop.get("deliveredAt") and not stop.get("registeredAt") else "")
+    customer_id = stop.get("customerId")
+    if not at or not (site_id or customer_id):
         raise OperationError(409, "Registra una visita o entrega a un cliente para agregar el valor.")
     customer = next((row for row in store.get("fieldCustomers", [])
-                     if any(site["id"] == site_id for site in row["sites"])), None)
+                     if (row["id"] == customer_id if customer_id else
+                         any(site["id"] == site_id for site in row["sites"]))), None)
     if customer is None:
         raise OperationError(404, "No se encontró el cliente de la parada.")
     request_id = hashlib.sha256((route["id"] + ":" + stop["id"]).encode("utf-8")).hexdigest()[:32]
@@ -218,29 +227,77 @@ def record_stop_delivery(store, actor, route, stop, data):
     return True
 
 
+def record_stop_payment(store, actor, route, stop, data):
+    if not isinstance(data, dict):
+        raise OperationError(400, "Selecciona el saldo al que corresponde el dinero recogido.")
+    order_id = text(data, "orderId", 55, required=True)
+    previous = stop.get("payment")
+    if previous and previous["orderId"] != order_id:
+        raise OperationError(409, "La parada ya tiene un pago aplicado a otro saldo.")
+    order = next((row for row in store.get("fieldOrders", [])
+                  if row["id"] == order_id and row["customerId"] == stop["customerId"]), None)
+    if not order:
+        raise OperationError(404, "No se encontró ese saldo para el cliente de la parada.")
+    if not can_record_field_payment(order, actor):
+        raise OperationError(403, "Solo quien registró el saldo o Administración puede confirmar este pago.")
+    paid_on = datetime.fromisoformat(stop["registeredAt"]).astimezone(timezone(timedelta(hours=-5))).date().isoformat()
+    request_id = hashlib.sha256((route["id"] + ":" + stop["id"] + ":pago").encode("utf-8")).hexdigest()[:32]
+    updated = apply_field_payment(store, actor, order, {**data, "paidOn": paid_on, "requestId": request_id})
+    if previous:
+        return False
+    payment = next(row for row in updated["payments"] if row.get("requestId") == request_id)
+    stop["payment"] = {"orderId": order_id, "amount": payment["amount"], "method": payment["method"],
+                       "remaining": updated["balance"]}
+    return True
+
+
 def record_route_stop(store, actor, route, body, at):
     request_id = text(body, "requestId", 55, required=True)
     kind = body.get("kind")
-    if kind not in ("normal", "cliente", "entrega"):
+    if kind not in ("normal", "cliente", "entrega", "saldo", "cobro"):
         raise OperationError(400, "Selecciona el tipo de parada.")
-    site_id = "" if kind == "normal" else text(body, "siteId", 55, required=True)
+    customer_id = text(body, "customerId", 55)
+    site_id = text(body, "siteId", 55)
+    customers = store.get("fieldCustomers", [])
+    customer = None
+    if customer_id:
+        customer = find(customers, customer_id, "Cliente no encontrado.")
+    elif site_id:
+        customer = next((row for row in customers if any(site["id"] == site_id for site in row["sites"])), None)
+        if not customer:
+            raise OperationError(404, "Elige el cliente de la parada.")
+    if kind != "normal" and not customer:
+        raise OperationError(400, "Elige el cliente de la parada.")
+    site = find(customer["sites"], site_id, "La sede no corresponde al cliente.") if site_id else None
+    if (kind == "cobro" and "delivery" in body) or (kind != "cobro" and "payment" in body):
+        raise OperationError(400, "Selecciona un registro que corresponda al tipo de parada.")
+    if kind == "saldo" and (not isinstance(body.get("delivery"), dict) or body["delivery"].get("terms") != "saldo"):
+        raise OperationError(400, "Indica el saldo que quedó pendiente.")
     prior = next((stop for stop in route["stops"] if stop["id"] == request_id), None)
     if prior:
-        if prior.get("kind") != kind or prior.get("siteId", "") != site_id:
+        expected_customer = customer["id"] if customer else ""
+        if (prior.get("kind") != kind or prior.get("siteId", "") != site_id or
+                prior.get("customerId", expected_customer) != expected_customer):
             raise OperationError(409, "Ese identificador pertenece a otra parada.")
+        if kind == "cobro":
+            record_stop_payment(store, actor, route, prior, body.get("payment"))
+            return None
         if "delivery" in body and record_stop_delivery(store, actor, route, prior, body["delivery"]):
             return prior["name"]
         return None
     position = route_position(body.get("position"), at)
     stop = {"name": "Parada normal"}
-    if kind != "normal":
-        site = find(customer_sites(store), site_id, "Elige la sede del cliente.")
-        stop = {**route_stop(site), "siteId": site["id"]}
+    if site:
+        stop = {**route_stop(site), "siteId": site_id}
+    if customer:
+        stop.update(name=customer["name"], customerId=customer["id"], customerName=customer["name"])
     stop.update(id=request_id, kind=kind, registeredAt=at, position=position)
     if kind == "entrega":
         stop["deliveredAt"] = at
     if "delivery" in body:
         record_stop_delivery(store, actor, route, stop, body["delivery"])
+    if kind == "cobro":
+        record_stop_payment(store, actor, route, stop, body.get("payment"))
     route["stops"].append(stop)
     return stop["name"]
 
@@ -262,7 +319,7 @@ def create_route(store, actor, body):
         route["stops"].append(route_stop(site))
         record_action(store, actor, route, "agregar-parada", route["createdAt"], site["name"])
     store.setdefault("fieldRoutes", []).insert(0, route)
-    return route_detail(route)
+    return route_detail(route, store)
 
 
 def change_route(store, actor, route, body):
@@ -293,11 +350,11 @@ def change_route(store, actor, route, body):
         elif action == "marcar-parada" and state == "en_curso":
             note = record_route_stop(store, actor, route, body, at)
             if note is None:
-                return route_detail(route)
+                return route_detail(route, store)
         elif action == "registrar-valor-parada" and state in ("en_curso", "finalizada"):
             stop = find(route["stops"], body.get("stopId"), "Parada no encontrada.")
             if not record_stop_delivery(store, actor, route, stop, body.get("delivery")):
-                return route_detail(route)
+                return route_detail(route, store)
             note = stop["name"]
         elif action == "finalizar" and state == "en_curso":
             if any(stop.get("arrivedAt") and not stop.get("departedAt") for stop in route["stops"]):
@@ -326,7 +383,7 @@ def change_route(store, actor, route, body):
         else:
             raise OperationError(409, "La acción no corresponde al estado de la ruta.")
     record_action(store, actor, route, action, at, note)
-    return route_detail(route)
+    return route_detail(route, store)
 
 
 def add_points(route, actor, body):

@@ -155,7 +155,8 @@ def calendar_entries(store, actor=None, *, as_of=None):
         if not customer or (actor is not None and not operations.can_view_field_order(order, customer, actor)):
             continue
         summary = operations.order_summary(order)
-        common = {"customerId": customer["id"], "siteName": order["siteName"], "orderId": order["id"],
+        common = {"customerId": customer["id"], "customerName": customer["name"],
+                  "siteName": order["siteName"], "orderId": order["id"],
                   "deliveredOn": order["deliveredOn"]}
         if order.get("terms") == "consignacion":
             if order["merchandiseRemaining"]:
@@ -406,13 +407,13 @@ def visible_notices(store, actor, entries=None):
             dues = [upcoming[entry_id] for entry_id in record["entryIds"] if entry_id in upcoming]
             if not dues:
                 continue
-            body = " · ".join(f'{row["siteName"]} {row["dueOn"]}: {money(row["balance"])}' for row in dues)
+            body = " · ".join(f'{row["customerName"]} {row["dueOn"]}: {money(row["balance"])}' for row in dues)
             day = record["noticeOn"]
         else:
             due = upcoming.get(record["entryId"])
             if not due or (record["phase"] in ("scheduled", "upcoming") and notice_key(due, "due") in store["collectionNotices"]):
                 continue
-            body = f'{due["siteName"]} · {due["dueOn"]}'
+            body = f'{due["customerName"]} · {due["dueOn"]}'
             if "balance" in due:
                 body += " · " + money(due["balance"])
             if due.get("canRecordPayment"):

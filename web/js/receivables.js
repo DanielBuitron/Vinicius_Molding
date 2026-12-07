@@ -89,7 +89,7 @@ function collectionRows(rows, today, review = false) {
   return rows.map(row => {
     const state = row.dueOn < today ? ["Vencido", "vencido"] : row.dueOn === today ? ["Hoy", "hoy"] : ["Programado", ""];
     return `<article class="panel-row collection-row"><div class="panel-row-main"><a href="${fieldLink("clientes", row.customerId)}">
-      <strong class="panel-row-title">${esc(row.siteName)}</strong></a><small>${esc(row.dueOn)}${review ?
+      <strong class="panel-row-title">${esc(row.customerName || row.siteName)}</strong></a><small>${esc(row.dueOn)}${review ?
         (row.merchandiseRemaining ? " · " + fieldMoney(row.merchandiseRemaining) + " en consignación" : "") :
         " · " + fieldMoney(row.balance)}</small></div>
       ${fieldPill(...state)}${review ? "" : collectionReminderAction(row, today)}</article>`;
@@ -121,7 +121,7 @@ function fieldReceivables(data) {
           <small>${esc(collectionDelivery[note.delivery] || "")}</small></article>`).join("")}</div></div>` : ""}
       <div class="panel-list">${collectionRows(dues, today) || fieldEmpty("No hay cobros pendientes en esta vista.")}</div>
       ${reminders.length ? `<h3>Recordatorios de cobro</h3><div class="panel-list">${reminders.slice(0, selected ? reminders.length : 12).map(row =>
-        `<article class="panel-row"><div class="panel-row-main"><a href="${fieldLink("clientes", row.customerId)}"><strong class="panel-row-title">${esc(row.siteName)}</strong></a>
+        `<article class="panel-row"><div class="panel-row-main"><a href="${fieldLink("clientes", row.customerId)}"><strong class="panel-row-title">${esc(row.customerName || row.siteName)}</strong></a>
         <small>Aviso ${esc(row.noticeOn)} · Cobro ${esc(row.dueOn)} · ${fieldMoney(row.balance)}</small></div>
         ${!dues.some(due => due.id === row.id) ? collectionReminderAction(row, today) : ""}</article>`).join("")}</div>` : ""}
       ${reviews.length ? `<h3>Revisión de consignaciones</h3><div class="panel-list">${collectionRows(reviews, today, true)}</div>` : ""}
@@ -129,7 +129,7 @@ function fieldReceivables(data) {
   </div>
   ${fieldIsAdmin() && data.undated.length ? `<section class="panel-card"><header class="panel-panel-heading"><h2>Ventas por completar</h2></header>
     <div class="panel-list">${data.undated.map(row => `<a class="panel-row" href="${fieldLink("clientes", row.customerId)}">
-      <div class="panel-row-main"><strong>${esc(row.siteName)}</strong><small>Falta fecha acordada · ${fieldMoney(row.balance)}</small></div></a>`).join("")}</div></section>` : ""}
+      <div class="panel-row-main"><strong>${esc(row.customerName || row.siteName)}</strong><small>Falta fecha acordada · ${fieldMoney(row.balance)}</small></div></a>`).join("")}</div></section>` : ""}
   </div>`, { description: "Consulta los cobros, sus recordatorios y las revisiones de consignación." });
 }
 
