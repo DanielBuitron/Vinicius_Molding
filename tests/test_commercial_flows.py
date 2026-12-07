@@ -814,8 +814,8 @@ class WhatsAppTests(unittest.TestCase):
         store = {"notifications": [
             {"id": "1", "type": "advisor", "href": "#/panel/whatsapp?chat=123", "readBy": ["ana"]},
             {"id": "2", "type": "quote", "href": "#/panel/cotizaciones/VM-COT-000000"},
-            {"id": "3", "type": "route", "href": "#/panel/rutas/mi-ruta", "meta": {"advisorId": "ana"}, "readBy": ["ana"]},
-            {"id": "4", "type": "route", "href": "#/panel/rutas/otra", "meta": {"advisorId": "otro"}},
+            {"id": "3", "type": "route", "title": "Ruta aprobada", "href": "#/panel/rutas/mi-ruta", "meta": {"advisorId": "ana"}, "readBy": ["ana"]},
+            {"id": "4", "type": "route", "title": "Ruta aprobada", "href": "#/panel/rutas/otra", "meta": {"advisorId": "otro"}},
             {"id": "5", "type": "order", "href": "#/panel/pedidos"},
         ]}
         with patch.object(server.receivables, "visible_notices", return_value=[]):

@@ -29,7 +29,7 @@ function loadStoreAsset(file) {
 function loadPanelAssets() {
   const files = [
     "css/panel.css?v=18", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=7", "js/operations.js?v=20", "js/admin.js?v=290",
+    "js/receivables.js?v=7", "js/operations.js?v=21", "js/admin.js?v=291",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -244,23 +244,25 @@ async function pollNotificationsOnce() {
   try {
     const data = await api("/api/admin/notifications");
     if (VM.user?.id !== user.id || VM.parts[0] !== "panel") return;
+    const changed = JSON.stringify(data.notifications) !== JSON.stringify(VM.notifData?.notifications);
     VM.notifData = data;
     VM.notifUnread = Number(data.unread || 0);
     const notes = data.notifications || [];
     notes.filter((n) => !n.read).slice(0, 5).reverse().forEach(pushNotifToast);
-    const target = "notificaciones";
-    for (const link of document.querySelectorAll(`.side a[href='#/panel/${target}'], .panel-shortcuts a[href='#/panel/${target}'], [data-field-notices]`)) {
+    for (const link of document.querySelectorAll("[data-notice-count]")) {
+      const count = panelNoticeCount(link.dataset.noticeCount);
       let badge = link.querySelector(".side-badge");
-      if (!VM.notifUnread) badge?.remove();
+      if (!count) badge?.remove();
       else {
         if (!badge) {
           badge = document.createElement("span");
           badge.className = "side-badge";
           link.appendChild(badge);
         }
-        badge.textContent = String(VM.notifUnread);
+        badge.textContent = String(count);
       }
     }
+    if (changed && VM.parts[1] === "notificaciones") render();
   } catch (err) { /* panel offline */ }
 }
 
@@ -601,6 +603,10 @@ async function render() {
       if (seq !== renderSeq) return;
       paint(html, "admin-body");
       mountFieldTrack();
+      const paymentOrder = VM.parts[1] === "clientes" && VM.qs.get("cobro");
+      if (paymentOrder) {
+        document.querySelector(`[data-field-order="${CSS.escape(paymentOrder)}"]`)?.scrollIntoView({ block: "start" });
+      }
       const campaign = document.querySelector('[data-form="field-campaign"]');
       if (campaign) syncCampaignFields(campaign);
       startNotificationsPoll();

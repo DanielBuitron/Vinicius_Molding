@@ -476,6 +476,10 @@ def can_view_field_order(order, customer, actor):
     return can_review_customer_activity(customer, actor)
 
 
+def can_record_field_payment(order, actor):
+    return can_review(actor) or order.get("recordedBy") == actor["id"]
+
+
 def credit_due(delivered, frequency):
     if frequency not in CREDIT_MONTHS:
         return delivered + timedelta(days=7 if frequency == "semanal" else 15)

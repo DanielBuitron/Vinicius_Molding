@@ -1,12 +1,16 @@
+const panelNoticeCount = (kind) => kind === "all" ? VM.notifUnread : VM.notifData?.unreadByType?.[kind];
+const panelNoticeBadge = (kind) => panelNoticeCount(kind) ? `<span class="side-badge">${panelNoticeCount(kind)}</span>` : "";
+
 function adminShell(title, body, opts = {}) {
   const tab = VM.parts[1] || "resumen";
   const current = tab === "asesor" || tab === "contacto" ? "whatsapp" : tab === "clave" ? "wompi" : tab;
-  const item = (id, label) => `<a href="#/panel/${id}"${current === id ? ' class="on" aria-current="page"' : ""}>${label}</a>`;
+  const item = (id, label, kind = "") => `<a href="#/panel/${id}"${current === id ? ' class="on" aria-current="page"' : ""}${kind ? ` data-notice-count="${kind}"` : ""}>${label}${panelNoticeBadge(kind)}</a>`;
   const group = (label, links) => `<nav class="panel-nav-group" aria-label="${label}"><p>${label}</p>${links}</nav>`;
   const admin = fieldIsAdmin();
   const management = admin ? group("Administración", item("usuarios", "Usuarios y roles")) : "";
-  const alerts = admin ? `${item("notificaciones", `Notificaciones${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}`)}${item("cotizaciones", "Cotizaciones")}` : "";
-  const followUp = alerts ? group("Seguimiento", alerts) : "";
+  const notifications = item("notificaciones", "Notificaciones", "all");
+  const alerts = admin ? notifications + item("cotizaciones", "Cotizaciones") : "";
+  const followUp = group(admin ? "Seguimiento" : "Avisos de operaciones", admin ? alerts : notifications);
   const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
     ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}`) : "";
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
@@ -22,7 +26,7 @@ function adminShell(title, body, opts = {}) {
           <summary>Menú</summary>
           <div class="panel-mobile-menu">${followUp}${management}${shop}${account}</div>
         </details>
-        <div class="panel-primary">${group("Operaciones", item("rutas", "Rutas") + item("clientes", "Clientes") + item("cobros", "Cobros"))}</div>
+        <div class="panel-primary">${group("Operaciones", item("rutas", "Rutas", "route") + item("clientes", "Clientes") + item("cobros", "Cobros", "cobro"))}</div>
         <div class="panel-desktop-nav">${followUp}${management}${shop}</div>
         <div class="panel-desktop-account">${account}</div>
       </aside>
@@ -515,7 +519,9 @@ function viewNotifications(payload) {
   const notes = data.notifications || [];
   const quotes = data.quotes || [];
   const inQuotes = admin && inboxTab === "quotes";
-  const rows = inQuotes ? quotes : notes;
+  const advisorTabs = [["alerts", "Todos"], ["route", "Rutas"], ["cobro", "Cobros"], ["customer", "Clientes"]];
+  const currentFilter = advisorTabs.some(([id]) => id === inboxTab) ? inboxTab : "alerts";
+  const rows = inQuotes ? quotes : !admin && currentFilter !== "alerts" ? notes.filter(note => note.type === currentFilter) : notes;
   const pageSize = 6;
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   inboxPage = Math.min(inboxPage, pages - 1);
@@ -530,6 +536,8 @@ function viewNotifications(payload) {
       <div class="inbox-actions">
           <button type="button" class="btn ghost small" data-act="notif-open" data-id="${esc(note.id)}"
           data-href="${esc(note.href || "#/panel/notificaciones")}">Abrir</button>
+          ${note.paymentHref ? `<button type="button" class="btn small" data-act="notif-open" data-id="${esc(note.id)}"
+            data-href="${esc(note.paymentHref)}">Registrar pago</button>` : ""}
           ${note.read ? "" : `<button type="button" class="btn ghost small" data-act="notif-read" data-id="${esc(note.id)}">Marcar leída</button>`}
           <button type="button" class="btn ghost small" data-act="notif-remove" data-id="${esc(note.id)}">Eliminar</button>
       </div>
@@ -539,7 +547,9 @@ function viewNotifications(payload) {
       ${admin ? `<div class="inbox-actions" aria-label="Listas de seguimiento">
         <button class="btn ghost" data-act="notif-tab" data-tab="alerts" aria-pressed="${!inQuotes}">Alertas · ${Number(data.unread || 0)} sin leer</button>
         <button class="btn ghost" data-act="notif-tab" data-tab="quotes" aria-pressed="${inQuotes}">Cotizaciones recientes</button>
-      </div>` : `<strong>${Number(data.unread || 0)} sin leer</strong>`}
+      </div>` : `<div class="inbox-actions" aria-label="Filtrar avisos por actividad">
+        ${advisorTabs.map(([id, label]) => `<button type="button" class="btn ghost small" data-act="notif-tab" data-tab="${id}" aria-pressed="${currentFilter === id}">${label}${panelNoticeBadge(id === "alerts" ? "all" : id)}</button>`).join("")}
+      </div>`}
       ${!inQuotes && data.unread ? '<button type="button" class="btn ghost small" data-act="notif-read-all">Marcar todas como leídas</button>' : ""}
     </header>
     <div class="panel-list" aria-label="${inQuotes ? "Cotizaciones recientes" : "Alertas"}">

@@ -674,12 +674,40 @@ class FieldOperationsTests(unittest.TestCase):
                 self.assertCountEqual([row["id"] for row in sent], [row["id"] for row in panel["notifications"]])
                 if role == "asesor":
                     self.assertEqual({row["type"] for row in panel["notifications"]}, {"route", "cobro"})
+                    self.assertEqual(panel["unreadByType"]["route"], 1)
+                    self.assertEqual([row["title"] for row in panel["notifications"] if row["type"] == "route"], ["Ruta aprobada"])
                     self.assertIn("#/panel/rutas/" + route["id"], [row["href"] for row in sent])
                 elif role == "otro":
                     self.assertEqual([row["href"] for row in sent], ["#/panel/clientes/" + customer["id"]])
                 else:
                     self.assertTrue({"route", "cobro", "customer", "advisor", "quote", "shop", "order"} <=
                                     {row["type"] for row in panel["notifications"]})
+
+    def test_upcoming_alert_links_to_the_advisors_open_payment_without_sending_to_the_customer(self):
+        customer = self.create_customer()
+        start = datetime(2027, 2, 2, 8, tzinfo=server.receivables.COLOMBIA)
+        endpoint = "/api/admin/notifications"
+        deliveries = "/api/operations/customers/" + customer["id"] + "/deliveries"
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.receivables, "send_notice") as send:
+            order = self.request("POST", deliveries, self.advisor,
+                                 {"total": 100000, "terms": "credito", "frequency": "semanal"}, 201)[0]["order"]
+            self.assertEqual(self.request("GET", endpoint, self.advisor)[0]["unreadByType"]["cobro"], 0)
+            clock.return_value += timedelta(days=5)
+            self.assertFalse(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            payload = self.request("GET", endpoint, self.advisor)[0]
+            self.assertEqual(payload["unreadByType"]["cobro"], 1)
+            [alert] = payload["notifications"]
+            self.assertEqual(alert["title"], "Cobro próximo")
+            self.assertEqual(alert["delivery"], "panel")
+            self.assertEqual(alert["day"], "2027-02-09")
+            self.assertEqual(alert["paymentHref"], "#/panel/clientes/" + customer["id"] + "?cobro=" + order["id"])
+            self.assertEqual(self.request("GET", endpoint, self.other)[0]["unreadByType"]["cobro"], 0)
+            self.request("POST", "/api/operations/orders/" + order["id"] + "/payments", self.advisor,
+                         {"amount": 100000, "paidOn": "2027-02-07", "method": "Efectivo"}, 201)
+            self.assertEqual(self.request("GET", endpoint, self.advisor)[0]["unreadByType"]["cobro"], 0)
+            send.assert_not_called()
 
     def test_delivery_amount_only_and_automatic_reminders(self):
         customer = self.create_customer()

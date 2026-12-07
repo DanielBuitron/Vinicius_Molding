@@ -1974,7 +1974,8 @@ def staff_notices(store, actor):
             continue
         if actor["role"] == "asesor":
             meta = note.get("meta") or {}
-            assigned_route = note["type"] == "route" and meta.get("advisorId") == actor["id"]
+            assigned_route = (note["type"] == "route" and meta.get("advisorId") == actor["id"] and
+                              note.get("title") in ("Ruta aprobada", "Ruta con observaciones"))
             new_customer = note["type"] == "customer" and meta.get("registeredBy") != actor["id"]
             if not (assigned_route or new_customer):
                 continue
@@ -3438,7 +3439,7 @@ class Handler(BaseHTTPRequestHandler):
                                     record_id, "Pedido no encontrado.")
             if resource == "consignment":
                 return 200, {"order": operations.update_consignment(store, actor, order, body)}
-            if resource == "payments" and not operations.can_review(actor) and order.get("recordedBy") != actor["id"]:
+            if resource == "payments" and not operations.can_record_field_payment(order, actor):
                 raise operations.OperationError(403, "Solo quien registró el saldo o Administración puede confirmar este pago.")
             order = (receivables.assign_date(store, actor, order, body) if resource == "schedule"
                      else operations.apply_field_payment(store, actor, order, body))
@@ -4475,7 +4476,9 @@ class Handler(BaseHTTPRequestHandler):
             notes = staff_notices(store, actor)
             unread = sum(1 for note in notes if not note.get("read"))
             if actor["role"] == "asesor":
-                self.send_json(200, {"ok": True, "unread": unread, "notifications": notes[:80]})
+                counts = {kind: sum(not row["read"] and row["type"] == kind for row in notes)
+                          for kind in ("route", "customer", "cobro")}
+                self.send_json(200, {"ok": True, "unread": unread, "notifications": notes[:80], "unreadByType": counts})
                 return
             quotes = [staff_quote_view(quote, actor) for quote in store.get("whatsappQuotes", [])
                       if actor["id"] not in quote.get("dismissedBy", [])]

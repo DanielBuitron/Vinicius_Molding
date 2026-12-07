@@ -185,7 +185,7 @@ function fieldRoutes(routes) {
       <p class="panel-empty" role="status" data-route-empty ${routes.length ? "hidden" : ""}>${routes.length ? "No hay rutas con estos filtros." : "Todavía no hay rutas registradas."}</p></section></div>`;
   return adminShell("Rutas de entrega", body, {
     description: advisor ? "Propón recorridos y registra tus entregas." : "Revisa propuestas y consulta las entregas del equipo.",
-    actions: advisor ? `<a class="btn ghost" href="#/panel/notificaciones" data-field-notices>Avisos${VM.notifUnread ? `<span class="side-badge">${VM.notifUnread}</span>` : ""}</a>
+    actions: advisor ? `<a class="btn ghost" href="#/panel/notificaciones" data-field-notices data-notice-count="all">Avisos${panelNoticeBadge("all")}</a>
       ${fieldCreateButton("new-route", "Proponer ruta")}` : "",
   });
 }
@@ -432,7 +432,7 @@ function fieldOrder(order, admin) {
   const terms = order.frequency ? `Crédito ${frequency[order.frequency]}` : order.terms === "saldo" ? "Saldo por cobrar" : order.terms === "contado" ? "Contado" :
     order.mode === "consignacion" ? "Consignación" : "Entrega";
   const canRecordPayment = admin || order.recordedBy === VM.user.id;
-  return `<details class="field-record panel-disclosure"><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>${esc(order.deliveredOn)}</small></span>
+  return `<details class="field-record panel-disclosure" data-field-order="${esc(order.id)}" ${VM.qs.get("cobro") === order.id ? "open" : ""}><summary class="panel-record-summary"><span class="panel-record-title"><strong>${esc(order.siteName)}</strong><small>${esc(order.deliveredOn)}</small></span>
     ${fieldPill(order.balance ? `Saldo ${fieldMoney(order.balance)}` : "Pagado", order.balance ? "propuesta" : "finalizada")}</summary>
     <p class="panel-meta">${esc(terms)} · Total ${fieldMoney(order.total)}${order.reviewOn ? ` · Revisar ${esc(order.reviewOn)}` : ""}</p>
     <div class="panel-order-details">
