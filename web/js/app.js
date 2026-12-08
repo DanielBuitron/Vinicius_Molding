@@ -28,8 +28,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=19", "js/route-map.js?v=5", "js/campaigns.js?v=4",
-    "js/receivables.js?v=10", "js/operations.js?v=23", "js/admin.js?v=291",
+    "css/panel.css?v=20", "js/route-map.js?v=5", "js/campaigns.js?v=5",
+    "js/receivables.js?v=10", "js/operations.js?v=23", "js/admin.js?v=292",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -298,7 +298,7 @@ function startWhatsappPoll() {
       if (whatsappRoute() !== "admin" || document.querySelector(".wa-toggle input:disabled")) return;
       const prev = VM.waData || {};
       if (data.workspaceUnchanged && data.account === prev.account) {
-        for (const key of ["contacts", "statuses", "chats"]) data[key] = prev[key];
+        for (const key of ["contacts", "chats"]) data[key] = prev[key];
       }
       const wasLinked = Boolean(prev.sessionReady || VM.waLinked);
       waSetData(data);
@@ -322,16 +322,13 @@ function startWhatsappPoll() {
       const workspaceChanged = data.workspaceRevision !== prev.workspaceRevision;
       const form = document.querySelector("[data-wa-compose]");
       const tab = VM.parts[2];
-      if (form && (tab === "envios" || tab === "estados")) {
+      if (document.querySelector("[data-wa-status-dialog][open]")) return;
+      if (form && tab === "envios") {
         const picker = form.querySelector(".wa-recipient-picker");
         if (picker && data.account === prev.account && data.workspaceRevision !== prev.workspaceRevision &&
             !picker.querySelector("input:checked") && !picker.querySelector("[data-wa-find-recipient]").value &&
             JSON.stringify(data.contacts) !== JSON.stringify(prev.contacts)) {
           picker.outerHTML = waRecipientPicker(data.contacts || []);
-        }
-        if (tab === "estados" && JSON.stringify(data.statuses) !== JSON.stringify(prev.statuses)) {
-          const list = document.querySelector("[data-wa-stories]");
-          if (list) list.innerHTML = whatsappStatusList(data.statuses || []);
         }
         return;
       }
@@ -1712,18 +1709,35 @@ function bind() {
       }
       if (kind === "wa-status") {
         if (form.dataset.pending) return;
-        const contactIds = new FormData(form).getAll("contactIds");
+        const picked = data.audience === "selected" ? ":checked" : "";
+        const contactIds = [...form.querySelectorAll('[name="contactIds"]' + picked)].map(input => input.value);
         if (!contactIds.length) throw new Error("Selecciona a quién le quieres mostrar el estado.");
+        if (data.account !== VM.waData?.account || !VM.waData.sessionReady) {
+          throw new Error("La sesión de WhatsApp cambió. Vuelve a abrir el editor.");
+        }
+        const media = form.dataset.statusKind === "media";
+        if (media ? !form.elements.attachments.files.length : !data.text.trim()) return;
         form.dataset.pending = "1";
         const button = form.querySelector('button[type="submit"]');
+        const feedback = form.querySelector("[data-status-feedback]");
         button.disabled = true;
+        feedback.textContent = "";
+        const controls = [...form.querySelectorAll("input:not([hidden]), textarea, select, button:not(:disabled)")];
+        controls.forEach(control => { control.disabled = true; });
         try {
-          const mediaIds = await waUploadSelection(form);
-          await api("/api/admin/whatsapp/statuses", { method: "POST", body: { text: data.text, contactIds, mediaIds, account: VM.waData.account } });
-          toast("Estado publicado");
-          render();
+          const mediaIds = media ? await waUploadSelection(form) : [];
+          form.querySelector("[data-campaign-media-progress]").textContent = "Publicando en WhatsApp…";
+          await api("/api/admin/whatsapp/statuses", { method: "POST", body: {
+            account: data.account, text: data.text, contactIds, mediaIds, backgroundColor: media ? "" : data.backgroundColor,
+          } });
+          form.closest("dialog").close();
+          toast("Estado publicado en WhatsApp.");
+        } catch (error) {
+          feedback.textContent = error.message;
         } finally {
           delete form.dataset.pending;
+          form.querySelector("[data-campaign-media-progress]").textContent = "";
+          controls.forEach(control => { control.disabled = false; });
           button.disabled = false;
         }
         return;

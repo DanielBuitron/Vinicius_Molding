@@ -142,6 +142,30 @@ class FieldOperationsTests(unittest.TestCase):
             self.request("POST", endpoint, self.admin, {**switch, "chatAutoReply": True})
             self.assertTrue(server.load_store()["whatsappChats"][phone]["autoReply"])
 
+    def test_whatsapp_status_publish_checks_account_and_has_no_incoming_media_route(self):
+        account = "573000000001@s.whatsapp.net"
+        jid = "573000000002@s.whatsapp.net"
+        contacts = [{"jid": jid, "name": "Cliente Demo", "phone": "573000000002"}]
+        base = "/api/admin/whatsapp/"
+        audience = base + "status-audience?account=" + account
+        payload = {"account": account, "contactIds": [jid], "text": "Estado de prueba", "backgroundColor": "#422331"}
+        with patch.object(server, "linked_workspace", return_value={"account": account, "contacts": contacts}), \
+                patch.object(server, "bridge_request", return_value={"contacts": contacts}) as bridge:
+            self.request("GET", audience, expected=401)
+            self.request("GET", audience, self.advisor, expected=403)
+            self.request("GET", base + "status-media?id=estado", self.admin, expected=404)
+            bridge.assert_not_called()
+            self.assertEqual(self.request("GET", audience, self.admin)[0], {"contacts": contacts})
+            bridge.reset_mock()
+            self.request("POST", base + "statuses", self.admin, {**payload, "account": jid}, 409)
+            self.request("POST", base + "statuses", self.admin, {**payload, "backgroundColor": "rojo"}, 400)
+            bridge.assert_not_called()
+            bridge.return_value = {"ok": True}
+            self.request("POST", base + "statuses", self.admin, payload)
+            bridge.assert_called_once_with("/publish-status", "POST", {
+                "account": account, "text": "Estado de prueba", "recipients": [jid], "backgroundColor": "#422331", "media": None,
+            }, timeout=90)
+
     def test_city_route_review_stops_and_position_retry(self):
         path = "/api/operations/routes"
         proposal = {"kind": "ciudad-zona", "department": "Valle del Cauca", "locality": "Cali", "estimateMinutes": 150}

@@ -318,7 +318,7 @@ function waConversationStatus(data, chat) {
 
 function viewWhatsapp(payload) {
   const data = payload || VM.waData || {};
-  const tab = VM.parts[2] || "chats";
+  const tab = ["contactos", "envios"].includes(VM.parts[2]) ? VM.parts[2] : "chats";
   const phone = data.phone || VM.config.whatsapp || SITE.whatsapp || "573235835137";
   const chats = data.chats || [];
   const byJid = new Map(chats.map(chat => [chat.jid, chat]));
@@ -466,13 +466,15 @@ function viewWhatsapp(payload) {
   return adminShell("WhatsApp", `
     <div class="wa-app">
       <nav class="wa-workspace-nav" aria-label="WhatsApp">
-        ${[["chats", "Chats"], ["contactos", "Contactos"], ["envios", "Envíos"], ["estados", "Estados"]]
+        ${[["chats", "Chats"], ["contactos", "Contactos"], ["envios", "Envíos"]]
           .filter(([key]) => key !== "envios" || !fieldAppMobile())
           .map(([key, label]) => `<a href="#/panel/whatsapp${key === "chats" ? "" : "/" + key}" ${key === tab ? 'aria-current="page"' : ""}>${label}</a>`).join("")}
+        ${linked && !VM.waShowQr && data.account ?
+          '<button type="button" class="btn ghost wa-status-launch" data-wa-status-open>Publicar estado</button>' : ""}
       </nav>
-      ${linked && !VM.waShowQr ? (tab === "envios" ? whatsappCampaigns(VM.waCampaigns, data) :
-        tab === "estados" ? whatsappStatuses(data) : chatScreen) : linkScreen}
+      ${linked && !VM.waShowQr ? (tab === "envios" ? whatsappCampaigns(VM.waCampaigns, data) : chatScreen) : linkScreen}
       ${settings}
+      ${linked && !VM.waShowQr && data.account ? whatsappStatusComposer(data.account) : ""}
     </div>`, { whatsapp: true });
 }
 

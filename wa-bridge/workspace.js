@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { BufferJSON, jidNormalizedUser, normalizeMessageContent } from "@whiskeysockets/baileys";
 
-const DAY = 86400000;
 const DELIVERY_LEVEL = { pending: 1, failed: 1, sent: 2, delivered: 3, read: 4 };
 export const personalJid = (value) => /^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(value || "") ? jidNormalizedUser(value) : "";
 const chatJid = (value) => personalJid(value) || (/^\d+(?:-\d+)?@g\.us$/.test(value || "") ? value : "");
@@ -28,7 +27,6 @@ export function createWorkspace(authDir) {
   let account = "";
   let contacts = new Map();
   let threads = new Map();
-  let statuses = new Map();
   let aliases = new Map();
   let privacy;
   let receipts = new Map();
@@ -40,12 +38,9 @@ export function createWorkspace(authDir) {
     clearTimeout(timer);
     timer = undefined;
     if (!filename) return;
-    for (const [id, entry] of statuses) {
-      if (Date.parse(entry.at) <= Date.now() - DAY) statuses.delete(id);
-    }
     const temp = filename + ".tmp";
     fs.writeFileSync(temp, JSON.stringify({
-      contacts: [...contacts], threads: [...threads], statuses: [...statuses], privacy,
+      contacts: [...contacts], threads: [...threads], privacy,
     }, BufferJSON.replacer), { mode: 0o600 });
     fs.renameSync(temp, filename);
   }
@@ -65,7 +60,6 @@ export function createWorkspace(authDir) {
     filename = account ? path.join(authDir, "workspace-" + account.replace("@", "-") + ".json") : undefined;
     contacts = new Map();
     threads = new Map();
-    statuses = new Map();
     aliases = new Map();
     privacy = undefined;
     receipts = new Map();
@@ -73,7 +67,6 @@ export function createWorkspace(authDir) {
       const data = JSON.parse(fs.readFileSync(filename, "utf8"), BufferJSON.reviver);
       contacts = new Map(data.contacts);
       threads = new Map(data.threads);
-      statuses = new Map(data.statuses);
       privacy = data.privacy;
       for (const item of contacts.values()) {
         if (item.phone) aliases.set(item.phone + "@s.whatsapp.net", item.jid);
@@ -124,21 +117,16 @@ export function createWorkspace(authDir) {
 
   function ingest(messages = []) {
     if (!account) return;
+    let updated = false;
     for (const msg of messages) {
       if (!msg?.key?.id) continue;
+      if (msg.key.remoteJid === "status@broadcast") continue;
       const { text, kind } = messageContent(msg.message);
       if (!text && !kind) continue;
       const time = Number(msg.messageTimestamp) * 1000 || Date.now();
       if (!Number.isFinite(time) || time < 0 || time > 8640000000000000) continue;
       const at = new Date(time).toISOString();
       const id = msg.key.id;
-      if (msg.key.remoteJid === "status@broadcast") {
-        const author = personalJid(msg.key.participant) || (msg.key.fromMe ? account : "");
-        if (author && time > Date.now() - DAY && (text || ["image", "video"].includes(kind))) {
-          statuses.set(author + ":" + id, { id: author + ":" + id, author, fromMe: Boolean(msg.key.fromMe), text, kind, at, msg });
-        }
-        continue;
-      }
       const jid = chatJid(msg.key.remoteJidAlt) || chatJid(msg.key.remoteJid);
       if (!jid || jid === account) continue;
       const known = contact(jid);
@@ -158,8 +146,9 @@ export function createWorkspace(authDir) {
         thread.messages = thread.messages.slice(-80);
       }
       threads.set(key, thread);
+      updated = true;
     }
-    if (messages.length) changed();
+    if (updated) changed();
   }
 
   function compiledThreads() {
@@ -182,10 +171,6 @@ export function createWorkspace(authDir) {
   }
 
   function snapshot({ since, directoryOnly = false } = {}) {
-    if ([...statuses.values()].some(item => Date.parse(item.at) <= Date.now() - DAY)) {
-      flush();
-      revision = Math.max(Date.now(), revision + 1);
-    }
     if (since === String(revision)) return { account, revision, unchanged: true };
     const directory = [...contacts.values()].filter(item => item.savedName).map(({ jid, phone, name }) => ({ jid, phone, name }));
     if (directoryOnly) return { account, revision, contacts: directory };
@@ -195,10 +180,6 @@ export function createWorkspace(authDir) {
       chats: [...compiledThreads().values()].map(row => ({
         ...row, updatedAt: row.messages.at(-1)?.at || "", messages: row.messages.slice(-12).map(publicMessage),
       })),
-      statuses: [...statuses.values()].filter(item => Date.parse(item.at) > Date.now() - DAY)
-        .map(({ id, author, fromMe, text, kind, at }) => ({
-          id, fromMe, text, kind, at, name: fromMe ? "Mi estado" : contact(author)?.name || phoneFor(author) || "Contacto",
-        })).sort((a, b) => b.at.localeCompare(a.at)),
     };
   }
 
@@ -232,18 +213,17 @@ export function createWorkspace(authDir) {
     },
     setPrivacy(value) {
       if (!account) return;
-      privacy = { mode: value.mode, users: (value.userJid || []).map(personalJid).filter(Boolean) };
+      const mode = value.mode ?? 0;
+      if (![0, 1, 2, 3].includes(mode)) return;
+      privacy = { mode, users: (value.userJid || []).map(personalJid).filter(Boolean) };
       changed();
     },
-    canViewStatus(jid) {
-      if (!privacy || privacy.mode === 2) return true;
-      const person = contact(jid);
-      const listed = privacy.users.some(value => value === jid || (person && contact(value) === person));
-      return privacy.mode === 1 ? !listed : listed;
-    },
-    status(id) {
-      const item = statuses.get(id);
-      return item && Date.parse(item.at) > Date.now() - DAY ? item.msg : null;
+    statusAudience(contactsPreference = false) {
+      const directory = snapshot({ directoryOnly: true }).contacts;
+      if (!privacy) return contactsPreference ? directory : null;
+      if (privacy.mode === 2) return directory;
+      const listed = new Set(privacy.users.map(jid => contact(jid)?.jid || jid));
+      return directory.filter(({ jid }) => privacy.mode === 1 ? !listed.has(jid) : listed.has(jid));
     },
     messages(jid) { return (compiledThreads().get(contact(jid)?.jid || jid)?.messages || []).map(publicMessage); },
     media(jid, id) { return compiledThreads().get(contact(jid)?.jid || jid)?.messages.find(row => row.id === id)?.media; },

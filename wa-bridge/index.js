@@ -439,13 +439,25 @@ function requireLinkedAccount(account) {
   return current;
 }
 
-async function publishStatus(body) {
-  requireLinkedAccount(body.account);
-  const contacts = new Set(workspace.snapshot({ directoryOnly: true }).contacts.map(item => item.jid));
+async function statusAudience(account, active) {
+  requireLinkedAccount(account);
+  let contacts = workspace.statusAudience();
+  if (contacts === null) {
+    const settings = await active.fetchPrivacySettings(true);
+    requireLinkedAccount(account);
+    if (sock !== active) throw new Error("La sesión de WhatsApp cambió.");
+    contacts = workspace.statusAudience(["all", "contacts"].includes(settings.status));
+  }
+  return contacts;
+}
+
+async function publishStatus(body, res) {
+  const active = sock;
+  const contacts = await statusAudience(body.account, active);
+  const allowed = new Set((contacts || []).map(item => item.jid));
   const recipients = [...new Set(body.recipients || [])];
-  if (!recipients.length || recipients.some(jid => !contacts.has(jid))) throw new Error("Selecciona contactos de la agenda.");
-  if (recipients.some(jid => !workspace.canViewStatus(jid))) {
-    throw new Error("La privacidad de tus estados no permite compartir con todos los contactos seleccionados.");
+  if (!recipients.length || recipients.some(jid => !allowed.has(jid))) {
+    return sendJson(res, 409, { error: "La audiencia de WhatsApp cambió. Vuelve a abrir el editor y revísala." });
   }
   const content = { text: body.text || "" };
   if (body.media) {
@@ -455,11 +467,13 @@ async function publishStatus(body) {
     content.caption = body.text;
     content.mimetype = body.media.mimetype;
   }
-  const active = sock;
   requireLinkedAccount(body.account);
-  const result = await active.sendMessage("status@broadcast", content, { statusJidList: recipients });
-  if (sock === active) workspace.ingest([result]);
-  return { ok: true };
+  if (sock !== active) throw new Error("La sesión de WhatsApp cambió.");
+  const options = { statusJidList: recipients };
+  if (!body.media && /^#[0-9a-f]{6}$/i.test(body.backgroundColor)) options.backgroundColor = body.backgroundColor;
+  const result = await active.sendMessage("status@broadcast", content, options);
+  if (!result?.key?.id) throw new Error("WhatsApp no confirmó la publicación.");
+  return sendJson(res, 200, { ok: true });
 }
 
 async function logout() {
@@ -561,10 +575,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": photo.type, "Content-Length": photo.bytes.length, "Cache-Control": "no-store" });
       return res.end(photo.bytes);
     }
-    if (req.method === "GET" && ["/status-media", "/message-media"].includes(u.pathname)) {
+    if (req.method === "GET" && u.pathname === "/message-media") {
       requireLinkedAccount(u.searchParams.get("account"));
-      const msg = u.pathname === "/status-media" ? workspace.status(u.searchParams.get("id")) :
-        workspace.media(u.searchParams.get("jid"), u.searchParams.get("id"));
+      const msg = workspace.media(u.searchParams.get("jid"), u.searchParams.get("id"));
       const { kind, file } = messageContent(msg?.message);
       if (!["image", "video", "audio"].includes(kind) || Number(file?.fileLength) > 24_000_000) {
         return sendJson(res, 404, { error: "Archivo no disponible." });
@@ -576,8 +589,15 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": type, "Content-Length": data.length, "Cache-Control": "no-store" });
       return res.end(data);
     }
+    if (req.method === "GET" && u.pathname === "/status-audience") {
+      const contacts = await statusAudience(u.searchParams.get("account"), sock);
+      if (contacts === null) {
+        return sendJson(res, 409, { error: "Guarda la privacidad de tus estados en WhatsApp y vuelve a abrir el editor para sincronizarla." });
+      }
+      return sendJson(res, 200, { contacts });
+    }
     if (req.method === "POST" && u.pathname === "/publish-status") {
-      return sendJson(res, 200, await publishStatus(await readBody(req)));
+      return await publishStatus(await readBody(req), res);
     }
     if (req.method === "POST" && u.pathname === "/send") {
       const body = await readBody(req);

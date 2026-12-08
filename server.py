@@ -3071,9 +3071,13 @@ class Handler(BaseHTTPRequestHandler):
             self.whatsapp_admin_logout()
             return
 
-        if path in ("/api/admin/whatsapp/conversation", "/api/admin/whatsapp/status-media",
+        if path in ("/api/admin/whatsapp/conversation",
                     "/api/admin/whatsapp/message-media", "/api/admin/whatsapp/profile-photo") and method == "GET":
             self.whatsapp_workspace_get(path.rsplit("/", 1)[-1], query)
+            return
+
+        if path == "/api/admin/whatsapp/status-audience" and method == "GET":
+            self.whatsapp_status_audience(query)
             return
 
         if path == "/api/admin/whatsapp/statuses" and method == "POST":
@@ -4403,7 +4407,6 @@ class Handler(BaseHTTPRequestHandler):
             "openUrl": wa_send_link(phone or api["phone"], "Hola, quiero información de Vinicius Molding"),
             "chats": [] if workspace.get("unchanged") else chats,
             "contacts": contacts,
-            "statuses": workspace.get("statuses", []),
             "account": workspace.get("account", ""),
             "workspaceRevision": workspace.get("revision", 0),
             "historyRevision": history_revision,
@@ -4422,7 +4425,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = bridge_request("/" + resource + "?" + urllib.parse.urlencode(args), timeout=25)
         except (OSError, ValueError):
-            self.send_json(404, {"error": "Foto de perfil no disponible." if photo else "Esta conversación o estado ya no está disponible."})
+            self.send_json(404, {"error": "Foto de perfil no disponible." if photo else "Esta conversación ya no está disponible."})
             return
         if photo:
             kind = ""
@@ -4446,6 +4449,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(200, data)
 
+    def whatsapp_status_audience(self, query):
+        with LOCK:
+            if not self.require_user(load_store()):
+                return
+        account = (query.get("account") or [""])[0]
+        if not re.fullmatch(r"\d{5,20}@(s\.whatsapp\.net|lid)", account):
+            self.send_json(409, {"error": "Vincula el WhatsApp desde el que quieres publicar."})
+            return
+        try:
+            data = bridge_request("/status-audience?" + urllib.parse.urlencode({"account": account}), timeout=15)
+            self.send_json(200, {"contacts": data["contacts"]})
+        except urllib.error.HTTPError as error:
+            if error.code == 409:
+                self.send_json(409, {"error": "Guarda la privacidad de tus estados en el celular y vuelve a abrir el editor."})
+            else:
+                self.send_json(502, {"error": "No se pudo consultar la audiencia de WhatsApp. Verifica la vinculación."})
+        except (OSError, ValueError, KeyError):
+            self.send_json(502, {"error": "No se pudo consultar la audiencia de WhatsApp. Verifica la vinculación."})
+
     def whatsapp_publish_status(self):
         with LOCK:
             actor = self.require_user(load_store())
@@ -4468,13 +4490,25 @@ class Handler(BaseHTTPRequestHandler):
             if len(items) > 1:
                 raise operations.OperationError(400, "Publica una foto o un video por estado.")
             caption = operations.text(body, "text", 700, required=not items)
+            background = body.get("backgroundColor", "")
+            if not isinstance(background, str) or (background and not re.fullmatch(r"#[0-9a-fA-F]{6}", background)):
+                raise operations.OperationError(400, "Elige un color válido para el estado.")
             payload = {"account": workspace["account"], "text": caption, "recipients": recipients,
+                       "backgroundColor": background,
                        "media": linked_media(folder, items[0]) if items else None}
-            self.send_json(200, bridge_request("/publish-status", "POST", payload, timeout=90))
+            result = bridge_request("/publish-status", "POST", payload, timeout=90)
+            if not isinstance(result, dict) or not result.get("ok"):
+                raise ValueError("Estado sin confirmar.")
+            self.send_json(200, {"ok": True})
         except operations.OperationError as error:
             self.send_json(error.status, {"error": str(error)})
+        except urllib.error.HTTPError as error:
+            if error.code == 409:
+                self.send_json(409, {"error": "La audiencia de WhatsApp cambió. Vuelve a abrir el editor y revísala."})
+            else:
+                self.send_json(502, {"error": "WhatsApp no confirmó la publicación. Revísala en tu celular antes de reintentar."})
         except (OSError, ValueError):
-            self.send_json(502, {"error": "WhatsApp no confirmó la publicación del estado."})
+            self.send_json(502, {"error": "WhatsApp no confirmó la publicación. Revísala en tu celular antes de reintentar."})
 
     def whatsapp_admin_save(self):
         body = self.read_json()

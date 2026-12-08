@@ -50,3 +50,30 @@ test("workspace keeps a client's name and limits photos to known contacts and ch
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("status audience follows WhatsApp privacy without storing incoming statuses", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vinicius-wa-status-"));
+  const workspace = createWorkspace(dir);
+  const second = "573000000003@s.whatsapp.net";
+  try {
+    workspace.use(account);
+    workspace.upsertContacts([
+      { id: alternate, phoneNumber: contact, name: "Ana" }, { id: second, name: "Luis" },
+      { id: "573000000004@s.whatsapp.net", notify: "Contacto sin guardar" },
+    ]);
+    assert.equal(workspace.statusAudience(), null);
+    assert.deepEqual(workspace.statusAudience(true).map(row => row.jid), [alternate, second]);
+    workspace.setPrivacy({ mode: 0, userJid: [contact] });
+    assert.deepEqual(workspace.statusAudience().map(row => row.jid), [alternate]);
+    workspace.setPrivacy({ mode: 1, userJid: [contact] });
+    assert.deepEqual(workspace.statusAudience().map(row => row.jid), [second]);
+    const revision = workspace.snapshot().revision;
+    workspace.ingest([{ key: { remoteJid: "status@broadcast", participant: contact, id: "status" },
+      message: { conversation: "Estado privado" } }]);
+    assert.deepEqual(workspace.snapshot({ since: String(revision) }), { account, revision, unchanged: true });
+    assert.equal(Object.hasOwn(workspace.snapshot(), "statuses"), false);
+  } finally {
+    workspace.use("");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

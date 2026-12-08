@@ -74,34 +74,141 @@ function whatsappCampaigns(data, workspace) {
   </div>`;
 }
 
-function whatsappStatusList(statuses) {
-  return statuses.map(item => {
-    const url = apiUrl("/api/admin/whatsapp/status-media?" + new URLSearchParams({ id: item.id, account: VM.waData.account }));
-    return `<article class="panel-card wa-story">
-      <h3>${esc(item.name)}</h3><p class="panel-meta">${fieldDate(item.at)}</p>
-      ${item.text ? `<p>${esc(item.text)}</p>` : ""}
-      ${item.kind === "image" ? `<img src="${esc(url)}" alt="Foto del estado" loading="lazy">` :
-        item.kind === "video" ? `<video controls preload="none" src="${esc(url)}"></video>` : ""}
-    </article>`;
-  }).join("") || fieldEmpty("WhatsApp aún no ha sincronizado estados vigentes.");
+function whatsappStatusComposer(account) {
+  return `<dialog class="wa-status-dialog" data-wa-status-dialog aria-labelledby="wa-status-title">
+    <form data-form="wa-status">
+      <input type="hidden" name="account" value="${esc(account)}">
+      <input type="file" name="attachments" accept=".jpg,.jpeg,.png,.mp4" hidden>
+      <header class="wa-status-header"><h2 id="wa-status-title">Publicar estado</h2>
+        <button type="button" class="btn ghost" data-wa-status-close aria-label="Cerrar editor">×</button>
+      </header>
+      <div class="wa-status-options" data-wa-status-options>
+        <button type="button" class="btn ghost" data-wa-status-media>Fotos y videos</button>
+        <button type="button" class="btn ghost" data-wa-status-text>Texto</button>
+      </div>
+      <div class="wa-status-editor" data-wa-status-editor hidden>
+        <div class="wa-status-preview" data-wa-status-preview></div>
+        <div class="wa-status-fields">
+          <label><span data-wa-status-label>Escribe tu estado</span>
+            <textarea name="text" rows="2" maxlength="700"></textarea>
+          </label>
+          <label data-wa-status-color>Fondo <input type="color" name="backgroundColor" value="#422331"></label>
+          <button type="button" class="btn ghost" data-wa-status-media data-wa-status-replace hidden>Cambiar archivo</button>
+        </div>
+        <details class="wa-status-audience">
+          <summary>Audiencia <span data-wa-status-count></span></summary>
+          <label>Compartir con <select name="audience">
+            <option value="default">Audiencia de WhatsApp</option>
+            <option value="selected">Elegir contactos</option>
+          </select></label>
+          <div data-wa-status-contacts hidden></div>
+        </details>
+      </div>
+      <p data-status-feedback role="status"></p>
+      <p data-campaign-media-progress role="status"></p>
+      <footer class="wa-status-footer" data-wa-status-actions hidden>
+        <button type="button" class="btn ghost" data-wa-status-close>Cancelar</button>
+        <button type="submit" class="btn" disabled>Publicar</button>
+      </footer>
+    </form>
+  </dialog>`;
 }
 
-function whatsappStatuses(data) {
-  return `<div class="panel-stack">
-    <section class="panel-card"><h2>Publicar estado</h2>
-      <form class="form field-form" data-form="wa-status" data-wa-compose>
-        <label class="campaign-media">Texto del estado<textarea name="text" maxlength="700" rows="3"></textarea></label>
-        <label class="campaign-media">Foto o video opcional<input type="file" name="attachments" accept=".jpg,.jpeg,.png,.mp4"></label>
-        <p class="panel-meta campaign-media" data-campaign-media-progress role="status"></p>
-        ${waRecipientPicker(data.contacts || [])}
-        <div class="panel-form-actions"><button type="submit" class="btn" ${data.account ? "" : "disabled"}>Publicar estado</button></div>
-      </form>
-    </section>
-    <section class="panel-card"><header class="panel-panel-heading"><h2>Estados recientes</h2>
-      <button class="btn ghost" type="button" data-campaign-refresh>Actualizar estados</button></header>
-      <div class="wa-stories" data-wa-stories>${whatsappStatusList(data.statuses || [])}</div>
-    </section>
-  </div>`;
+async function openWhatsappStatus(dialog) {
+  const form = dialog.querySelector("form");
+  const feedback = form.querySelector("[data-status-feedback]");
+  const button = form.querySelector('button[type="submit"]');
+  const fileInput = form.elements.attachments;
+  const preview = form.querySelector("[data-wa-status-preview]");
+  const color = form.elements.backgroundColor;
+  const audience = form.elements.audience;
+  const contacts = form.querySelector("[data-wa-status-contacts]");
+  let mediaUrl = "";
+  let ready = false;
+  let mode = "";
+
+  const refresh = () => {
+    button.disabled = !ready || !!form.dataset.pending ||
+      (mode === "text" && !form.elements.text.value.trim()) || (mode === "media" && !fileInput.files.length);
+    if (mode === "text") {
+      preview.style.backgroundColor = color.value;
+      preview.textContent = form.elements.text.value || "Tu texto aparecerá aquí";
+    }
+  };
+  const showEditor = kind => {
+    mode = kind;
+    form.dataset.statusKind = kind;
+    form.querySelector("[data-wa-status-options]").hidden = true;
+    form.querySelector("[data-wa-status-editor]").hidden = false;
+    form.querySelector("[data-wa-status-actions]").hidden = false;
+    form.querySelector("[data-wa-status-label]").textContent = kind === "text" ? "Escribe tu estado" : "Añadir comentario";
+    form.querySelector("[data-wa-status-color]").hidden = kind !== "text";
+    form.querySelector("[data-wa-status-replace]").hidden = kind === "text";
+    preview.style.backgroundColor = "";
+    refresh();
+    form.elements.text.focus();
+  };
+
+  dialog.addEventListener("close", () => {
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    // Recreate the empty composer for the next post.
+    if (dialog.isConnected) dialog.outerHTML = whatsappStatusComposer(form.elements.account.value);
+  }, { once: true });
+  dialog.addEventListener("cancel", event => {
+    if (form.dataset.pending) event.preventDefault();
+  });
+  form.addEventListener("click", event => {
+    if (form.dataset.pending) return;
+    if (event.target.closest("[data-wa-status-close]")) dialog.close();
+    if (event.target.closest("[data-wa-status-media]")) fileInput.click();
+    if (event.target.closest("[data-wa-status-text]")) showEditor("text");
+  });
+  form.addEventListener("input", refresh);
+  audience.addEventListener("change", () => { contacts.hidden = audience.value !== "selected"; });
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    const video = /\.mp4$/i.test(file.name);
+    if ((!video && !/\.(jpe?g|png)$/i.test(file.name)) || !file.size || file.size > (video ? 16000000 : 5000000)
+        || file.name.length > 120) {
+      fileInput.value = "";
+      if (mediaUrl) {
+        URL.revokeObjectURL(mediaUrl);
+        mediaUrl = "";
+        preview.replaceChildren();
+      }
+      feedback.textContent = "Elige una foto JPG o PNG hasta 5 MB, o un video MP4 hasta 16 MB.";
+      refresh();
+      return;
+    }
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = URL.createObjectURL(file);
+    const item = document.createElement(video ? "video" : "img");
+    if (video) {
+      item.controls = true;
+      item.playsInline = true;
+      item.preload = "metadata";
+    } else item.alt = "Vista previa de la foto del estado";
+    item.src = mediaUrl;
+    preview.replaceChildren(item);
+    showEditor("media");
+    if (ready) feedback.textContent = "";
+  });
+  dialog.showModal();
+  feedback.textContent = "Consultando la audiencia de WhatsApp…";
+  try {
+    const query = new URLSearchParams({ account: form.elements.account.value });
+    const data = await api("/api/admin/whatsapp/status-audience?" + query);
+    if (!dialog.open || !dialog.isConnected) return;
+    const rows = data.contacts || [];
+    ready = rows.length > 0;
+    contacts.innerHTML = waRecipientPicker(rows);
+    form.querySelector("[data-wa-status-count]").textContent = fieldCount(rows.length, "contacto", "contactos");
+    feedback.textContent = ready ? "" : "No hay contactos disponibles en tu audiencia de WhatsApp.";
+    refresh();
+  } catch (error) {
+    feedback.textContent = error.message;
+  }
 }
 
 
@@ -214,18 +321,14 @@ document.addEventListener("click", (event) => {
     if (pick.form.dataset.form === "field-campaign") invalidateCampaign(pick.form);
   }
   if (event.target.closest("[data-campaign-refresh]")) {
-    if (VM.parts[2] === "estados") {
-      api("/api/admin/whatsapp").then(data => {
-        const list = document.querySelector("[data-wa-stories]");
-        if (list && data.account === VM.waData.account) list.innerHTML = whatsappStatusList(data.statuses || []);
-      }).catch(error => toast(error.message));
-    } else {
-      api(FIELD_API + "/campaigns").then(data => {
-        const list = document.querySelector("[data-wa-campaign-history]");
-        if (list) list.innerHTML = whatsappCampaignHistory(data.campaigns);
-      }).catch(error => toast(error.message));
-    }
+    api(FIELD_API + "/campaigns").then(data => {
+      const list = document.querySelector("[data-wa-campaign-history]");
+      if (list) list.innerHTML = whatsappCampaignHistory(data.campaigns);
+    }).catch(error => toast(error.message));
   }
+  const statusDialog = event.target.closest("[data-wa-status-open]") &&
+    document.querySelector("[data-wa-status-dialog]:not([open])");
+  if (statusDialog) openWhatsappStatus(statusDialog);
   const button = event.target.closest("[data-campaign-remove]");
   if (button) {
     const form = button.form;
@@ -233,6 +336,8 @@ document.addEventListener("click", (event) => {
     form.elements.attachments.focus();
   }
 });
+
+window.addEventListener("hashchange", () => document.querySelector("[data-wa-status-dialog][open]")?.close());
 
 async function uploadCampaignFiles(form, files, revision) {
   const progress = form.querySelector("[data-campaign-media-progress]");
