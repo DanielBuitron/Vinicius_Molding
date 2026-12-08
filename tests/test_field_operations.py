@@ -6,8 +6,11 @@ import tempfile
 import threading
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from email import policy
+from email.parser import BytesParser
 from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -883,6 +886,103 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertIn("08/03/2027 por la entrega del 01/03/2027", message)
         self.assertIn("Total a recoger: $500.000 COP.", message)
         self.assertIn("Saldo total pendiente con Vinicius Molding: $900.000 COP.", message)
+
+    def test_google_mail_authorization_drives_collection_email_and_calendar(self):
+        gmail = server.gmail_oauth
+        endpoint = "/api/admin/collection-email"
+        agenda = "/api/operations/receivables"
+        email = "pagos@example.invalid"
+        redirect = server.wa_site_url() + gmail.CALLBACK
+        credentials = {"web": {"client_id": "prueba.apps.googleusercontent.com",
+                               "client_secret": "secreto-de-prueba",
+                               "redirect_uris": [redirect]}}
+        setup = {"credentials": credentials, "email": email}
+        self.request("POST", endpoint, data=setup, expected=401)
+        self.request("POST", endpoint, self.advisor, setup, expected=403)
+        self.request("POST", endpoint, self.admin, setup, origin="https://otro.example", expected=403)
+        self.request("POST", endpoint, self.admin, setup)
+        self.assertNotIn("googleMail", self.request("GET", agenda, self.advisor)[0])
+
+        def begin():
+            authorization, _ = self.request("POST", endpoint + "/connect", self.admin, {})
+            url = urlsplit(authorization["url"])
+            self.assertEqual((url.scheme, url.netloc), ("https", "accounts.google.com"))
+            query = parse_qs(url.query)
+            self.assertEqual(query["login_hint"], [email])
+            self.assertEqual(query["redirect_uri"], [redirect])
+            self.assertIn(gmail.SEND_SCOPE, query["scope"][0].split())
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            return query["state"][0]
+
+        def callback(state, cookie):
+            con = HTTPConnection(*self.http.server_address, timeout=5)
+            try:
+                con.request("GET", gmail.CALLBACK + "?code=prueba&state=" + state, headers={"Cookie": cookie})
+                response = con.getresponse()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                return response.getheader("Location").rsplit("=", 1)[-1]
+            finally:
+                con.close()
+
+        messages = []
+
+        def google(request, **_):
+            url = request.full_url
+            if url == gmail.TOKEN_URL:
+                fields = parse_qs(request.data.decode())
+                if fields["grant_type"] == ["authorization_code"]:
+                    self.assertEqual(fields["code"], ["prueba"])
+                    self.assertTrue(fields["code_verifier"][0])
+                    payload = {"access_token": "token-demo", "refresh_token": "renovacion-demo", "scope": gmail.SEND_SCOPE}
+                else:
+                    self.assertEqual(fields["refresh_token"], ["renovacion-demo"])
+                    payload = {"access_token": "token-envio", "expires_in": 3600}
+            elif url.endswith("/userinfo"):
+                self.assertEqual(request.get_header("Authorization"), "Bearer token-demo")
+                payload = {"email": email, "email_verified": True}
+            else:
+                self.assertEqual(url, gmail.SEND_URL)
+                self.assertEqual(request.get_header("Authorization"), "Bearer token-envio")
+                raw = json.loads(request.data)["raw"]
+                decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+                messages.append(BytesParser(policy=policy.default).parsebytes(decoded))
+                payload = {}
+            return io.BytesIO(json.dumps(payload).encode())
+
+        with patch.object(gmail, "urlopen", side_effect=google) as transport:
+            state = begin()
+            self.assertEqual(callback(state, self.advisor), "sesion")
+            transport.assert_not_called()
+            self.assertEqual(callback(state, self.admin), "conectado")
+            self.assertEqual(callback(state, self.admin), "sesion")
+            status = self.request("GET", agenda, self.admin)[0]["googleMail"]
+            self.assertEqual(status, {"configured": True, "connected": True, "email": email, "redirect": redirect})
+
+            contact = {"name": "Cliente de prueba", "documentType": "CC", "document": "000414",
+                       "phone": "3000000014", "email": "cliente@example.invalid",
+                       "business": "Sede de prueba", "address": "Calle 1", "city": "Cali"}
+            day = datetime(2027, 2, 1, 10, tzinfo=server.receivables.COLOMBIA)
+            with patch.object(server.receivables, "local_now", return_value=day), \
+                    patch.object(server.campaigns, "smtp_settings", return_value={"host": "", "from": ""}):
+                customer = self.request("POST", "/api/operations/customers", self.advisor, contact, 201)[0]["customer"]
+                customer_path = "/api/operations/customers/" + customer["id"]
+                self.request("PATCH", customer_path + "/collection", self.admin, {"channel": "email"})
+                self.request("POST", customer_path + "/deliveries", self.advisor,
+                             {"total": 120000, "terms": "credito", "frequency": "semanal"}, 201)
+                self.assertTrue(server.next_collection_invitation())
+                self.assertFalse(server.next_collection_invitation())
+            with patch.object(server.receivables, "local_now", return_value=day + timedelta(days=5)), \
+                    patch.object(server.campaigns, "smtp_settings", return_value={"host": "", "from": ""}):
+                self.assertTrue(server.next_collection_notice())
+                self.assertFalse(server.next_collection_notice())
+        invitation, notice = messages
+        self.assertEqual(invitation["To"], contact["email"])
+        self.assertEqual(invitation["From"].addresses[0].addr_spec, email)
+        calendar_part = next(part for part in invitation.walk() if part.get_content_type() == "text/calendar")
+        self.assertIn("ORGANIZER:mailto:" + email, calendar_part.get_content())
+        self.assertIn("Total a recoger: $120.000 COP", notice.get_content())
 
     def test_customer_calendar_invitation_sends_updates_and_cancellation(self):
         contact = {"name": "Cliente Calendario", "documentType": "CC", "document": "000412",

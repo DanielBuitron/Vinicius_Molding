@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/store.json
 data/store.tmp
+data/.gmail-oauth*.json
 .tools/
 config.json
 wa-bridge/node_modules/

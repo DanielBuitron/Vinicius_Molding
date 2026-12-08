@@ -157,12 +157,13 @@ def reminder_dates(entry, as_of):
     return sorted(dates)
 
 
-def calendar_entries(store, actor=None, *, as_of=None):
+def calendar_entries(store, actor=None, *, as_of=None, sender=None):
     now = local_now()
     as_of = as_of or now.date()
     customers = {row["id"]: row for row in store.get("fieldCustomers", [])}
     states = automatic_states(store, as_of.isoformat()) if actor is not None else {}
-    sender = calendar_sender(campaigns.smtp_settings()) if actor is not None else ""
+    if sender is None:
+        sender = calendar_sender(campaigns.smtp_settings()) if actor is not None else ""
     dues, reviews, undated, reminders = [], [], [], []
     for order in store.get("fieldOrders", []):
         customer = customers.get(order["customerId"])
@@ -495,7 +496,7 @@ def calendar_feed(entries, updated):
     return ("\r\n".join([*lines, "END:VCALENDAR", ""])).encode("utf-8")
 
 
-def send_notice(notice, entry, customer, settings, whatsapp, linked_send=None):
+def send_notice(notice, entry, customer, settings, whatsapp, linked_send=None, *, mail_from=None, mail_send=None):
     channel = notice["channel"]
     address = contact_channel(customer, channel)
     name = customer["name"]
@@ -524,11 +525,11 @@ def send_notice(notice, entry, customer, settings, whatsapp, linked_send=None):
     text = f"Hola {name}.\n\n{summary}\n\nSi ya realizaste el pago, puedes compartir el comprobante con el equipo de Vinicius Molding."
     if channel == "email":
         email = EmailMessage()
-        email["From"] = campaigns.smtp_settings()["from"]
+        email["From"] = mail_from or campaigns.smtp_settings()["from"]
         email["To"] = address
         email["Subject"] = "Vinicius Molding · " + notice_title(phase)
         email.set_content(text)
-        campaigns.send_email(email)
+        (mail_send or campaigns.send_email)(email)
     elif channel == "whatsapp":
         if linked_send:
             linked_send(address, text)

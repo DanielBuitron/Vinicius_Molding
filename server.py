@@ -24,6 +24,7 @@ from pathlib import Path
 import campaign_media
 import campaigns
 import client_workbook
+import gmail_oauth
 import product_photos
 import receivables
 import staff_push
@@ -2652,6 +2653,8 @@ class Handler(BaseHTTPRequestHandler):
             message = message.replace(self.path, "/api/campaign-unsubscribe", 1)
         if self.path.startswith("/api/collection-calendar.ics?"):
             message = message.replace(self.path, "/api/collection-calendar.ics", 1)
+        if self.path.startswith(gmail_oauth.CALLBACK + "?"):
+            message = message.replace(self.path, gmail_oauth.CALLBACK, 1)
         sys.stdout.write("%s  %s\n" % (self.log_date_time_string(), message))
 
     def route(self, method):
@@ -2801,6 +2804,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Sec-CH-UA-Mobile") == "?1" or device_from_ua(self.headers.get("User-Agent")) == "Móvil"
 
     def handle_api(self, method, path, query):
+        if path == gmail_oauth.CALLBACK and method == "GET":
+            self.google_mail_callback(query)
+            return
+        if path in ("/api/admin/collection-email", "/api/admin/collection-email/connect") and method == "POST":
+            self.google_mail_settings(path)
+            return
         whatsapp_control = (
             path in ("/api/whatsapp/qr", "/api/whatsapp/session", "/api/admin/whatsapp")
             or path.startswith("/api/admin/whatsapp/")
@@ -3450,8 +3459,11 @@ class Handler(BaseHTTPRequestHandler):
                 notices = receivables.visible_notices(store, actor)
                 return 200, {"notifications": notices, "unread": sum(not note["read"] for note in notices)}
             if method == "GET" and record_id is None:
-                entries = receivables.calendar_entries(store, actor)
+                gmail = gmail_oauth.sender(DATA.parent)
+                entries = receivables.calendar_entries(store, actor, sender=gmail[0] if gmail else None)
+                email_settings = {**gmail_oauth.status(DATA.parent), "redirect": wa_site_url() + gmail_oauth.CALLBACK}
                 return 200, {**entries, "notifications": receivables.visible_notices(store, actor, entries),
+                             **({"googleMail": email_settings} if operations.can_review(actor) else {}),
                              "calendarUrl": self.collection_calendar_url(actor) if operations.can_review(actor) else ""}
             if method == "POST" and record_id == "calendar":
                 if not operations.can_review(actor):
@@ -3464,6 +3476,83 @@ class Handler(BaseHTTPRequestHandler):
                     raise operations.OperationError(400, "Indica si quieres habilitar el calendario.")
                 return 200, {"calendarUrl": self.collection_calendar_url(actor)}
         raise operations.OperationError(404, "Ruta no encontrada.")
+
+    def google_mail_settings(self, path):
+        if self.headers.get("Origin") and not self.allowed_origin():
+            self.close_connection = True
+            self.send_json(403, {"error": "Origen no autorizado."})
+            return
+        try:
+            body = self.read_json()
+        except ValueError:
+            self.send_json(400, {"error": "El archivo de Google debe ser un JSON válido."})
+            return
+        with LOCK:
+            store = load_store()
+            if not self.require_user(store):
+                return
+            redirect = wa_site_url() + gmail_oauth.CALLBACK
+            try:
+                if path == "/api/admin/collection-email":
+                    if not isinstance(body, dict):
+                        raise ValueError("Selecciona el archivo de Google y escribe el correo.")
+                    gmail_oauth.configure(DATA.parent, body.get("credentials"), body.get("email"), redirect)
+                    self.send_json(200, gmail_oauth.status(DATA.parent))
+                    return
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+                return
+            config = gmail_oauth.load(DATA.parent)
+            if not config:
+                self.send_json(409, {"error": "Primero guarda el archivo de configuración de Google."})
+                return
+            state = secrets.token_urlsafe(32)
+            verifier = secrets.token_urlsafe(48)
+            store["sessions"][self.request_token()]["googleMail"] = {
+                "state": state, "verifier": verifier, "version": config["version"], "expires": time.time() + 600,
+            }
+            save_store(store)
+        self.send_json(200, {"url": gmail_oauth.authorize(config, redirect, state, verifier)})
+
+    def google_mail_callback(self, query):
+        result = "sesion"
+        state = (query.get("state") or [""])[0]
+        code = (query.get("code") or [""])[0]
+        pending = None
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+            with LOCK:
+                store = load_store()
+                actor, token = self.current_user(store)
+                session = store["sessions"][token] if actor and actor["role"] == "admin" else {}
+                request = session.get("googleMail") or {}
+                if secrets.compare_digest(state, request.get("state", "")):
+                    session.pop("googleMail")
+                    save_store(store)
+                    if request["expires"] >= time.time():
+                        pending = request
+        if pending:
+            result = "permiso"
+            config = gmail_oauth.load(DATA.parent)
+            if code and not query.get("error") and config.get("version") == pending["version"]:
+                try:
+                    refresh = gmail_oauth.exchange(config, code, wa_site_url() + gmail_oauth.CALLBACK, pending["verifier"])
+                except gmail_oauth.WrongAccount:
+                    result = "cuenta"
+                except (OSError, ValueError, KeyError):
+                    result = "error"
+                else:
+                    result = "sesion"
+                    with LOCK:
+                        actor, _ = self.current_user(load_store())
+                        if actor and actor["role"] == "admin" and gmail_oauth.connect(DATA.parent, pending["version"], refresh):
+                            _collection_signal.set()
+                            result = "conectado"
+        self.send_response(303)
+        self.send_header("Location", "/#/panel/cobros?correo=" + result)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def collection_calendar_url(self, actor):
         token = actor.get("collectionCalendarToken")
@@ -5329,6 +5418,9 @@ def next_collection_notice():
     cfg = read_config()
     wa = wa_cfg(cfg)
     providers = campaigns.readiness(wa)
+    gmail = gmail_oauth.sender(DATA.parent)
+    if gmail:
+        providers["email"] = True
     settings = cfg.get("receivables") or {}
     templates = {"scheduled": os.environ.get("VM_COLLECTION_WA_SCHEDULED_TEMPLATE") or settings.get("scheduledTemplate", ""),
                  "due": os.environ.get("VM_COLLECTION_WA_DUE_TEMPLATE") or settings.get("dueTemplate", ""),
@@ -5342,7 +5434,8 @@ def next_collection_notice():
         store = load_store()
         dirty = receivables.plan_notices(store, now)
         notices = store["collectionNotices"]
-        candidates = [(key, notice) for key, notice in notices.items() if notice["state"] == "pendiente"]
+        candidates = [(key, notice) for key, notice in notices.items()
+                      if notice["state"] == "pendiente" and notice.get("retryAt", "") <= now.isoformat()]
         if candidates:
             active = {item["id"]: item for item in receivables.calendar_entries(store, as_of=now.date())["dues"]}
             customers = {item["id"]: item for item in store.get("fieldCustomers", [])}
@@ -5388,8 +5481,14 @@ def next_collection_notice():
     key, notice, entry, customer, use_linked = selected
     result = "enviado"
     send_linked = (lambda phone, text: send_linked_collection_message(account, phone, text)) if use_linked else None
+    mail = {}
+    if gmail and notice["channel"] == "email":
+        mail = {"mail_from": f"Vinicius Molding <{gmail[0]}>",
+                "mail_send": lambda email: gmail_oauth.send(DATA.parent, gmail[1], email)}
     try:
-        receivables.send_notice(notice, entry, customer, templates, wa, send_linked)
+        receivables.send_notice(notice, entry, customer, templates, wa, send_linked, **mail)
+    except gmail_oauth.Unavailable:
+        result = "pendiente"
     except urllib.error.HTTPError as error:
         result = "incierto" if use_linked and error.code >= 500 else "fallido"
     except (campaigns.smtplib.SMTPResponseException, ValueError):
@@ -5400,6 +5499,10 @@ def next_collection_notice():
         store = load_store()
         record = store["collectionNotices"][key]
         record.update(state=result, updatedAt=now_iso())
+        if result == "pendiente":
+            record["retryAt"] = (receivables.local_now() + timedelta(minutes=5)).isoformat()
+        else:
+            record.pop("retryAt", None)
         save_store(store)
     return True
 
@@ -5430,7 +5533,8 @@ def run_collection_queue():
 
 def next_collection_invitation():
     settings = campaigns.smtp_settings()
-    sender = receivables.calendar_sender(settings)
+    gmail = gmail_oauth.sender(DATA.parent)
+    sender = gmail[0] if gmail else receivables.calendar_sender(settings)
     if not sender:
         return False
     now = receivables.local_now()
@@ -5442,7 +5546,11 @@ def next_collection_invitation():
         save_store(store)
     state = "enviado"
     try:
-        campaigns.send_email(receivables.invitation_email(record, settings["from"], now))
+        if gmail:
+            message = receivables.invitation_email(record, f"Vinicius Molding <{sender}>", now)
+            gmail_oauth.send(DATA.parent, gmail[1], message)
+        else:
+            campaigns.send_email(receivables.invitation_email(record, settings["from"], now))
     except campaigns.smtplib.SMTPResponseException as error:
         state = "pendiente" if 400 <= error.smtp_code < 500 else "fallido"
     except campaigns.smtplib.SMTPRecipientsRefused as error:
