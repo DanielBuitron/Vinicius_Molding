@@ -640,6 +640,75 @@ class FieldOperationsTests(unittest.TestCase):
             self.assertIn("Total a recoger: $30.000 COP", send.call_args.args[2]["text"])
             self.assertIn("Saldo total pendiente con Vinicius Molding: $130.000 COP", send.call_args.args[2]["text"])
 
+    def test_collection_reminders_keep_independent_whatsapp_and_email_deliveries(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        agenda = "/api/operations/receivables"
+        notices = "/api/admin/notifications"
+        start = datetime(2027, 2, 2, 9, tzinfo=server.receivables.COLOMBIA)
+        self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "both"}, 400)
+        with server.LOCK:
+            store = server.load_store()
+            store["fieldCustomers"][0]["email"] = "cliente@example.invalid"
+            server.save_store(store)
+        self.request("PATCH", endpoint + "/collection", self.advisor, {"channel": "both"}, 403)
+        self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "both"})
+        self.assertEqual(self.request("GET", endpoint, self.admin)[0]["customer"]["collectionChannel"], "both")
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "readiness", return_value={"whatsapp": False, "email": False}) as ready, \
+                patch.object(server.campaigns, "smtp_settings", return_value={"from": "vinicius@example.invalid"}), \
+                patch.object(server, "collection_whatsapp_account", return_value="573000000000@s.whatsapp.net"), \
+                patch.object(server, "send_linked_collection_message") as send_wa, \
+                patch.object(server.campaigns, "send_email") as send_mail:
+            order = self.request("POST", endpoint + "/deliveries", self.advisor, {"total": 100000, "terms": "saldo"}, 201)[0]["order"]
+            clock.return_value += timedelta(days=2)
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            row = self.request("GET", agenda, self.advisor)[0]["dues"][0]
+            self.assertEqual(row["reminderChannels"], ["whatsapp", "email"])
+            self.assertEqual(row["automaticReminderStates"], {"whatsapp": "enviado", "email": "pendiente"})
+            send_wa.assert_called_once()
+            send_mail.assert_not_called()
+            self.request("POST", "/api/operations/orders/" + order["id"] + "/payments", self.advisor,
+                         {"amount": 40000, "paidOn": "2027-02-04", "method": "Efectivo"}, 201)
+            ready.return_value["email"] = True
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            send_mail.assert_called_once()
+            mail = send_mail.call_args.args[0]
+            self.assertEqual(mail["To"], "cliente@example.invalid")
+            self.assertIn("$60.000 COP", mail.get_content())
+            send_wa.assert_called_once()
+            reminders = [item for item in self.request("GET", notices, self.advisor)[0]["notifications"]
+                         if item["title"] == "Recordatorio de cobro"]
+            self.assertEqual(len(reminders), 1)
+            self.assertEqual(reminders[0]["deliveries"], {"whatsapp": "enviado", "email": "enviado"})
+
+    def test_enabling_both_preserves_the_whatsapp_reminder_already_sent_today(self):
+        customer = self.create_customer()
+        endpoint = "/api/operations/customers/" + customer["id"]
+        start = datetime(2027, 2, 2, 9, tzinfo=server.receivables.COLOMBIA)
+        with server.LOCK:
+            store = server.load_store()
+            store["fieldCustomers"][0]["email"] = "cliente@example.invalid"
+            server.save_store(store)
+        with patch.object(server.receivables, "local_now", return_value=start) as clock, \
+                patch.object(server.campaigns, "readiness", return_value={"whatsapp": False, "email": True}), \
+                patch.object(server.campaigns, "smtp_settings", return_value={"from": "vinicius@example.invalid"}), \
+                patch.object(server, "collection_whatsapp_account", return_value="573000000000@s.whatsapp.net"), \
+                patch.object(server, "send_linked_collection_message") as send_wa, \
+                patch.object(server.campaigns, "send_email") as send_mail:
+            self.request("POST", endpoint + "/deliveries", self.advisor, {"total": 100000, "terms": "saldo"}, 201)
+            clock.return_value += timedelta(days=2)
+            self.assertTrue(server.next_collection_notice())
+            send_wa.assert_called_once()
+            send_mail.assert_not_called()
+            self.request("PATCH", endpoint + "/collection", self.admin, {"channel": "both"})
+            self.assertTrue(server.next_collection_notice())
+            self.assertFalse(server.next_collection_notice())
+            send_wa.assert_called_once()
+            send_mail.assert_called_once()
+
     def test_panel_alerts_and_quotes_can_be_read_and_removed_per_user(self):
         customer = self.create_customer()
         when = datetime(2027, 2, 2, 10, tzinfo=server.receivables.COLOMBIA)

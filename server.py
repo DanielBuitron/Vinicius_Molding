@@ -3291,7 +3291,8 @@ class Handler(BaseHTTPRequestHandler):
             phone = entry["reminderPhone"]
             if not phone:
                 raise operations.OperationError(400, "El cliente necesita un número de WhatsApp válido en su ficha.")
-            if any(entry[field] in receivables.DELIVERY_CLAIMED for field in ("manualReminderState", "automaticReminderState")):
+            if any(state in receivables.DELIVERY_CLAIMED for state in (
+                    entry["manualReminderState"], entry["automaticReminderStates"].get("whatsapp"))):
                 raise operations.OperationError(409, "Ya se solicitó un recordatorio para este cobro hoy.")
             customer = operations.find(store["fieldCustomers"], entry["customerId"], "Cliente no encontrado.")
             message = receivables.manual_reminder_message(store, entry, customer, today)
@@ -5364,14 +5365,15 @@ def next_collection_notice():
                         continue
                     ids = [item for item in ids if states[item] not in receivables.DELIVERY_CLAIMED]
                 dues = [active[item] for item in ids if item in active]
-                if not dues or not customer or receivables.collection_channel(customer) != channel or not receivables.contact_channel(customer, channel):
+                if (not dues or not customer or channel not in receivables.collection_channels(customer) or
+                        not receivables.contact_channel(customer, channel)):
                     notice["state"] = "omitido"
                     dirty = True
                     continue
                 if notice["phase"] == "reminder":
                     balance = sum(operations.order_summary(order)["balance"] for order in store.get("fieldOrders", [])
                                   if order["customerId"] == notice["customerId"])
-                    notice["entryIds"] = [row["id"] for row in dues]
+                    notice["attemptEntryIds"] = [row["id"] for row in dues]
                     entry = {"dues": dues, "customerBalance": balance}
                 else:
                     entry = dues[0]

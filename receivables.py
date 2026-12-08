@@ -13,7 +13,8 @@ import operations
 
 
 COLOMBIA = timezone(timedelta(hours=-5))
-CHANNELS = ("panel", "email", "whatsapp")
+CHANNELS = ("panel", "email", "whatsapp", "both")
+DELIVERY_CHANNELS = ("whatsapp", "email")
 DELIVERY_CLAIMED = {"enviando", "enviado", "incierto"}
 
 
@@ -39,13 +40,22 @@ def contact_channel(customer, channel):
 def customer_channel(customer, value):
     if value not in CHANNELS:
         raise operations.OperationError(400, "Elige el canal de los avisos de cobro.")
-    if value != "panel" and not contact_channel(customer, value):
+    if value == "both" and not all(contact_channel(customer, channel) for channel in DELIVERY_CHANNELS):
+        raise operations.OperationError(400, "Completa el correo y el número de WhatsApp del cliente para usar ambos canales.")
+    if value in DELIVERY_CHANNELS and not contact_channel(customer, value):
         raise operations.OperationError(400, "La ficha necesita un correo o celular válido para ese canal.")
     return value
 
 
 def collection_channel(customer):
     return customer.get("collectionChannel") or ("whatsapp" if contact_channel(customer, "whatsapp") else "panel")
+
+
+def collection_channels(customer):
+    preference = collection_channel(customer)
+    if preference == "both":
+        return DELIVERY_CHANNELS
+    return (preference,) if preference in DELIVERY_CHANNELS else ()
 
 
 def manual_state(store, entry_id, day):
@@ -56,12 +66,16 @@ def manual_state(store, entry_id, day):
 def automatic_states(store, day):
     states = {}
     for notice in store.get("collectionNotices", {}).values():
-        if day not in (notice.get("attemptDay"), notice.get("noticeOn")) or notice["channel"] == "panel":
+        channel = notice["channel"]
+        if (day not in (notice.get("attemptDay"), notice.get("noticeOn")) or channel not in DELIVERY_CHANNELS or
+                notice["state"] in ("panel", "omitido")):
             continue
-        entry_ids = notice["entryIds"] if notice["phase"] == "reminder" else [notice["entryId"]]
+        entry_ids = (notice.get("attemptEntryIds", notice["entryIds"])
+                     if notice["phase"] == "reminder" else [notice["entryId"]])
         for item in entry_ids:
-            if item not in states or states[item] not in DELIVERY_CLAIMED:
-                states[item] = notice["state"]
+            per_channel = states.setdefault(item, {})
+            if per_channel.get(channel) not in DELIVERY_CLAIMED:
+                per_channel[channel] = notice["state"]
     return states
 
 
@@ -177,8 +191,11 @@ def calendar_entries(store, actor=None, *, as_of=None):
                 entry["canRecordPayment"] = operations.can_record_field_payment(order, actor)
                 entry["reminderPhone"] = contact_channel(customer, "whatsapp")
                 entry["reminderChannel"] = collection_channel(customer)
+                entry["reminderChannels"] = collection_channels(customer)
                 entry["manualReminderState"] = manual_state(store, entry["id"], as_of.isoformat())
-                entry["automaticReminderState"] = states.get(entry["id"], "")
+                channel_states = states.get(entry["id"], {})
+                entry["automaticReminderStates"] = channel_states
+                entry["automaticReminderState"] = channel_states.get(entry["reminderChannel"], "")
                 entry.update(calendar_invitation_state(store, entry, customer, now, sender))
             dues.append(entry)
             reminders.extend({**entry, "noticeOn": day.isoformat()} for day in reminder_dates(entry, as_of))
@@ -319,6 +336,38 @@ def notice_title(phase):
             "reminder": "Recordatorio de cobro", "upcoming": "Cobro próximo"}[phase]
 
 
+def notice_jobs(notices, key):
+    yield notices[key]
+    for channel in DELIVERY_CHANNELS:
+        job = notices.get(key + ":" + channel)
+        if job is not None:
+            yield job
+
+
+def plan_notice(notices, key, fields, channels):
+    base = notices.get(key)
+    changed = base is None
+    if base is None:
+        base = {"channel": channels[0] if channels else "panel", "state": "panel", "readBy": [], **fields}
+        notices[key] = base
+    for channel in channels:
+        if channel != base["channel"] and key + ":" + channel not in notices:
+            notices[key + ":" + channel] = {**fields, "noticeKey": key, "channel": channel,
+                                            "state": "pendiente"}
+            changed = True
+    for job in notice_jobs(notices, key):
+        if job["state"] not in ("panel", "pendiente"):
+            continue
+        state = "pendiente" if job["channel"] in channels else "panel"
+        entry_ids = fields.get("entryIds")
+        if job["state"] != state or (entry_ids is not None and job.get("entryIds") != entry_ids):
+            job["state"] = state
+            if entry_ids is not None:
+                job["entryIds"] = entry_ids
+            changed = True
+    return changed
+
+
 def plan_notices(store, now=None):
     now = now or local_now()
     today = now.date().isoformat()
@@ -345,22 +394,15 @@ def plan_notices(store, now=None):
         else:
             continue
         customer = customers[entry["customerId"]]
-        channel = collection_channel(customer)
-        external = bool(not repeating and not review and entry["automation"] and contact_channel(customer, channel)
-                        and (phase != "scheduled" or (entry["dueOn"] > today and customer.get("collectionChannel") == channel))
-                        and (entry["dueOn"] >= today or customer.get("collectionChannel") == channel))
-        state = "pendiente" if external else "panel"
+        explicit = bool(customer.get("collectionChannel"))
+        external = (not repeating and not review and entry["automation"] and
+                    (phase != "scheduled" or (entry["dueOn"] > today and explicit)) and
+                    (entry["dueOn"] >= today or explicit))
+        channels = tuple(channel for channel in collection_channels(customer)
+                         if external and contact_channel(customer, channel))
         key = notice_key(entry, phase)
-        if key in notices:
-            notice = notices[key]
-            if notice["state"] in ("panel", "pendiente") and (notice["channel"], notice["state"]) != (channel, state):
-                notice.update(channel=channel, state=state)
-                changed = True
-            continue
-        notices[key] = {"entryId": entry["id"], "phase": phase, "customerId": customer["id"],
-                        "at": now.astimezone(timezone.utc).isoformat(), "readBy": [],
-                        "state": state, "channel": channel}
-        changed = True
+        changed |= plan_notice(notices, key, {"entryId": entry["id"], "phase": phase, "customerId": customer["id"],
+                                             "at": now.astimezone(timezone.utc).isoformat()}, channels)
     daily = {}
     if now.time() >= time(9):
         for entry in entries["reminders"]:
@@ -369,17 +411,9 @@ def plan_notices(store, now=None):
     for customer_id, entry_ids in daily.items():
         key = f"recordatorio:{customer_id}:{today}"
         customer = customers[customer_id]
-        channel = collection_channel(customer)
-        state = "pendiente" if contact_channel(customer, channel) else "panel"
-        existing = notices.get(key)
-        if not existing:
-            notices[key] = {"entryIds": entry_ids, "phase": "reminder", "customerId": customer_id, "noticeOn": today,
-                            "at": now.astimezone(timezone.utc).isoformat(), "readBy": [], "state": state, "channel": channel}
-            changed = True
-        elif existing["state"] in ("panel", "pendiente") and any(
-                existing.get(field) != value for field, value in (("state", state), ("channel", channel), ("entryIds", entry_ids))):
-            existing.update(state=state, channel=channel, entryIds=entry_ids)
-            changed = True
+        channels = tuple(channel for channel in collection_channels(customer) if contact_channel(customer, channel))
+        changed |= plan_notice(notices, key, {"entryIds": entry_ids, "phase": "reminder", "customerId": customer_id,
+                                             "noticeOn": today, "at": now.astimezone(timezone.utc).isoformat()}, channels)
     for key, notice in notices.items():
         if notice["phase"] == "reminder":
             if notice["state"] == "pendiente" and (notice["noticeOn"] != today or notice["customerId"] not in daily):
@@ -398,9 +432,14 @@ def visible_notices(store, actor, entries=None):
     entries = entries or calendar_entries(store, actor)
     upcoming = {item["id"]: item for item in entries["dues"] + entries["reviews"]}
     notes = []
-    for key, record in store.get("collectionNotices", {}).items():
+    notices = store.get("collectionNotices", {})
+    for key, record in notices.items():
+        if record.get("noticeKey"):
+            continue
+        deliveries = {job["channel"]: job["state"] for job in notice_jobs(notices, key)
+                      if job["channel"] in DELIVERY_CHANNELS and job["state"] not in ("panel", "omitido")}
         if actor["id"] in record.get("dismissedBy", []) or (
-                record["state"] == "omitido" and record["phase"] not in ("due", "review")):
+                record["state"] == "omitido" and not deliveries and record["phase"] not in ("due", "review")):
             continue
         payment = {}
         if record["phase"] == "reminder":
@@ -411,7 +450,7 @@ def visible_notices(store, actor, entries=None):
             day = record["noticeOn"]
         else:
             due = upcoming.get(record["entryId"])
-            if not due or (record["phase"] in ("scheduled", "upcoming") and notice_key(due, "due") in store["collectionNotices"]):
+            if not due or (record["phase"] in ("scheduled", "upcoming") and notice_key(due, "due") in notices):
                 continue
             body = f'{due["customerName"]} · {due["dueOn"]}'
             if "balance" in due:
@@ -419,9 +458,10 @@ def visible_notices(store, actor, entries=None):
             if due.get("canRecordPayment"):
                 payment = {"paymentHref": f'#/panel/clientes/{due["customerId"]}?cobro={due["orderId"]}'}
             day = due["dueOn"]
-        delivery = "panel" if record["state"] == "omitido" else record["state"]
+        states = set(deliveries.values())
+        delivery = "parcial" if len(states) > 1 else next(iter(states), "panel")
         notes.append({"id": "cobro:" + key, "type": "cobro", "title": notice_title(record["phase"]), "body": body, "day": day,
-                      "at": record["at"], "read": actor["id"] in record["readBy"], "delivery": delivery,
+                      "at": record["at"], "read": actor["id"] in record["readBy"], "delivery": delivery, "deliveries": deliveries,
                       "href": "#/panel/cobros?fecha=" + day, **payment})
     return sorted(notes, key=lambda item: item["at"], reverse=True)[:80]
 

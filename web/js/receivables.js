@@ -4,6 +4,7 @@ const collectionDelivery = {
   panel: "Aviso en el panel", pendiente: "Esperando canal", enviando: "Envío en curso",
   enviado: "Enviado al cliente", fallido: "Envío fallido", incierto: "Envío por verificar",
 };
+const collectionChannelName = { email: "Correo", whatsapp: "WhatsApp" };
 
 const calendarInviteStatus = {
   pendiente: "Invitación de calendario en cola automática",
@@ -62,23 +63,23 @@ function collectionCalendar(data, selected, today) {
 
 function collectionReminderAction(row, today) {
   const isCurrent = !row.noticeOn || row.noticeOn === today;
-  const automatic = row.automation && ["email", "whatsapp"].includes(row.reminderChannel);
-  const status = isCurrent && (row.manualReminderState || row.automaticReminderState);
+  const channels = row.reminderChannels || [row.reminderChannel].filter(channel => collectionChannelName[channel]);
+  const states = isCurrent ? row.automaticReminderStates || {} : {};
+  const whatsAppState = isCurrent && (row.manualReminderState || states.whatsapp);
   const calendar = row.calendarInviteState
     ? `<small>${calendarInviteStatus[row.calendarInviteState]} · ${esc(row.calendarInviteDay)}</small>`
     : "";
-  if (automatic) {
-    const channel = row.reminderChannel === "email" ? "correo" : "WhatsApp";
+  if (row.automation && channels.length) {
     return `<div class="collection-row-action">
-      <small>${collectionDelivery[status] || ("Recordatorio automático por " + channel)}</small>
-      ${status === "fallido" && row.reminderPhone ? `<button type="button" class="btn ghost small"
+      ${channels.map(channel => `<small>${collectionChannelName[channel]} · ${collectionDelivery[channel === "whatsapp" ? whatsAppState : states[channel]] || "Recordatorio automático"}</small>`).join("")}
+      ${channels.includes("whatsapp") && whatsAppState === "fallido" && row.reminderPhone ? `<button type="button" class="btn ghost small"
         data-collection-send="${esc(row.id)}">Reintentar por WhatsApp</button>` : ""}
       ${calendar}
     </div>`;
   }
   return `<div class="collection-row-action">
       ${row.reminderPhone ? `<small>WhatsApp +${esc(row.reminderPhone)}</small>
-        ${["enviado", "enviando", "incierto"].includes(status) ? `<small>${collectionDelivery[status]}</small>` :
+        ${["enviado", "enviando", "incierto"].includes(whatsAppState) ? `<small>${collectionDelivery[whatsAppState]}</small>` :
           `<button type="button" class="btn ghost small" data-collection-send="${esc(row.id)}">Enviar mensaje de recordatorio</button>`}` :
         '<small>Sin número de WhatsApp válido</small>'}
       ${calendar}
@@ -118,7 +119,9 @@ function fieldReceivables(data) {
       ${notices.length ? `<div class="collection-notices"><h3>${selected ? "Avisos del día" : "Avisos de hoy"}</h3>
         <div class="panel-list">${notices.map(note => `<article class="panel-row inbox-row${note.read ? "" : " inbox-unread"}">
           <div class="panel-row-main"><strong>${esc(note.title)}</strong><small>${esc(note.body)}</small></div>
-          <small>${esc(collectionDelivery[note.delivery] || "")}</small></article>`).join("")}</div></div>` : ""}
+          <small>${Object.entries(note.deliveries || {}).map(([channel, state]) =>
+            `${collectionChannelName[channel]} · ${collectionDelivery[state]}`).join("<br>") ||
+            esc(collectionDelivery[note.delivery] || "")}</small></article>`).join("")}</div></div>` : ""}
       <div class="panel-list">${collectionRows(dues, today) || fieldEmpty("No hay cobros pendientes en esta vista.")}</div>
       ${reminders.length ? `<h3>Recordatorios de cobro</h3><div class="panel-list">${reminders.slice(0, selected ? reminders.length : 12).map(row =>
         `<article class="panel-row"><div class="panel-row-main"><a href="${fieldLink("clientes", row.customerId)}"><strong class="panel-row-title">${esc(row.customerName || row.siteName)}</strong></a>

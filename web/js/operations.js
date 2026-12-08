@@ -526,7 +526,8 @@ function fieldCustomer({ customer, orders }) {
     <label>Avisos de cobro al cliente<select name="channel">
       ${fieldOption("panel", "Solo en el panel", channel)}
       ${customer.email ? fieldOption("email", "Correo electrónico", channel) : ""}
-      ${fieldOption("whatsapp", "WhatsApp", channel)}</select></label>
+      ${fieldOption("whatsapp", "WhatsApp", channel)}
+      ${fieldOption("both", "Correo y WhatsApp", channel)}</select></label>
     <button class="btn ghost" type="submit">Guardar canal autorizado</button>
   </form>`;
   return adminShell(customer.name, `${fieldCreatePanel("new-delivery", "Registrar entrega o saldo", register)}
