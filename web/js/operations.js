@@ -16,7 +16,11 @@ const FIELD_DEPARTMENTS = [
   "Risaralda", "San Andrés, Providencia y Santa Catalina", "Santander", "Sucre", "Tolima", "Valle del Cauca",
   "Vaupés", "Vichada",
 ];
-const FIELD_DOCUMENTS = ["CC", "CE", "PPT", "PASAPORTE"];
+const FIELD_DOCUMENTS = {
+  CC: "Cédula de ciudadanía", CE: "Cédula de extranjería", NIT: "NIT", TI: "Tarjeta de identidad",
+  TE: "Tarjeta de extranjería", PEP: "Permiso especial de permanencia", PPT: "Permiso por protección temporal",
+  PASAPORTE: "Pasaporte", DE: "Documento de identificación extranjero",
+};
 const fieldDateTime = new Intl.DateTimeFormat("es-CO", { dateStyle: "short", timeStyle: "short", timeZone: "America/Bogota" });
 const fieldDate = (iso) => fieldDateTime.format(new Date(iso));
 const fieldToday = () => new Date().toLocaleDateString("sv-SE", { timeZone: "America/Bogota" });
@@ -404,6 +408,7 @@ function fieldImportWorkbook() {
     </div>
     <form class="form panel-subform" data-form="field-import">
       <label>Archivo Excel<input type="file" name="workbook" accept=".xlsx" required></label>
+      <p class="panel-meta">Puedes usar la plantilla o un reporte de terceros de hasta 3.000 filas.</p>
       <div data-field-import-result role="status"></div>
       <div class="field-actions">
         <button class="btn ghost" type="submit" value="preview">Revisar archivo</button>
@@ -435,7 +440,7 @@ function fieldCustomerRegistration(route) {
   const back = route ? fieldLink("rutas", route.id) : "#/panel/clientes";
   const location = route ? { ...route, city: route.locality } : {};
   return adminShell("Registrar cliente", `<div class="panel-stack">${fieldImportWorkbook()}<section class="panel-card"><form class="form" data-form="field-customer" data-return-route="${esc(route?.id)}"><fieldset><legend>Datos del cliente</legend><div class="field-form">
-      <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc)).join("")}</select></label>
+      <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${Object.entries(FIELD_DOCUMENTS).map(([value, label]) => fieldOption(value, label)).join("")}</select></label>
       <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
       <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
       </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs(location)}</div></fieldset>
@@ -449,7 +454,7 @@ function fieldCustomers(customers) {
   const filtered = fieldHasCustomerFilter();
   return adminShell("Clientes y sedes", `<section class="panel-card"><header class="panel-panel-heading"><h2>Directorio</h2></header>
       <form class="form field-form panel-search directory-search" data-form="field-search" role="search" aria-label="Buscar clientes"><label>Nombre, documento, celular o correo<input type="search" name="q" value="${esc(fieldCustomerQuery.get("q"))}" autocomplete="off"></label>
-        <label>Tipo de documento<select name="type"><option value="">Todos</option>${FIELD_DOCUMENTS.map((doc) => fieldOption(doc, doc, fieldCustomerQuery.get("type"))).join("")}</select></label>
+        <label>Tipo de documento<select name="type"><option value="">Todos</option>${Object.entries(FIELD_DOCUMENTS).map(([value, label]) => fieldOption(value, label, fieldCustomerQuery.get("type"))).join("")}</select></label>
         <button class="btn ghost" data-field-clear-search type="button" ${filtered ? "" : "hidden"}>Limpiar filtros</button></form>
       <div data-field-customers ${filtered ? "" : "hidden"}>${filtered ? fieldDirectoryResults(customers) : ""}</div></section>`, {
     description: "Consulta los contactos, las sedes y el historial de cada cliente.",
@@ -532,8 +537,8 @@ function fieldCustomer({ customer, orders }) {
   </form>`;
   return adminShell(customer.name, `${fieldCreatePanel("new-delivery", "Registrar entrega o saldo", register)}
     <div class="panel-stack"><section class="panel-card"><header class="panel-panel-heading"><h2>Contacto</h2></header><dl class="field-facts">
-      <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}</dd></div>
-      <div><dt>Teléfono</dt><dd>${esc(customer.phone)}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
+      <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}${customer.verificationDigit ? "-" + esc(customer.verificationDigit) : ""}</dd></div>
+      <div><dt>Teléfono</dt><dd>${esc(customer.phone)}${customer.phoneExtension ? " · Ext. " + esc(customer.phoneExtension) : ""}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
       ${admin ? collectionSettings + `<details class="panel-subform panel-disclosure"><summary>Permisos comerciales</summary>
       <form class="form" data-form="field-permissions" data-id="${esc(customer.id)}">
         ${contactPreferences(customer)}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar permisos</button></div>
@@ -839,9 +844,9 @@ async function importFieldCustomers(form, submitter) {
   });
   if (!form.isConnected || form.elements.workbook.files[0] !== file) return;
   const panel = form.querySelector("[data-field-import-result]");
-  const rowText = result.errors.slice(0, 12).map(row => `<li>Fila ${row.row}. ${esc(row.message)}</li>`).join("");
-  panel.innerHTML = `<p>${fieldCount(result.accepted, preview ? "fila válida" : "cliente importado", preview ? "filas válidas" : "clientes importados")}.
-    ${result.errors.length} con observaciones.</p>${rowText ? `<ul>${rowText}</ul>` : ""}`;
+  const rowText = result.errors.map(row => `<li>Fila ${row.row}. ${esc(row.message)}</li>`).join("");
+  panel.innerHTML = `<p>${fieldCount(result.accepted, preview ? "fila válida" : "cliente importado", preview ? "filas válidas" : "clientes importados")}.</p>
+    ${rowText ? `<details><summary>Ver ${fieldCount(result.errors.length, "fila con observaciones", "filas con observaciones")}</summary><ul>${rowText}</ul></details>` : ""}`;
   form.querySelector('[value="apply"]').hidden = !preview || !result.accepted;
   if (!preview) form.reset();
 }

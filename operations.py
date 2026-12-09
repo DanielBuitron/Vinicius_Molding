@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 
 ROLES = ("admin", "asesor")
 ZONES = ("Sur", "Norte", "Centro", "Oriente", "Occidente")
-DOCUMENTS = ("CC", "CE", "PPT", "PASAPORTE")
+DOCUMENTS = ("CC", "CE", "NIT", "TI", "TE", "PEP", "PPT", "PASAPORTE", "DE")
 CREDIT_REMINDER_DAYS = {"semanal": 2, "quincenal": 3}
 CREDIT_MONTHS = {"mensual": 1, "bimestral": 2}
 
@@ -466,7 +466,7 @@ def can_review_customer_activity(customer, actor):
 
 
 def customer_view(customer, actor):
-    fields = ("id", "name", "documentType", "document", "phone", "email", "createdAt", "sites")
+    fields = ("id", "name", "documentType", "document", "verificationDigit", "phone", "phoneExtension", "email", "createdAt", "sites")
     if can_review_customer_activity(customer, actor):
         fields += ("allowWhatsAppCampaigns", "allowEmailCampaigns", "collectionChannel")
     return {key: customer[key] for key in fields if key in customer}
@@ -487,6 +487,12 @@ def create_customer(store, actor, body):
     customer = {"id": secrets.token_hex(12), "name": text(body, "name", 100, required=True), "documentType": doc_type,
                 "document": document, "phone": phone, "email": email, "createdBy": actor["id"],
                 "createdAt": stamp(), "sites": [customer_site(body)]}
+    for key, label, limit in (("verificationDigit", "el dígito de verificación", 1), ("phoneExtension", "la extensión del teléfono", 8)):
+        value = text(body, key, limit)
+        if value:
+            if not re.fullmatch(r"[0-9]+", value):
+                raise OperationError(400, f"Revisa {label}.")
+            customer[key] = value
     set_contact_permissions(customer, body)
     rows.insert(0, customer)
     audit(store, actor, "cliente.crear", customer["id"])

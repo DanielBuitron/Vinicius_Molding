@@ -451,6 +451,44 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual(book.active[2][headers.index("Departamento")].value, "Valle del Cauca")
         book.close()
 
+    def test_excel_third_party_report_detects_headers_and_imports_more_than_500_rows(self):
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet["A2"] = "Reporte de terceros"
+        sheet["A4"] = "Clientes"
+        headings = ["Nombre tercero", "Tipo de identificación", "Identificación", "Digito verificación", "Sucursal",
+                    "Nombre Comercial", "Dirección", "Ciudad", "Teléfono.", "Nombres contacto", "Vendedor", "Estado"]
+        for column, title in enumerate(headings, 1):
+            sheet.cell(7, column, title)
+        sheet.append(["Barbería Demo", "NIT", "900123456", 3, None, "Local Demo", "Calle 1", "Cali",
+                      "602-4600001-17", "Contacto demo", None, "Activo"])
+        for offset in range(502):
+            sheet.append(["Cliente demo", "Cédula de ciudadanía", str(10000000 + offset), 0, None, None,
+                          "Carrera 2", "Cali", f"000-{3000000000 + offset}-", None, None, "Activo"])
+        sheet.append(["Fila incompleta", "Cédula de ciudadanía", "10009999", None, None, None, None,
+                      "Cali", "--", None, None, "Activo"])
+        sheet.append(["Procesado en: hoy"] * len(headings))
+        stream = io.BytesIO()
+        book.save(stream)
+        file = base64.b64encode(stream.getvalue()).decode()
+        path = "/api/operations/customers"
+        preview, _ = self.request("POST", path + "/import", self.advisor, {"file": file, "preview": True})
+        self.assertEqual(preview["accepted"], 503)
+        self.assertEqual(preview["errors"], [{"row": 511, "message": "Completa Teléfono, Dirección."}])
+        self.assertEqual(self.request("GET", path, self.advisor)[0]["customers"], [])
+        result, _ = self.request("POST", path + "/import", self.advisor, {"file": file, "preview": False})
+        self.assertEqual(result["accepted"], 503)
+        business = self.request("GET", path + "?q=900123456&type=NIT", self.advisor)[0]["customers"][0]
+        self.assertEqual((business["document"], business["verificationDigit"], business["phone"], business["phoneExtension"]),
+                         ("900123456", "3", "6024600001", "17"))
+        self.assertFalse(business["allowWhatsAppCampaigns"])
+        mobile = self.request("GET", path + "?q=3000000000", self.advisor)[0]["customers"][0]
+        self.assertEqual(mobile["phone"], "3000000000")
+        self.assertTrue(self.request("POST", path + "/import", self.advisor, {"file": file, "preview": True})[0]["errors"])
+        self.assertEqual(len(self.request("GET", path, self.advisor)[0]["customers"]), 503)
+
     def test_live_directory_filters_and_exports_only_selected_customers(self):
         from openpyxl import load_workbook
 

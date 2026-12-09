@@ -3,6 +3,7 @@
 import base64
 import binascii
 import io
+import re
 import unicodedata
 import zipfile
 import operations
@@ -14,14 +15,24 @@ COLUMNS = {
     "department": "Departamento", "city": "Ciudad o municipio", "localityKind": "Tipo de población",
     "zone": "Zona", "contact": "Persona de contacto",
     "allowWhatsAppCampaigns": "Autoriza WhatsApp", "allowEmailCampaigns": "Autoriza correo",
+    "verificationDigit": "Dígito de verificación", "phoneExtension": "Extensión del teléfono",
 }
 REQUIRED_COLUMNS = ("name", "documentType", "document", "phone", "address", "city")
-MAX_ROWS = 500
+MAX_ROWS = 3000
+HEADER_ROWS = 25
+MAX_SHEET_ROW = MAX_ROWS + HEADER_ROWS + 1
+DOCUMENT_ALIASES = {
+    "cedula de ciudadania": "CC", "cedula de extranjeria": "CE", "nit": "NIT",
+    "permiso especial de permanencia pep": "PEP", "permiso especial de permanencia": "PEP",
+    "tarjeta de identidad": "TI", "tarjeta de extranjeria": "TE",
+    "documento de identificacion extranjero": "DE", "permiso por proteccion temporal": "PPT",
+}
 
 
 def normalized(value):
     value = unicodedata.normalize("NFKD", str(value or "").strip()).casefold()
-    return "".join(letter for letter in value if not unicodedata.combining(letter))
+    folded = "".join(letter for letter in value if not unicodedata.combining(letter))
+    return " ".join(folded.split()).rstrip(".")
 
 
 def headers():
@@ -29,7 +40,10 @@ def headers():
     lookup.update({"documento": "document", "celular": "phone", "telefono celular": "phone",
                    "email": "email", "correo electronico": "email", "ciudad": "city",
                    "municipio": "city", "localidad": "city", "tipo de localidad": "localityKind",
-                   "ciudad o pueblo": "localityKind", "nombres": "name"})
+                   "ciudad o pueblo": "localityKind", "nombres": "name",
+                   "nombre tercero": "name", "tipo de identificacion": "documentType",
+                   "identificacion": "document", "digito verificacion": "verificationDigit",
+                   "nombres contacto": "contact"})
     return lookup
 
 
@@ -56,37 +70,74 @@ def workbook_rows(encoded):
             sheet = book.active
             if sheet is None or sheet.max_column and sheet.max_column > 64:
                 raise ValueError("Hoja inválida")
-            return list(sheet.iter_rows(min_row=1, max_row=MAX_ROWS + 2, max_col=min(sheet.max_column or 64, 64), values_only=True))
+            if sheet.max_row and sheet.max_row > MAX_SHEET_ROW:
+                raise operations.OperationError(400, "Importa hasta 3.000 filas de clientes por archivo.")
+            return list(sheet.iter_rows(max_row=sheet.max_row or MAX_SHEET_ROW,
+                                        max_col=sheet.max_column or 64, values_only=True))
         finally:
             book.close()
     except (ValueError, TypeError, OSError, KeyError, binascii.Error, zipfile.BadZipFile, InvalidFileException) as exc:
         raise operations.OperationError(400, "Selecciona un archivo Excel .xlsx válido y usa la primera hoja.") from exc
 
 
+def find_headers(rows):
+    mapping = headers()
+    best = REQUIRED_COLUMNS
+    for index, row in enumerate(rows[:HEADER_ROWS]):
+        names = [normalized(value) for value in row]
+        columns = [mapping.get(name) for name in names]
+        missing = [key for key in REQUIRED_COLUMNS if key not in columns]
+        if not missing:
+            recognized = [key for key in columns if key]
+            if len(set(recognized)) != len(recognized):
+                raise operations.OperationError(400, f"La fila {index + 1} contiene encabezados repetidos.")
+            report = {"nombre tercero", "tipo de identificacion", "identificacion"}.issubset(names)
+            return index, columns, report
+        if len(missing) < len(best):
+            best = missing
+    raise operations.OperationError(400, "Faltan columnas: " + ", ".join(COLUMNS[key] for key in best) + ".")
+
+
+def report_phone(value):
+    match = re.fullmatch(r"(\d*)\s*-\s*(\d*)\s*-\s*(\d*)", value)
+    if not match:
+        return value, ""
+    prefix, number, extension = match.groups()
+    # The export uses a separate dialing prefix, main number and extension.
+    if not prefix.strip("0") or (len(prefix) == 3 and len(number) == 10 and number.startswith("3")):
+        prefix = ""
+    return prefix + number, extension
+
+
 def import_customers(store, actor, body):
     rows = workbook_rows(body.get("file"))
-    mapping = headers()
-    columns = [mapping.get(normalized(header)) for header in (rows[0] if rows else ())]
-    missing = [COLUMNS[key] for key in REQUIRED_COLUMNS if key not in columns]
-    if missing:
-        raise operations.OperationError(400, "Faltan columnas: " + ", ".join(missing) + ".")
-    if len(set(col for col in columns if col)) != sum(bool(col) for col in columns):
-        raise operations.OperationError(400, "La primera fila contiene encabezados repetidos.")
-    if len(rows) > MAX_ROWS + 1 and any(cell_text(cell) for cell in rows[-1]):
-        raise operations.OperationError(400, f"Importa hasta {MAX_ROWS} clientes por archivo.")
+    heading, columns, third_party_report = find_headers(rows)
     trial = {"users": store["users"], "fieldCustomers": list(store.get("fieldCustomers", [])),
              "operationsAudit": list(store.get("operationsAudit", []))}
     errors, imported = [], 0
-    for number, values in enumerate(rows[1:MAX_ROWS + 1], 2):
+    for number, values in enumerate(rows[heading + 1:], heading + 2):
         data = {field: cell_text(value) for field, value in zip(columns, values) if field}
         if not any(data.values()):
             continue
-        data["documentType"] = data.get("documentType", "").upper()
+        if third_party_report and normalized(data.get("name")).startswith("procesado en:") and len(set(filter(None, data.values()))) == 1:
+            continue
+        if imported + len(errors) >= MAX_ROWS:
+            raise operations.OperationError(400, "Importa hasta 3.000 filas de clientes por archivo.")
+        doc_type = data.get("documentType", "")
+        data["documentType"] = DOCUMENT_ALIASES.get(normalized(doc_type), doc_type.upper())
+        if third_party_report:
+            data["phone"], data["phoneExtension"] = report_phone(data["phone"])
+            if data["documentType"] != "NIT":
+                data.pop("verificationDigit", None)
         kind = normalized(data.get("localityKind")) or "ciudad"
         data["localityKind"] = "pueblo" if kind == "municipio" else kind
         data["business"] = data.get("business") or data.get("name")
         for field in ("allowWhatsAppCampaigns", "allowEmailCampaigns"):
             data[field] = normalized(data.get(field)) in ("si", "true", "1")
+        missing = [COLUMNS[key] for key in REQUIRED_COLUMNS if not data.get(key)]
+        if missing:
+            errors.append({"row": number, "message": "Completa " + ", ".join(missing) + "."})
+            continue
         try:
             operations.create_customer(trial, actor, data)
             imported += 1
