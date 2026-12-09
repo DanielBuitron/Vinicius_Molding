@@ -28,7 +28,7 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=21", "js/route-map.js?v=5", "js/campaigns.js?v=5",
+    "css/panel.css?v=22", "js/route-map.js?v=5", "js/campaigns.js?v=5",
     "js/receivables.js?v=10", "js/operations.js?v=23", "js/admin.js?v=293",
   ];
   return Promise.all(files.map(loadStoreAsset));
@@ -691,7 +691,7 @@ async function adminView() {
   if (tab === "personalizacion") {
     const [{ website }, { products }] = await Promise.all([
       api("/api/admin/website"), api("/api/admin/products"),
-      loadStoreAsset("js/website-editor.js?v=1"), loadStoreAsset("js/home.js?v=12"),
+      loadStoreAsset("js/website-editor.js?v=2"), loadStoreAsset("js/home.js?v=12"),
     ]);
     VM.websiteEditorData = [website, products];
     return viewWebsiteEditor(website);
