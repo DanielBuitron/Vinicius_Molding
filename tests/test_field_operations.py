@@ -482,12 +482,45 @@ class FieldOperationsTests(unittest.TestCase):
         self.assertEqual(result["accepted"], 503)
         business = self.request("GET", path + "?q=900123456&type=NIT", self.advisor)[0]["customers"][0]
         self.assertEqual((business["document"], business["verificationDigit"], business["phone"], business["phoneExtension"]),
-                         ("900123456", "3", "6024600001", "17"))
+                         ("900123456", "3", "+576024600001", "17"))
         self.assertFalse(business["allowWhatsAppCampaigns"])
         mobile = self.request("GET", path + "?q=3000000000", self.advisor)[0]["customers"][0]
-        self.assertEqual(mobile["phone"], "3000000000")
+        self.assertEqual(mobile["phone"], "+573000000000")
         self.assertTrue(self.request("POST", path + "/import", self.advisor, {"file": file, "preview": True})[0]["errors"])
         self.assertEqual(len(self.request("GET", path, self.advisor)[0]["customers"]), 503)
+
+    def test_excel_checks_typed_identification_and_accepts_shared_colombian_phone(self):
+        from openpyxl import Workbook
+
+        book = Workbook()
+        book.active.append(["Nombre", "Tipo de documento", "Número de documento", "Dígito de verificación",
+                            "Teléfono", "Dirección", "Ciudad"])
+        book.active.append(["Negocio Uno", "NIT", "900123456-3", "", "+57 602 460 0001", "Calle 1", "Tuluá"])
+        book.active.append(["Negocio Dos", "NIT", "900123457", "4", "6024600001", "Calle 2", "Tuluá"])
+        book.active.append(["Persona", "CC", "900123456", "", "00576024600001", "Calle 3", "Tuluá"])
+        book.active.append(["Duplicado", "NIT", "900123456", "3", "3000000000", "Calle 4", "Tuluá"])
+        book.active.append(["Teléfono local", "CC", "12345", "", "4600001", "Calle 5", "Tuluá"])
+        book.active.append(["Teléfono extranjero", "CC", "12346", "", "+54 11 1234 5678", "Calle 6", "Tuluá"])
+        stream = io.BytesIO()
+        book.save(stream)
+        file = base64.b64encode(stream.getvalue()).decode()
+        path = "/api/operations/customers"
+        preview, _ = self.request("POST", path + "/import", self.advisor, {"file": file, "preview": True})
+        self.assertEqual(preview["accepted"], 3)
+        self.assertEqual(preview["errors"], [
+            {"row": 5, "message": "Ya existe una ficha con ese tipo y número de documento."},
+            {"row": 6, "message": "Indica un teléfono colombiano completo (+57 y 10 dígitos)."},
+            {"row": 7, "message": "Indica un teléfono colombiano completo (+57 y 10 dígitos)."},
+        ])
+        self.request("POST", path + "/import", self.advisor, {"file": file, "preview": False})
+        shared, _ = self.request("GET", path + "?q=%2B576024600001", self.advisor)
+        self.assertEqual(len(shared["customers"]), 3)
+        self.assertTrue(all(row["phone"] == "+576024600001" for row in shared["customers"]))
+        nit, _ = self.request("GET", path + "?q=900123456-3&type=NIT", self.advisor)
+        self.assertEqual([(row["document"], row["verificationDigit"]) for row in nit["customers"]], [("900123456", "3")])
+        chat = {"name": "+576024600001", "phone": "576024600001"}
+        server.wa_add_customer_names([chat], shared["customers"])
+        self.assertEqual(chat["name"], "+576024600001")
 
     def test_live_directory_filters_and_exports_only_selected_customers(self):
         from openpyxl import load_workbook

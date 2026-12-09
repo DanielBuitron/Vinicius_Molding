@@ -425,6 +425,28 @@ def phone_key(value):
     return digits[2:] if len(digits) == 12 and digits.startswith("57") else digits
 
 
+def colombian_phone(value):
+    if not re.fullmatch(r"[+0-9 ().-]+", value):
+        return ""
+    number = re.sub(r"[^0-9]", "", value)
+    if number.startswith("0057"):
+        number = number[2:]
+    if len(number) == 12 and number.startswith("57"):
+        number = number[2:]
+    elif value.startswith("+"):
+        return ""
+    if re.fullmatch(r"(?:3[0-9]{9}|60[1245678][0-9]{7})", number):
+        return "57" + number
+    return ""
+
+
+def split_nit(document):
+    number, dash, digit = document.partition("-")
+    if dash and re.fullmatch(r"[0-9]+", number.strip()) and re.fullmatch(r"[0-9]", digit.strip()):
+        return number.strip(), digit.strip()
+    return document, ""
+
+
 def search_customers(customers, search, document_type):
     def folded(value):
         letters = unicodedata.normalize("NFKD", value.casefold())
@@ -442,14 +464,20 @@ def search_customers(customers, search, document_type):
             continue
         name = folded(row["name"])
         document = folded(row["document"])
+        documents = (document,)
+        if row["documentType"] == "NIT":
+            base, digit = split_nit(document)
+            digit = row.get("verificationDigit") or digit
+            documents = (base, base + "-" + digit) if digit else (base,)
         email = folded(row.get("email") or "")
         phones = ()
         if digits:
             national = phone_key(row["phone"])
-            phones = (national, "57" + national) if len(national) == 10 and national.startswith("3") else (national,)
-        if query in (name, document, email) or digits in phones:
+            number = colombian_phone(row["phone"])
+            phones = (national, number) if number else (national,)
+        if query in (name, email) or query in documents or digits in phones:
             exact.append(row)
-        elif query in document or query in email or any(digits in number for number in phones) or all(token in name for token in tokens):
+        elif any(query in value for value in documents) or query in email or any(digits in number for number in phones) or all(token in name for token in tokens):
             partial.append(row)
     return exact + partial
 
@@ -472,18 +500,35 @@ def customer_view(customer, actor):
     return {key: customer[key] for key in fields if key in customer}
 
 
-def create_customer(store, actor, body):
+def create_customer(store, actor, body, *, from_workbook=False):
     doc_type = body.get("documentType")
     document = text(body, "document", 36, required=True)
-    phone = phone_key(text(body, "phone", 30, required=True))
+    raw_phone = text(body, "phone", 30, required=True)
+    phone = phone_key(raw_phone)
     email = text(body, "email", 130)
     if doc_type not in DOCUMENTS or not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,35}", document.upper()):
         raise OperationError(400, "Revisa el tipo y el número de documento.")
     if not 7 <= len(phone) <= 15 or (email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)):
         raise OperationError(400, "Revisa el teléfono o el correo.")
+    if from_workbook:
+        international = colombian_phone(raw_phone)
+        if not international:
+            raise OperationError(400, "Indica un teléfono colombiano completo (+57 y 10 dígitos).")
+        phone = "+" + international
+    if doc_type == "NIT":
+        document, digit = split_nit(document)
+        if digit:
+            separate_digit = text(body, "verificationDigit", 1)
+            if separate_digit and separate_digit != digit:
+                raise OperationError(400, "Revisa que el dígito de verificación coincida con el NIT.")
+            body = {**body, "verificationDigit": digit}
     rows = store.setdefault("fieldCustomers", [])
-    if any((row["documentType"] == doc_type and row["document"].upper() == document.upper()) or row["phone"] == phone for row in rows):
-        raise OperationError(409, "Ya existe una ficha con ese documento o teléfono.")
+    if any(row["documentType"] == doc_type and
+           (split_nit(row["document"])[0] if doc_type == "NIT" else row["document"]).upper() == document.upper()
+           for row in rows):
+        raise OperationError(409, "Ya existe una ficha con ese tipo y número de documento.")
+    if not from_workbook and any(phone_key(row["phone"]) == phone for row in rows):
+        raise OperationError(409, "Ya existe una ficha con ese teléfono.")
     customer = {"id": secrets.token_hex(12), "name": text(body, "name", 100, required=True), "documentType": doc_type,
                 "document": document, "phone": phone, "email": email, "createdBy": actor["id"],
                 "createdAt": stamp(), "sites": [customer_site(body)]}

@@ -139,7 +139,7 @@ def import_customers(store, actor, body):
             errors.append({"row": number, "message": "Completa " + ", ".join(missing) + "."})
             continue
         try:
-            operations.create_customer(trial, actor, data)
+            operations.create_customer(trial, actor, data, from_workbook=True)
             imported += 1
         except operations.OperationError as exc:
             errors.append({"row": number, "message": str(exc)})

@@ -989,11 +989,15 @@ def wa_human_name(value):
 
 
 def wa_add_customer_names(rows, customers):
-    names = {operations.phone_key(row["phone"]): row["name"] for row in customers if row.get("phone")}
+    names = {}
+    for customer in customers:
+        number = operations.phone_key(customer.get("phone") or "")
+        if number:
+            names[number] = "" if number in names else customer["name"]
     for row in rows:
         if not wa_human_name(row.get("name")) and row.get("phone"):
             number = operations.phone_key(row["phone"])
-            if number in names and not (row.get("jid", "").endswith("@lid") and len(number) >= 14):
+            if names.get(number) and not (row.get("jid", "").endswith("@lid") and len(number) >= 14):
                 row["name"] = names[number]
 
 
