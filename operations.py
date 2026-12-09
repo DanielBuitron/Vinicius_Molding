@@ -500,16 +500,23 @@ def customer_view(customer, actor):
     return {key: customer[key] for key in fields if key in customer}
 
 
+def customer_email(body, *, required=False):
+    email = text(body, "email", 130, required=required)
+    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise OperationError(400, "Escribe un correo electrónico válido.")
+    return email
+
+
 def create_customer(store, actor, body, *, from_workbook=False):
     doc_type = body.get("documentType")
     document = text(body, "document", 36, required=True)
     raw_phone = text(body, "phone", 30, required=True)
     phone = phone_key(raw_phone)
-    email = text(body, "email", 130)
+    email = customer_email(body)
     if doc_type not in DOCUMENTS or not re.fullmatch(r"[A-Z0-9][A-Z0-9 -]{1,35}", document.upper()):
         raise OperationError(400, "Revisa el tipo y el número de documento.")
-    if not 7 <= len(phone) <= 15 or (email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)):
-        raise OperationError(400, "Revisa el teléfono o el correo.")
+    if not 7 <= len(phone) <= 15:
+        raise OperationError(400, "Revisa el teléfono.")
     if from_workbook:
         international = colombian_phone(raw_phone)
         if not international:

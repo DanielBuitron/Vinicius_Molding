@@ -442,7 +442,7 @@ function fieldCustomerRegistration(route) {
   return adminShell("Registrar cliente", `<div class="panel-stack">${fieldImportWorkbook()}<section class="panel-card"><form class="form" data-form="field-customer" data-return-route="${esc(route?.id)}"><fieldset><legend>Datos del cliente</legend><div class="field-form">
       <label>Nombre<input name="name" maxlength="100" required></label><label>Tipo de documento<select name="documentType">${Object.entries(FIELD_DOCUMENTS).map(([value, label]) => fieldOption(value, label)).join("")}</select></label>
       <label>Número de documento<input name="document" maxlength="36" required></label><label>Teléfono<input name="phone" type="tel" maxlength="30" required></label>
-      <label>Correo (opcional)<input name="email" type="email" maxlength="130"></label>
+      <label>Correo electrónico (opcional)<input name="email" type="email" maxlength="130"></label>
       </div></fieldset><fieldset><legend>Primera sede</legend><div class="field-form">${fieldSiteInputs(location)}</div></fieldset>
       ${contactPreferences()}<div class="panel-form-actions"><button class="btn" type="submit">Guardar cliente</button>
       <a class="btn ghost" href="${back}">Cancelar</a></div></form></section></div>`, {
@@ -527,6 +527,11 @@ function fieldCustomer({ customer, orders }) {
       <p class="panel-meta" data-delivery-hint>El registro quedará con la fecha de hoy.</p>
       <div class="panel-form-actions"><button class="btn" type="submit">Guardar registro</button></div></form>`;
   const channel = customer.collectionChannel || "panel";
+  const emailEditor = customer.canEditEmail ? `<form class="form field-form panel-subform" data-form="field-email" data-id="${esc(customer.id)}">
+    <input type="hidden" name="previous" value="${esc(customer.email)}">
+    <label>Correo electrónico<input name="email" type="email" maxlength="130" autocomplete="off" value="${esc(customer.email)}" required></label>
+    <div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar correo</button></div>
+  </form>` : "";
   const collectionSettings = `<form class="form field-form panel-subform" data-form="field-collection" data-id="${esc(customer.id)}">
     <label>Avisos de cobro al cliente<select name="channel">
       ${fieldOption("panel", "Solo en el panel", channel)}
@@ -538,7 +543,9 @@ function fieldCustomer({ customer, orders }) {
   return adminShell(customer.name, `${fieldCreatePanel("new-delivery", "Registrar entrega o saldo", register)}
     <div class="panel-stack"><section class="panel-card"><header class="panel-panel-heading"><h2>Contacto</h2></header><dl class="field-facts">
       <div><dt>Documento</dt><dd>${esc(customer.documentType)} ${esc(customer.document)}${customer.verificationDigit ? "-" + esc(customer.verificationDigit) : ""}</dd></div>
-      <div><dt>Teléfono</dt><dd>${esc(customer.phone)}${customer.phoneExtension ? " · Ext. " + esc(customer.phoneExtension) : ""}</dd></div>${customer.email ? `<div><dt>Correo</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
+      <div><dt>Teléfono</dt><dd>${esc(customer.phone)}${customer.phoneExtension ? " · Ext. " + esc(customer.phoneExtension) : ""}</dd></div>
+      ${!emailEditor && customer.email ? `<div><dt>Correo electrónico</dt><dd>${esc(customer.email)}</dd></div>` : ""}</dl>
+      ${emailEditor}
       ${admin ? collectionSettings + `<details class="panel-subform panel-disclosure"><summary>Permisos comerciales</summary>
       <form class="form" data-form="field-permissions" data-id="${esc(customer.id)}">
         ${contactPreferences(customer)}<div class="panel-form-actions"><button class="btn ghost" type="submit">Guardar permisos</button></div>
@@ -1006,6 +1013,9 @@ async function submitFieldForm(form, data, submitter) {
     data.enabled = data.enabled === "true";
   } else if (kind === "field-collection") {
     endpoint = fieldEndpoint("customers", id) + "/collection";
+    method = "PATCH";
+  } else if (kind === "field-email") {
+    endpoint = fieldEndpoint("customers", id) + "/email";
     method = "PATCH";
   } else if (kind === "field-schedule") {
     endpoint = fieldEndpoint("orders", id) + "/schedule";

@@ -3439,9 +3439,27 @@ class Handler(BaseHTTPRequestHandler):
                 for order in orders:
                     order.pop("items", None)
                 view = operations.customer_view(customer, actor)
-                if operations.can_review_customer_activity(customer, actor):
+                can_review = operations.can_review_customer_activity(customer, actor)
+                view["canEditEmail"] = can_review or not customer.get("email")
+                if can_review:
                     view["collectionChannel"] = receivables.collection_channel(customer)
                 return 200, {"customer": view, "orders": orders}
+            if record_id and method == "PATCH" and resource == "email":
+                customer = operations.find(customers, record_id, "Cliente no encontrado.")
+                previous = customer.get("email") or ""
+                if previous and not operations.can_review_customer_activity(customer, actor):
+                    raise operations.OperationError(403, "Administración o quien registró al cliente puede corregir el correo.")
+                email = operations.customer_email(body, required=True)
+                if email == previous:
+                    return 200, {"customer": operations.customer_view(customer, actor)}
+                if body.get("previous", previous) != previous:
+                    raise operations.OperationError(409, "El correo cambió. Actualiza la ficha antes de volver a guardar.")
+                customer["email"] = email
+                if email.casefold() != previous.casefold():
+                    customer["allowEmailCampaigns"] = False
+                    customer.pop("emailOptOutToken", None)
+                operations.audit(store, actor, "cliente.actualizar-correo", record_id)
+                return 200, {"customer": operations.customer_view(customer, actor)}
             if record_id and method == "PATCH" and resource == "permissions":
                 customer = operations.find(customers, record_id, "Cliente no encontrado.")
                 if not operations.can_review_customer_activity(customer, actor):

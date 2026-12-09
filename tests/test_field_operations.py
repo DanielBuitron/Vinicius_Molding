@@ -91,6 +91,29 @@ class FieldOperationsTests(unittest.TestCase):
         self.request("GET", "/api/operations/routes", current, expected=401)
         self.request("POST", "/api/auth/login", data={"username": "asesor1", "password": "prueba-operaciones"}, expected=401)
 
+    def test_customer_email_can_be_added_from_the_shared_directory(self):
+        customer = self.create_customer()
+        directory = "/api/operations/customers"
+        path = directory + "/" + customer["id"]
+        email_path = path + "/email"
+        self.assertTrue(self.request("GET", path, self.other)[0]["customer"]["canEditEmail"])
+        self.request("PATCH", email_path, self.other, {"email": "incorrecto"}, 400)
+        email = "cliente@example.invalid"
+        saved = self.request("PATCH", email_path, self.other, {"email": email, "previous": ""})[0]["customer"]
+        self.assertEqual(saved["email"], email)
+        self.assertFalse(self.request("GET", path, self.other)[0]["customer"]["canEditEmail"])
+        self.request("PATCH", email_path, self.other, {"email": "otro@example.invalid"}, 403)
+        self.assertTrue(self.request("GET", path, self.advisor)[0]["customer"]["canEditEmail"])
+        self.request("PATCH", path + "/permissions", self.admin, {"allowEmailCampaigns": True})
+        self.request("PATCH", path + "/collection", self.admin, {"channel": "both"})
+        self.request("PATCH", email_path, self.admin, {"email": "nuevo@example.invalid", "previous": ""}, 409)
+        revised = self.request("PATCH", email_path, self.admin,
+                               {"email": "nuevo@example.invalid", "previous": email})[0]["customer"]
+        self.assertFalse(revised["allowEmailCampaigns"])
+        self.assertEqual(revised["collectionChannel"], "both")
+        matches = self.request("GET", directory + "?q=nuevo%40example.invalid", self.other)[0]["customers"]
+        self.assertEqual([row["id"] for row in matches], [customer["id"]])
+
     def test_google_maps_configuration_requires_a_panel_session(self):
         endpoint = "/api/operations/map-config"
         with patch.dict(os.environ, {"VM_GOOGLE_MAPS_BROWSER_KEY": "simulated-browser-key"}):
