@@ -124,6 +124,25 @@ const CATALOG_ADDITIONS = CATALOG_ACCESSORIES.concat(CATALOG_COMBOS, {
   zh: { name: "23% 米诺地尔头皮护理液", summary: "含 23% 米诺地尔的头皮护理液。", description: "23% 米诺地尔护理液，65 毫升装。" },
 });
 const CATALOG_ADDITIONS_BY_ID = new Map(CATALOG_ADDITIONS.map((item) => [item.id, item]));
+const WEBSITE_LAYOUT = {
+  home: ["presentacion", "estilo"],
+  menu: ["estilo", "inicio", "catalogo", "testimonios", "login"],
+  catalog: ["molding", "kits", "combos", "limpieza", "tratamiento", "kids", "cuerpo", "accesorios"],
+  footer: ["marca", "enlaces", "asesor", "redes", "idioma"],
+};
+const WEBSITE_SOCIAL = { instagram: "https://www.instagram.com/viniciusmolding/", tiktok: "https://www.tiktok.com/@viniciusmolding" };
+
+function websiteLayout(group, settings = window.websiteContent) {
+  const defaults = WEBSITE_LAYOUT[group];
+  const rows = settings?.layout?.[group] || [];
+  const saved = new Map(rows.map(row => [row.id, row]));
+  return [...rows, ...defaults.filter(id => !saved.has(id)).map(id => ({ id, visible: true }))];
+}
+
+function websiteSectionVisible(group, id) {
+  return websiteLayout(group).find(row => row.id === id)?.visible !== false;
+}
+
 const LEGACY_ACCESSORIES = new Map(Object.entries({
   cuadros: "cuadro-redondo-closed",
   demarroller: "dermaroller",
@@ -136,11 +155,11 @@ const LEGACY_ACCESSORIES = new Map(Object.entries({
 function catalogEntry(product) {
   const approved = CATALOG_ADDITIONS_BY_ID.get(product.id);
   if (approved?.category === "combos") {
-    return { ...approved, ...product, category: "combos", consultationOnly: !(Number(product.price) > 0) };
+    return { ...approved, ...product, category: product.category || "combos", consultationOnly: !(Number(product.price) > 0) };
   }
   const image = String(product.image || "").split("?")[0].replace(/^\//, "");
   if (approved?.category !== "accesorios") return product;
-  if (image && !image.startsWith("assets/products/" + product.id + ".")) {
+  if (product.customContent || (image && !image.startsWith("assets/products/" + product.id + "."))) {
     return { ...product, variantGroup: approved.variantGroup, variantColor: approved.variantColor, variantThumbnail: approved.variantThumbnail };
   }
   return { ...product, ...approved, consultationOnly: !(Number(product.price) > 0) };
@@ -148,18 +167,20 @@ function catalogEntry(product) {
 
 function catalogProducts() {
   const products = new Map();
+  const hidden = new Set(VM.hiddenProducts || []);
   for (const product of VM.products || []) {
-    if (LEGACY_ACCESSORIES.has(product.id) || products.has(product.id)) continue;
+    if (hidden.has(product.id) || LEGACY_ACCESSORIES.has(product.id) || products.has(product.id)) continue;
     products.set(product.id, catalogEntry(product));
   }
   for (const product of CATALOG_ADDITIONS) {
-    if (!products.has(product.id)) products.set(product.id, product);
+    if (!hidden.has(product.id) && !products.has(product.id)) products.set(product.id, product);
   }
   return [...products.values()].filter((item) => item.active !== false);
 }
 
 function catalogProductById(id) {
   const canonicalId = LEGACY_ACCESSORIES.get(id) || id;
+  if (VM.hiddenProducts?.includes(canonicalId)) return undefined;
   const product = productById(canonicalId);
   return product ? catalogEntry(product) : CATALOG_ADDITIONS_BY_ID.get(canonicalId);
 }
@@ -180,7 +201,7 @@ function catalogVariantCards(items) {
 
 function catalogSummary(product) {
   const benefit = CATALOG_BENEFITS[product.id];
-  if (benefit) return t("catalog.benefit." + benefit);
+  if (benefit && !product.customContent) return t("catalog.benefit." + benefit);
   return productField(product, "summary") || product.summary || "";
 }
 
@@ -192,7 +213,8 @@ function bundleComponentName([id, , presentation]) {
 }
 
 function catalogContents(product) {
-  return (BUNDLE_CONTENTS[product.id] || []).map((item) => `${item[1] || 1} × ${bundleComponentName(item)}`);
+  return (product.bundleContents || BUNDLE_CONTENTS[product.id] || [])
+    .map((item) => `${item[1] || 1} × ${bundleComponentName(item)}`);
 }
 
 function catalogPhoto(product, alt, linked, { autoplay = true, cutoutsOnly = false } = {}) {
@@ -245,24 +267,24 @@ function studioArrows() {
 function productPackage(product, name) {
   if (!PRODUCT_PACKAGES.has(product.id)) return "";
   const parts = OPENABLE_PACKAGES.has(product.id) ? `
-    <button type="button" data-orbit-act="cerrado" aria-pressed="false">${t("package.closed")}</button>
-    <button type="button" data-orbit-act="abierto" aria-pressed="false">${t("package.open")}</button>
-    <button type="button" data-orbit-act="completo" aria-pressed="true">${t("package.full")}</button>
-    <button type="button" data-orbit-act="unbox">${t("package.unbox")}</button>` : "";
+    <button type="button" data-orbit-act="cerrado" aria-pressed="false">${websiteHtml("package.closed")}</button>
+    <button type="button" data-orbit-act="abierto" aria-pressed="false">${websiteHtml("package.open")}</button>
+    <button type="button" data-orbit-act="completo" aria-pressed="true">${websiteHtml("package.full")}</button>
+    <button type="button" data-orbit-act="unbox">${websiteHtml("package.unbox")}</button>` : "";
   return `<details class="product-package" data-product-package>
-    <summary>${t("package.title")}</summary>
+    <summary>${websiteHtml("package.title")}</summary>
     <div data-package-content></div>
     <template>
-      <p class="package-status" role="status">${t("package.loading")}</p>
+      <p class="package-status" role="status">${websiteHtml("package.loading")}</p>
       <div class="orbit" data-orbit data-id="${esc(product.id)}" tabindex="0" role="group"
         aria-label="${esc(t("package.model", { name }))}">
         <span class="orbit-shadow"></span>
         <span class="orbit-scene"></span>
         <span class="orbit-card"><img src="${esc(productCover(product))}" alt="${esc(name)}" decoding="async" draggable="false"></span>
-        <span class="orbit-tools" role="group" aria-label="${t("package.controls")}">
-          <button type="button" data-orbit-act="down">${t("package.bottom")}</button>
-          <button type="button" data-orbit-act="spin">${t("package.rotate")}</button>
-          <button type="button" data-orbit-act="up">${t("package.top")}</button>${parts}
+        <span class="orbit-tools" role="group" aria-label="${websiteHtml("package.controls")}">
+          <button type="button" data-orbit-act="down">${websiteHtml("package.bottom")}</button>
+          <button type="button" data-orbit-act="spin">${websiteHtml("package.rotate")}</button>
+          <button type="button" data-orbit-act="up">${websiteHtml("package.top")}</button>${parts}
         </span>
       </div>
     </template>

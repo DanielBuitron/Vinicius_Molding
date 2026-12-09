@@ -28,8 +28,8 @@ function loadStoreAsset(file) {
 
 function loadPanelAssets() {
   const files = [
-    "css/panel.css?v=20", "js/route-map.js?v=5", "js/campaigns.js?v=5",
-    "js/receivables.js?v=10", "js/operations.js?v=23", "js/admin.js?v=292",
+    "css/panel.css?v=21", "js/route-map.js?v=5", "js/campaigns.js?v=5",
+    "js/receivables.js?v=10", "js/operations.js?v=23", "js/admin.js?v=293",
   ];
   return Promise.all(files.map(loadStoreAsset));
 }
@@ -489,6 +489,8 @@ async function render() {
   const route = parseRoute();
   const page = route.parts[0];
   if (typeof leaveFieldRoute === "function") leaveFieldRoute(route.parts);
+  const homeAssets = page === "inicio"
+    ? Promise.allSettled([loadStoreAsset("css/home.css?v=10"), loadStoreAsset("js/home.js?v=12")]) : null;
   const required = {
     catalogo: bootCatalog,
     linea: bootCatalog,
@@ -496,10 +498,10 @@ async function render() {
     carrito: bootCatalog,
     pago: Promise.all([bootCatalog, bootConfig]),
     cotizacion: Promise.all([bootCatalog, bootConfig]),
-    login: bootSession,
+    login: Promise.all([bootSession, bootCatalog]),
     panel: bootSession,
     vincular: bootSession,
-  }[page];
+  }[page] || bootCatalog;
   if (required) await required;
   if (page === "testimonios") await loadStoreComments();
   if (seq !== renderSeq) return;
@@ -510,9 +512,10 @@ async function render() {
     VM.waCatalogToken = catalogToken;
   }
   titles();
+  document.querySelector('meta[name="description"]')?.setAttribute("content", t("seo.description"));
   if (page !== "panel") stopNotificationsPoll();
   try {
-    if (page === "inicio") await Promise.all([loadStoreAsset("css/home.css?v=9"), loadStoreAsset("js/home.js?v=11")]);
+    if (homeAssets && (await homeAssets).some(result => result.status === "rejected")) throw new Error("Inicio no disponible.");
     if (page === "login" && !VM.user) await loadStoreAsset("css/login.css?v=1");
   } catch (_) {
     if (seq === renderSeq) paint(shellPublic('<section class="page"><p role="alert">No se pudo cargar la sección. Recarga para volver a intentar.</p></section>'), "site");
@@ -562,11 +565,11 @@ async function render() {
   if (page === "tienda") {
     const token = VM.parts[1] || "";
     if (!token) {
-      paint(shellPublic(`<section class="page"><h2 class="block-title">${t("shop.missing")}</h2><p>${t("shop.missingHint")}</p></section>`), "site");
+      paint(shellPublic(`<section class="page"><h2 class="block-title">${websiteHtml("shop.missing")}</h2><p>${websiteHtml("shop.missingHint")}</p></section>`), "site");
       return;
     }
     VM.shopToken = token;
-    paint(`<div class="boot"><img src="assets/isotipo-red.png" alt=""><p>${t("shop.loading")}</p></div>`, "site");
+    paint(`<div class="boot"><img src="assets/isotipo-red.png" alt=""><p>${websiteHtml("shop.loading")}</p></div>`, "site");
     try {
       const data = await api("/api/whatsapp/shop/" + encodeURIComponent(token));
       if (seq !== renderSeq) return;
@@ -578,7 +581,7 @@ async function render() {
       paint(viewShop(), "site");
     } catch (err) {
       if (seq !== renderSeq) return;
-      paint(shellPublic(`<section class="page"><h2 class="block-title">${t("shop.error")}</h2><p>${esc(err.message || t("shop.errorHint"))}</p></section>`), "site");
+      paint(shellPublic(`<section class="page"><h2 class="block-title">${websiteHtml("shop.error")}</h2><p>${esc(err.message || t("shop.errorHint"))}</p></section>`), "site");
     }
     return;
   }
@@ -599,6 +602,9 @@ async function render() {
       const html = await adminView();
       if (seq !== renderSeq) return;
       paint(html, "admin-body");
+      if (VM.parts[1] === "personalizacion" && VM.websiteEditorData) {
+        mountWebsiteEditor(document.querySelector("[data-website-editor]"), ...VM.websiteEditorData);
+      }
       mountFieldTrack();
       const paymentOrder = VM.parts[1] === "clientes" && VM.qs.get("cobro");
       if (paymentOrder) {
@@ -682,6 +688,14 @@ async function adminView() {
   const tab = VM.parts[1] || "resumen";
   if (FIELD_TABS.includes(tab) && (tab !== "usuarios" || fieldIsAdmin())) return fieldView(tab, VM.parts[2]);
   if (!fieldIsAdmin() && tab !== "notificaciones") return adminShell("Acceso restringido", `<p class="panel-card">Tu rol no tiene acceso a esta sección. <a href="${fieldPanelHome()}">Volver a Rutas</a></p>`);
+  if (tab === "personalizacion") {
+    const [{ website }, { products }] = await Promise.all([
+      api("/api/admin/website"), api("/api/admin/products"),
+      loadStoreAsset("js/website-editor.js?v=1"), loadStoreAsset("js/home.js?v=12"),
+    ]);
+    VM.websiteEditorData = [website, products];
+    return viewWebsiteEditor(website);
+  }
   if (tab === "cotizaciones") {
     const reference = VM.parts[2];
     const query = reference ? "?" + new URLSearchParams({ ref: reference }) : "";
@@ -797,6 +811,13 @@ async function adminView() {
   try {
     if (tab === "inventario") {
       const data = await api("/api/admin/products");
+      if (/^[a-z0-9-]+$/.test(VM.parts[2] || "")) {
+        VM.invId = VM.parts[2];
+        VM.invCreating = false;
+        VM.invDraft = null;
+        history.replaceState(null, "", "#/panel/inventario");
+        VM.parts = VM.parts.slice(0, 2);
+      }
       return viewInventory(data);
     }
     if (tab === "seguimiento") {
@@ -1791,6 +1812,8 @@ function boot() {
   VM.trm = readCachedTrm() || null;
 
   bootCatalog = readStoreData("/api/products").then((data) => {
+    window.websiteContent = data?.website;
+    VM.hiddenProducts = data?.hiddenProducts || [];
     if (Array.isArray(data?.products)) VM.products = mergeCatalog(data.products);
     if (typeof refreshCampaign === "function") refreshCampaign();
     if (typeof getLang === "function" && getLang() !== "es" && typeof warmProductTranslations === "function") {

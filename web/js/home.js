@@ -62,9 +62,11 @@ let campaignController;
 let campaignIntroduced = false;
 
 function selectCampaignWax() {
-  if (campaignWax) return campaignWax;
+  const visible = CAMPAIGN_WAXES.filter(id => !VM.hiddenProducts?.includes(id));
+  if (campaignWax && (visible.includes(campaignWax) || !visible.length)) return campaignWax;
   try { lastCampaignWax = localStorage.getItem("vm_last_wax") || lastCampaignWax; } catch (_) { /* storage can be disabled */ }
-  const options = CAMPAIGN_WAXES.filter((id) => id !== lastCampaignWax);
+  const alternatives = visible.filter(id => id !== lastCampaignWax);
+  const options = alternatives.length ? alternatives : visible.length ? visible : CAMPAIGN_WAXES;
   campaignWax = options[Math.floor(Math.random() * options.length)];
   lastCampaignWax = campaignWax;
   try { localStorage.setItem("vm_last_wax", campaignWax); } catch (_) { /* keep the choice in memory */ }
@@ -85,7 +87,11 @@ if (new URLSearchParams(location.search).get("pedido") !== "1" &&
 }
 
 function campaignText(key) {
-  return campaignLocalized(CAMPAIGN_COPY[key]);
+  return websiteCopy("inicio." + key, campaignLocalized(CAMPAIGN_COPY[key]));
+}
+
+function campaignChapterText(index, field) {
+  return websiteCopy(`inicio.escena.${index}.${field}`, campaignLocalized(CAMPAIGN_STORY[index][field]));
 }
 
 function campaignLocalized(values) {
@@ -108,17 +114,17 @@ function campaignDetails(item, usage) {
   const displayPrice = Number(item.price) > 0 && !item.consultationOnly;
   const buy = displayPrice && productById(item.id);
   const benefit = { "cera-brillo": "waxBenefit", "shampoo-proteccion": "shampooBenefit" }[item.id];
-  const summary = benefit ? campaignText(benefit) : (productField(item, "summary") || item.summary);
+  const summary = benefit && !item.customContent ? campaignText(benefit) : (productField(item, "summary") || item.summary);
   return `<div class="campaign-detail">
     ${finish ? `<p class="campaign-eyebrow">${esc(finish)}</p>` : ""}
     <h3>${esc(name)}</h3>
     ${summary ? `<p class="campaign-description">${esc(summary)}</p>` : ""}
-    <p class="campaign-usage"><strong>${campaignText("use")}</strong><span>${campaignText(usage)}</span></p>
+    <p class="campaign-usage"><strong>${esc(campaignText("use"))}</strong><span>${esc(campaignText(usage))}</span></p>
     ${displayPrice ? `<p class="campaign-price">${esc(money(item.price))} <small>${esc(getCurrency())}</small></p>` : ""}
     <div class="campaign-actions">
-      ${buy ? `<button type="button" class="campaign-primary" data-act="add" data-id="${esc(item.id)}" data-qty="1" ${item.stock > 0 ? "" : "disabled"}>${item.stock > 0 ? campaignText("add") : t("stock.out")}</button>` :
-        `<a class="campaign-primary" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${t("product.askPrice")}</a>`}
-      <a class="campaign-link" href="#/producto/${esc(item.id)}">${campaignText("product")} <span aria-hidden="true">→</span></a>
+      ${buy ? `<button type="button" class="campaign-primary" data-act="add" data-id="${esc(item.id)}" data-qty="1" ${item.stock > 0 ? "" : "disabled"}>${esc(item.stock > 0 ? campaignText("add") : t("stock.out"))}</button>` :
+        `<a class="campaign-primary" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${websiteHtml("product.askPrice")}</a>`}
+      <a class="campaign-link" href="#/producto/${esc(item.id)}">${esc(campaignText("product"))} <span aria-hidden="true">→</span></a>
     </div>
   </div>`;
 }
@@ -126,7 +132,7 @@ function campaignDetails(item, usage) {
 function campaignRecommendation() {
   const [id, usage] = CAMPAIGN_GOALS[campaignGoal];
   const item = catalogProductById(id);
-  if (!item) return `<a class="campaign-link" href="#/catalogo">${campaignText("all")}</a>`;
+  if (!item) return `<a class="campaign-link" href="#/catalogo">${esc(campaignText("all"))}</a>`;
   return `<div class="campaign-style-result" style="--scene-accent:${CAMPAIGN_ACCENTS[item.id] || "#585e65"}">
     ${campaignFigure(item)}${campaignDetails(item, usage)}
   </div>`;
@@ -136,21 +142,22 @@ function viewCampaign() {
   const waxId = selectCampaignWax();
   const hero = catalogProductById(waxId);
   const heroName = hero ? campaignName(hero) : campaignText("intro");
-  const [start, finish] = campaignText("slogan").split("|");
-  return `<div class="campaign" data-campaign>
-    <section class="campaign-hero campaign-story" data-campaign-hero>
+  const slogan = campaignText("slogan").split(/[|\n]+/).filter(Boolean);
+  const layout = websiteLayout("home");
+  const heroSection = `
+    <section class="campaign-hero campaign-story" data-campaign-hero ${websiteSectionVisible("home", "presentacion") ? "" : "hidden"}>
       <div class="campaign-story-pin">
       <div class="campaign-inner">
         <div class="campaign-story-grid">
           <div class="campaign-hero-copy">
-            <p class="campaign-eyebrow">${campaignText("kicker")}</p>
-            <h1><span>${start}</span><span>${finish}</span></h1>
+            <p class="campaign-eyebrow">${esc(campaignText("kicker"))}</p>
+            <h1>${slogan.map(line => `<span>${esc(line)}</span>`).join("")}</h1>
             <p class="campaign-intro">${esc(heroName)}</p>
-            <p class="campaign-story-mobile-hint" aria-hidden="true">↓ ${campaignText("scroll")}</p>
-            <a class="campaign-link" href="#/catalogo">${t("nav.askCatalog")} <span aria-hidden="true">→</span></a>
+            <p class="campaign-story-mobile-hint" aria-hidden="true">↓ ${esc(campaignText("scroll"))}</p>
+            <a class="campaign-link" href="#/catalogo">${websiteHtml("nav.askCatalog")} <span aria-hidden="true">→</span></a>
           </div>
           <figure class="campaign-figure campaign-story-figure" data-product="${waxId}">
-            <a class="campaign-visual" href="#/producto/${waxId}">
+            <a class="campaign-visual" href="${hero ? "#/producto/" + waxId : "#/catalogo"}">
               ${CAMPAIGN_STORY.map((scene, index) => {
                 const photo = campaignStoryPhoto(waxId, scene);
                 const sources = index
@@ -163,38 +170,41 @@ function viewCampaign() {
           </figure>
           <div class="campaign-story-editorial">
             ${CAMPAIGN_STORY.map((scene, index) => `<article class="campaign-chapter" data-campaign-chapter="${index}" ${index ? "hidden" : ""}>
-              <p class="campaign-eyebrow">${campaignLocalized(scene.label)}</p>
-              <h2>${campaignLocalized(scene.title)}</h2>
-              <p>${index === CAMPAIGN_STORY.length - 1 && hero ? `${esc(productField(hero, "summary") || hero.summary || "")} ` : ""}${campaignLocalized(scene.text)}</p>
-              ${scene.href ? `<a class="campaign-link" href="${scene.href}">${t("footer.treatment")} <span aria-hidden="true">→</span></a>` :
-                index === CAMPAIGN_STORY.length - 1 ? `<a class="campaign-link" href="#/producto/${waxId}">${campaignText("product")} <span aria-hidden="true">→</span></a>` : ""}
+              <p class="campaign-eyebrow">${esc(campaignChapterText(index, "label"))}</p>
+              <h2>${esc(campaignChapterText(index, "title"))}</h2>
+              <p>${index === CAMPAIGN_STORY.length - 1 && hero ? `${esc(productField(hero, "summary") || hero.summary || "")} ` : ""}${esc(campaignChapterText(index, "text"))}</p>
+              ${scene.href ? `<a class="campaign-link" href="${scene.href}">${websiteHtml("footer.treatment")} <span aria-hidden="true">→</span></a>` :
+                index === CAMPAIGN_STORY.length - 1 && hero ? `<a class="campaign-link" href="#/producto/${waxId}">${esc(campaignText("product"))} <span aria-hidden="true">→</span></a>` : ""}
             </article>`).join("")}
           </div>
         </div>
         <div class="campaign-story-navigation">
-          <button type="button" class="campaign-scroll" data-story-next><span aria-hidden="true">↓</span> <span data-story-next-label>${campaignText("scroll")}</span></button>
-          <div class="campaign-story-steps" role="group" aria-label="${campaignText("stages")}">
-            ${CAMPAIGN_STORY.map((scene, index) => `<button type="button" data-story-step="${index}" aria-pressed="${index === 0}">${campaignLocalized(scene.label)}</button>`).join("")}
+          <button type="button" class="campaign-scroll" data-story-next><span aria-hidden="true">↓</span> <span data-story-next-label>${esc(campaignText("scroll"))}</span></button>
+          <div class="campaign-story-steps" role="group" aria-label="${esc(campaignText("stages"))}">
+            ${CAMPAIGN_STORY.map((_, index) => `<button type="button" data-story-step="${index}" aria-pressed="${index === 0}">${esc(campaignChapterText(index, "label"))}</button>`).join("")}
           </div>
         </div>
       </div>
       </div>
-    </section>
-    <section class="campaign-style" id="campaign-style" tabindex="-1" aria-labelledby="campaign-style-title">
+    </section>`;
+  const styleSection = `
+    <section class="campaign-style" id="campaign-style" tabindex="-1" aria-labelledby="campaign-style-title" ${websiteSectionVisible("home", "estilo") ? "" : "hidden"}>
       <div class="campaign-inner campaign-style-grid">
         <div class="campaign-quiz">
-          <h2 id="campaign-style-title">${campaignText("discover")}</h2>
+          <h2 id="campaign-style-title">${esc(campaignText("discover"))}</h2>
           <div class="campaign-quiz-prompt">
-            <p>${campaignText("question")}</p>
+            <p>${esc(campaignText("question"))}</p>
             <button type="button" class="campaign-playback" data-campaign-playback></button>
           </div>
-          <div class="campaign-goals" role="group" aria-label="${campaignText("question")}">
-            ${Object.keys(CAMPAIGN_GOALS).map((goal) => `<button type="button" data-campaign-goal="${goal}" aria-pressed="${goal === campaignGoal}">${campaignText(goal)}<span aria-hidden="true">→</span></button>`).join("")}
+          <div class="campaign-goals" role="group" aria-label="${esc(campaignText("question"))}">
+            ${Object.keys(CAMPAIGN_GOALS).map((goal) => `<button type="button" data-campaign-goal="${goal}" aria-pressed="${goal === campaignGoal}">${esc(campaignText(goal))}<span aria-hidden="true">→</span></button>`).join("")}
           </div>
         </div>
         <div data-campaign-recommendation>${campaignRecommendation()}</div>
       </div>
-    </section>
+    </section>`;
+  return `<div class="campaign" data-campaign>
+    ${layout.map(({ id }) => id === "presentacion" ? heroSection : styleSection).join("")}
     <p class="sr-only" role="status" data-campaign-announcement></p>
   </div>`;
 }
@@ -299,7 +309,7 @@ function mountCampaign() {
     chapters.forEach((chapter, i) => { chapter.hidden = i !== index; });
     storySteps.forEach((step, i) => step.setAttribute("aria-pressed", String(i === index)));
     storyNext.textContent = index === 0 ? campaignText("scroll") :
-      (index === CAMPAIGN_STORY.length - 1 ? campaignText("discover") : campaignLocalized(CAMPAIGN_STORY[index + 1].label));
+      (index === CAMPAIGN_STORY.length - 1 ? (style.hidden ? t("nav.askCatalog") : campaignText("discover")) : campaignChapterText(index + 1, "label"));
     mobileHint.textContent = "↓ " + storyNext.textContent;
     loadStoryPhoto(index);
     photos[index].decode().then(() => {
@@ -364,6 +374,10 @@ function mountCampaign() {
       return;
     }
     if (campaignJump || storyAdvance) {
+      if (style.hidden) {
+        location.hash = "#/catalogo";
+        return;
+      }
       if (VM.menu) {
         VM.menu = false;
         showCampaignMenu(false);

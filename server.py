@@ -28,6 +28,7 @@ import gmail_oauth
 import product_photos
 import receivables
 import staff_push
+import website
 import whatsapp_advice
 
 import operations
@@ -831,7 +832,7 @@ def public_product(product):
     keys = (
         "id", "sku", "name", "line", "finish", "category", "size", "price",
         "stock", "accent", "image", "photos", "summary", "description", "ingredients",
-        "hold", "featured", "active",
+        "hold", "featured", "active", "bundleContents", "customContent",
     )
     return {key: product.get(key) for key in keys}
 
@@ -2870,7 +2871,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 store = load_store()
             products = [public_product(item) for item in store["products"] if item.get("active", True)]
-            self.send_json(200, {"products": products})
+            hidden = [item["id"] for item in store["products"] if not item.get("active", True)]
+            self.send_json(200, {"products": products, "website": website.published(store),
+                                 "hiddenProducts": hidden + store.get("removedCatalogProducts", [])
+                                 + store.get("removedSeedProducts", [])})
             return
 
         if path == "/api/track" and method == "POST":
@@ -3138,6 +3142,30 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/analytics" and method == "GET":
             self.analytics()
+            return
+
+        if path == "/api/admin/website" and method in ("GET", "PUT"):
+            if method == "PUT" and self.headers.get("Origin") and not self.allowed_origin():
+                self.close_connection = True
+                self.send_json(403, {"error": "Origen no autorizado."})
+                return
+            body = self.read_json() if method == "PUT" else None
+            with LOCK:
+                store = load_store()
+                actor = self.require_user(store)
+                if not actor:
+                    return
+                settings = website.published(store)
+                if method == "PUT":
+                    try:
+                        settings = website.validate(body, settings)
+                    except operations.OperationError as error:
+                        self.send_json(error.status, {"error": str(error)})
+                        return
+                    store["website"] = settings
+                    operations.audit(store, actor, "web.personalizar", str(settings["revision"]))
+                    save_store(store)
+            self.send_json(200, {"website": settings})
             return
 
         if path == "/api/admin/products" and method == "GET":
@@ -4887,8 +4915,16 @@ class Handler(BaseHTTPRequestHandler):
                 "hold": 3,
                 "featured": False,
                 "views": 0,
-                "active": True,
+                "active": body.get("active") is not False,
             }
+            if body.get("customContent") is True:
+                product["customContent"] = True
+            if "bundleContents" in body:
+                try:
+                    product["bundleContents"] = website.bundle_contents(body["bundleContents"], product_id)
+                except operations.OperationError as error:
+                    self.send_json(error.status, {"error": str(error)})
+                    return
             raw_ing = body.get("ingredients")
             if isinstance(raw_ing, list):
                 parts = [str(item).strip() for item in raw_ing]
@@ -4906,6 +4942,8 @@ class Handler(BaseHTTPRequestHandler):
             products.append(product)
             if product_id in store.get("removedSeedProducts", ()):
                 store["removedSeedProducts"].remove(product_id)
+            if product_id in store.get("removedCatalogProducts", ()):
+                store["removedCatalogProducts"].remove(product_id)
             store["movements"].append({
                 "id": "mov_" + secrets.token_hex(4),
                 "productId": product["id"],
@@ -4932,6 +4970,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "Producto no encontrado."})
                 return
             store["products"] = [item for item in products if item.get("id") != product_id]
+            store["removedCatalogProducts"] = sorted({*store.get("removedCatalogProducts", ()), product_id})
             if any(seed["id"] == product_id for seed in SEED_PRODUCTS):
                 store["removedSeedProducts"] = sorted({*store.get("removedSeedProducts", ()), product_id})
             store["movements"].append({
@@ -4971,6 +5010,14 @@ class Handler(BaseHTTPRequestHandler):
                 product["minStock"] = max(0, int(body.get("minStock") or 0))
             if "category" in body:
                 product["category"] = str(body.get("category") or product.get("category") or "molding").strip()[:40]
+            if body.get("customContent") is True or ("summary" in body and body["summary"] != product.get("summary")):
+                product["customContent"] = True
+            if "bundleContents" in body:
+                try:
+                    product["bundleContents"] = website.bundle_contents(body["bundleContents"], product_id)
+                except operations.OperationError as error:
+                    self.send_json(error.status, {"error": str(error)})
+                    return
             for key in PRODUCT_TEXT_FIELDS:
                 if key in body:
                     product[key] = str(body.get(key) or "").strip()[:800]

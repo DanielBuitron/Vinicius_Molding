@@ -967,12 +967,62 @@
   let lang = detectLang();
   let currency = detectCurrency(lang);
 
+  const editableWebsiteText = /^(nav|footer|home|inicio|catalog|cat|product|gallery|package|stock|cart|checkout|order|shop|voices|rating|title|brand|contact|review|seo|wa)\./;
+  Object.assign(dict.es, {
+    "seo.description": "Explora los productos de cuidado capilar masculino de Vinicius Molding y encuentra el acabado para tu estilo.",
+    "nav.advisor": dict.es["nav.advisor"] || "WhatsApp",
+    "nav.whatsapp": "WhatsApp",
+    "footer.instagram": "Instagram",
+    "footer.tiktok": "TikTok",
+    "rating.title": "Califica tu experiencia",
+    "rating.hint": "Cuéntanos cómo te fue con Vinicius. La calificación queda junto a los testimonios.",
+    "rating.group": "Calificación",
+    "rating.name": "Nombre",
+    "rating.comment": "Comentario",
+    "rating.optional": "Opcional",
+    "rating.submit": "Publicar calificación",
+    "rating.empty": "Calificación publicada.",
+    "voices.ordersValue": "+1.000",
+    "voices.ratingValue": "4.9",
+    "voices.originalValue": "100%",
+    "contact.sent": "Número recibido.",
+    "contact.followup": "El asesor te contacta a ese celular.",
+    "contact.kicker": "Asesor",
+    "contact.title": "El número donde te llamamos.",
+    "contact.phone": "Número de celular",
+    "contact.placeholder": "300 000 0000",
+    "contact.send": "Enviar",
+    "contact.hint": "Solo el celular. Nada más.",
+    "product.consult": "Consultar",
+    "shop.review": "Revisa tu carrito",
+    "shop.empty": "Tu carrito está vacío.",
+    "shop.confirm": "Confirmar",
+    "shop.cancel": "Cancelar",
+    "shop.correct": "Corregir",
+    "brand.kicker": "Identidad",
+    "brand.title": "El poder empieza por la imagen.",
+    "brand.description": "Vinicius es cuidado capilar masculino para quien no improvisa. Voz firme, elegante y directa. El arquetipo es el Gobernante: control, excelencia y orden.",
+    "brand.slogan": "Somos la solución, no el problema.",
+    "brand.manifesto": "No seguimos tendencias. Entregamos resultado.",
+    "brand.logoKicker": "Logotipo",
+    "brand.logoTitle": "Una V que se impone.",
+    "brand.logoText": "Isotipo angular, VINICIUS en mayúscula y MOLDING con aire. Se usa en negro, en blanco o en el rojo de la marca. Sin sombras, sin estirar, sin degradado.",
+    "brand.audienceKicker": "A quién",
+    "brand.audienceTitle": "La opción correcta.",
+    "brand.audienceText": "Hombres de 25 a 45 años. Profesionales, emprendedores, líderes. No quieren más opciones. Quieren la que funciona.",
+  });
+
+  function websiteCopy(key, fallback) {
+    if (!editableWebsiteText.test(key)) return fallback;
+    return window.websiteContent?.texts?.[lang]?.[key] || fallback;
+  }
+
   function t(key, vars) {
     const pack = dict[lang] || dict.es;
-    let text = pack[key] || dict.es[key] || key;
+    let text = websiteCopy(key, pack[key] || dict.es[key] || key);
     if (vars) {
       Object.keys(vars).forEach((name) => {
-        text = text.replace(new RegExp("\\{" + name + "\\}", "g"), String(vars[name]));
+        text = text.replace(new RegExp("\\{" + name + "\\}", "g"), () => String(vars[name]));
       });
     }
     return text;
@@ -1097,6 +1147,9 @@
     if (!product) return "";
     const raw = product[field] || "";
     if (lang === "es") return raw;
+    if (product.customContent && ["name", "summary", "description", "finish", "line", "title"].includes(field)) {
+      return ensureTextTranslated(raw, lang);
+    }
     if (lang === "zh") {
       const row = productZh[product.id];
       if (row && row[field]) return row[field];
@@ -1209,6 +1262,14 @@
   }
 
   window.t = t;
+  window.websiteCopy = websiteCopy;
+  window.websiteHtml = (key, vars) => {
+    const text = esc(t(key, vars));
+    return key === "home.title" ? text.replaceAll("&lt;br&gt;", "<br>") : text;
+  };
+  window.websiteTextDefaults = (language) => Object.fromEntries(Object.entries(dict.es)
+    .filter(([key]) => editableWebsiteText.test(key))
+    .map(([key, text]) => [key, dict[language]?.[key] || text]));
   window.setLang = setLang;
   window.getLang = getLang;
   window.setCurrency = setCurrency;

@@ -11,7 +11,7 @@ function adminShell(title, body, opts = {}) {
   const notifications = item("notificaciones", "Notificaciones", "all");
   const alerts = admin ? notifications + item("cotizaciones", "Cotizaciones") : "";
   const followUp = group(admin ? "Seguimiento" : "Avisos de operaciones", admin ? alerts : notifications);
-  const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
+  const shop = admin ? group("Tienda web", `${item("resumen", "Resumen")}${item("personalizacion", "Personalización de página web")}${item("inventario", "Inventario")}${item("seguimiento", "Seguimiento")}
     ${item("pedidos", "Pedidos web")}${item("wompi", "Wompi")}${item("whatsapp", "WhatsApp")}`) : "";
   const account = `<div class="panel-account"><div class="panel-account-name"><strong>${esc(VM.user?.name || "Administración")}</strong>
     <small>${esc(FIELD_ROLES[VM.user?.role] || "Equipo")}</small></div>${item("perfil", "Mi perfil")}<a href="#/inicio">Ver la tienda</a>

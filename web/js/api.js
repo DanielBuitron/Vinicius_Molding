@@ -253,9 +253,9 @@ function chevronField() {
 }
 
 function stockLabel(product) {
-  if (!product.stock) return `<span class="stock-note out">${t("stock.out")}</span>`;
-  if (product.stock <= 8) return `<span class="stock-note">${t("stock.low", { n: product.stock })}</span>`;
-  return `<span class="stock-note ok">${t("stock.ok")}</span>`;
+  if (!product.stock) return `<span class="stock-note out">${websiteHtml("stock.out")}</span>`;
+  if (product.stock <= 8) return `<span class="stock-note">${websiteHtml("stock.low", { n: product.stock })}</span>`;
+  return `<span class="stock-note ok">${websiteHtml("stock.ok")}</span>`;
 }
 
 function categoryName(id) {

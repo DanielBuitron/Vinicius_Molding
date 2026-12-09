@@ -469,3 +469,4 @@ body.home .site-footer { background: #070709; }
 @media (prefers-reduced-motion: reduce) {
   .campaign *, .campaign-header .brand { animation: none !important; transition: none !important; }
 }
+.campaign :is(.campaign-hero, .campaign-style)[hidden] { display: none; }

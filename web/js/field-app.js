@@ -75,7 +75,7 @@ function fieldAppMobile() {
 function fieldInstallControl() {
   if (fieldAppInstalled()) return "";
   return `<div class="field-install" data-field-install>
-    <button type="button" class="btn ghost" data-field-install-button aria-expanded="false">${t("nav.install")}</button>
+    <button type="button" class="btn ghost" data-field-install-button aria-expanded="false">${websiteHtml("nav.install")}</button>
     <p data-field-install-help role="status" hidden></p>
   </div>`;
 }

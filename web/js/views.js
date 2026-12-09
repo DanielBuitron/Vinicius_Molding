@@ -1,68 +1,67 @@
 function shellPublic(content) {
   const count = cartCount();
   const page = VM.parts[0] || "inicio";
-  const links = [["inicio", t("nav.home")], ["catalogo", t("nav.catalog")], ["testimonios", t("nav.voices")]];
   const home = page === "inicio";
+  const navLabels = { inicio: "nav.home", catalogo: "nav.catalog", testimonios: "nav.voices", login: "nav.login" };
+  const socials = { ...WEBSITE_SOCIAL, ...window.websiteContent?.social };
+  const footer = {
+    marca: `<div><img src="assets/logo-white.png" alt=""><p>${websiteHtml("footer.blurb", { city: VM.config.city || SITE.city })}</p></div>`,
+    enlaces: `<div><strong>${websiteHtml("footer.house")}</strong>
+      <a href="#/catalogo">${websiteHtml("nav.catalog")}</a><a href="#/inicio">${websiteHtml("nav.home")}</a>
+      ${websiteLayout("catalog").filter(row => row.visible).map(({ id }) => {
+        const label = { molding: "footer.lineMolding", kits: "footer.kits", limpieza: "footer.cleaning", tratamiento: "footer.treatment",
+          kids: "footer.kids", cuerpo: "footer.body" }[id];
+        return label ? `<a href="#/catalogo/${id}">${websiteHtml(label)}</a>` : "";
+      }).join("")}
+      <a href="#/testimonios">${websiteHtml("nav.voices")}</a></div>`,
+    asesor: `<div><strong>${websiteHtml("footer.advisor")}</strong><a href="${waHref()}" target="_blank" rel="noopener">${websiteHtml("nav.whatsapp")}</a></div>`,
+    idioma: localeControlsHtml("footer-locale"),
+  };
   return `
     <header class="site-header ${home ? "campaign-header" : ""}">
       <a class="brand" href="#/inicio"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
       <nav class="nav ${VM.menu ? "open" : ""}" id="site-navigation">
-        ${home ? `<button type="button" data-campaign-jump="style">${campaignText("discover")}</button>` : ""}
-        ${links.filter(([id]) => !home || id !== "inicio").map(([id, label]) => `<a href="#/${id}" class="${page === id || (id === "catalogo" && page === "linea") ? "active" : ""}">${label}</a>`).join("")}
-        <a href="#/login">${t("nav.login")}</a>
+        ${websiteLayout("menu").filter(row => row.visible).map(({ id }) => {
+          if (id === "estilo") return home && websiteSectionVisible("home", "estilo")
+            ? `<button type="button" data-campaign-jump="style">${esc(typeof campaignText === "function"
+                ? campaignText("discover") : websiteCopy("inicio.discover", "Descubre tu estilo"))}</button>` : "";
+          if (id === "inicio" && home) return "";
+          return `<a href="#/${id}" class="${page === id || (id === "catalogo" && page === "linea") ? "active" : ""}">${websiteHtml(navLabels[id])}</a>`;
+        }).join("")}
       </nav>
       <div class="header-actions">
-        <a class="icon-btn header-whatsapp" href="${waHref()}" target="_blank" rel="noopener" aria-label="${t("nav.advisor")}">${iconWhatsapp()}<span>WhatsApp</span></a>
-        <a class="icon-btn" href="#/carrito" aria-label="${t("nav.cart")}">${iconBag()}<span class="cart-count ${count ? "show" : ""}" data-cart-count>${count}</span></a>
-        <button type="button" class="menu-toggle" data-act="menu" aria-label="${t("nav.menu")}" aria-controls="site-navigation" aria-expanded="${Boolean(VM.menu)}">${VM.menu ? iconClose() : iconMenu()}</button>
+        <a class="icon-btn header-whatsapp" href="${waHref()}" target="_blank" rel="noopener" aria-label="${websiteHtml("nav.advisor")}">${iconWhatsapp()}<span>${websiteHtml("nav.whatsapp")}</span></a>
+        <a class="icon-btn" href="#/carrito" aria-label="${websiteHtml("nav.cart")}">${iconBag()}<span class="cart-count ${count ? "show" : ""}" data-cart-count>${count}</span></a>
+        <button type="button" class="menu-toggle" data-act="menu" aria-label="${websiteHtml("nav.menu")}" aria-controls="site-navigation" aria-expanded="${Boolean(VM.menu)}">${VM.menu ? iconClose() : iconMenu()}</button>
       </div>
     </header>
     ${home ? `<a class="mobile-catalog-link" href="#/catalogo">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false">
         <path d="M12 6.5C9.7 4.7 6.7 4.1 3 5.2v13.3c3.7-1.1 6.7-.5 9 1.3 2.3-1.8 5.3-2.4 9-1.3V5.2c-3.7-1.1-6.7-.5-9 1.3Zm0 0v13.3"/>
       </svg>
-      ${t("nav.catalog")}
+      ${websiteHtml("nav.catalog")}
     </a>` : ""}
     <main>${content}</main>
     <footer class="site-footer">
+      ${websiteLayout("footer").filter(row => row.visible).map(({ id }) => id === "redes" ? `
       <div>
-        <img src="assets/logo-white.png" alt="">
-        <p>${t("footer.blurb", { city: esc(VM.config.city || SITE.city) })}</p>
-      </div>
-      <div>
-        <strong>${t("footer.house")}</strong>
-        <a href="#/catalogo">${t("nav.catalog")}</a>
-        <a href="#/inicio">${t("nav.home")}</a>
-        <a href="#/catalogo/molding">${t("footer.lineMolding")}</a>
-        <a href="#/catalogo/kits">${t("footer.kits")}</a>
-        <a href="#/catalogo/limpieza">${t("footer.cleaning")}</a>
-        <a href="#/catalogo/tratamiento">${t("footer.treatment")}</a>
-        <a href="#/catalogo/kids">${t("footer.kids")}</a>
-        <a href="#/catalogo/cuerpo">${t("footer.body")}</a>
-        <a href="#/testimonios">${t("nav.voices")}</a>
-      </div>
-      <div>
-        <strong>${t("footer.advisor")}</strong>
-        <a href="${waHref()}" target="_blank" rel="noopener">WhatsApp</a>
-      </div>
-      <div>
-        <strong>${t("footer.social")}</strong>
-        <a class="footer-social-link" href="https://www.instagram.com/viniciusmolding/" target="_blank" rel="noopener noreferrer">
+        <strong>${websiteHtml("footer.social")}</strong>
+        ${socials.instagram ? `<a class="footer-social-link" href="${esc(socials.instagram)}" target="_blank" rel="noopener noreferrer">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
             <rect x="3" y="3" width="18" height="18" rx="5" fill="none" stroke="currentColor" stroke-width="2"/>
             <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
             <circle cx="17.5" cy="6.7" r="1.1" fill="currentColor"/>
           </svg>
-          <span>Instagram</span>
-        </a>
-        <a class="footer-social-link" href="https://www.tiktok.com/@viniciusmolding" target="_blank" rel="noopener noreferrer">
+          <span>${websiteHtml("footer.instagram")}</span>
+        </a>` : ""}
+        ${socials.tiktok ? `<a class="footer-social-link" href="${esc(socials.tiktok)}" target="_blank" rel="noopener noreferrer">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
             <path fill="currentColor" d="M16.6 1c.45 2.9 2.12 4.63 5.02 4.84v3.36c-1.68.16-3.15-.39-4.85-1.41v6.29c0 7.99-8.71 10.48-12.21 4.76-2.25-3.67-.88-10.1 6.25-10.36v3.54c-.54.09-1.12.22-1.65.4-1.59.54-2.49 1.56-2.24 3.36.48 3.44 6.8 4.46 6.27-2.25V1h3.41Z"/>
           </svg>
-          <span>TikTok</span>
-        </a>
+          <span>${websiteHtml("footer.tiktok")}</span>
+        </a>` : ""}
       </div>
-      ${localeControlsHtml("footer-locale")}
+      ` : footer[id] || "").join("")}
     </footer>`;
 }
 
@@ -163,12 +162,12 @@ function viewDesk() {
         <div class="desk3d-vignette" aria-hidden="true"></div>
         <div class="desk3d-grain" aria-hidden="true"></div>
         <div class="desk3d-intro" data-desk-intro>
-          <p class="desk3d-tag">${t("home.tag")}</p>
-          <h1>${t("home.title")}</h1>
-          <p>${t("home.text")}</p>
+          <p class="desk3d-tag">${websiteHtml("home.tag")}</p>
+          <h1>${websiteHtml("home.title")}</h1>
+          <p>${websiteHtml("home.text")}</p>
         </div>
-        <p class="desk3d-hint" data-desk-hint>${t("home.hint")}</p>
-        <a class="desk3d-cta" href="#/catalogo">${t("home.cta")}</a>
+        <p class="desk3d-hint" data-desk-hint>${websiteHtml("home.hint")}</p>
+        <a class="desk3d-cta" href="#/catalogo">${websiteHtml("home.cta")}</a>
       </div>
       <div class="desk3d-space" style="height:1400vh" aria-hidden="true"></div>
     </section>`;
@@ -184,21 +183,21 @@ function viewTestimonials() {
   return `
     <section class="voices">
       <div class="voices-stats">
-        <p class="kicker">${t("voices.kicker")}</p>
-        <div><strong>+1000</strong><span>${t("voices.orders")}</span></div>
-        <div><strong>4.9★</strong><span>${t("voices.rating")}</span></div>
-        <div><strong>100%</strong><span>${t("voices.original")}</span></div>
+        <p class="kicker">${websiteHtml("voices.kicker")}</p>
+        <div><strong>${websiteHtml("voices.ordersValue")}</strong><span>${websiteHtml("voices.orders")}</span></div>
+        <div><strong>${websiteHtml("voices.ratingValue")}★</strong><span>${websiteHtml("voices.rating")}</span></div>
+        <div><strong>${websiteHtml("voices.originalValue")}</strong><span>${websiteHtml("voices.original")}</span></div>
       </div>
       <div class="voices-grid">
-        ${TESTIMONIOS.map((item) => `
+        ${TESTIMONIOS.map((item, index) => `
           <article class="voice-card">
-            <p class="stars" aria-label="${t("voices.stars")}">★★★★★</p>
-            <p>“${esc(textOf(item.text))}”</p>
+            <p class="stars" aria-label="${websiteHtml("voices.stars")}">★★★★★</p>
+            <p>“${esc(websiteCopy(`review.${index}.text`, textOf(item.text)))}”</p>
             <div class="voice-who">
               <b>${esc(item.initials)}</b>
               <div>
-                <strong>${esc(item.name)}</strong>
-                <span>${esc(textOf(item.product))} · ${t("voices.verified")}</span>
+                <strong>${esc(websiteCopy(`review.${index}.name`, item.name))}</strong>
+                <span>${esc(websiteCopy(`review.${index}.product`, textOf(item.product)))} · ${websiteHtml("voices.verified")}</span>
               </div>
             </div>
           </article>`).join("")}
@@ -206,7 +205,7 @@ function viewTestimonials() {
       ${(VM.comments || []).length ? `<div class="voices-grid">${VM.comments.map((item) => `
         <article class="voice-card">
           <p class="stars">${"★".repeat(Number(item.stars) || 5)}</p>
-          <p>${item.text ? `“${esc(item.text)}”` : "Calificación publicada."}</p>
+          <p>${item.text ? `“${esc(item.text)}”` : websiteHtml("rating.empty")}</p>
           <div class="voice-who"><b>${esc(String(item.name || "").slice(0, 2).toUpperCase())}</b><div><strong>${esc(item.name)}</strong></div></div>
         </article>`).join("")}</div>` : ""}
       ${ratingForm()}
@@ -217,13 +216,13 @@ function ratingForm() {
   const stars = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-act="star" data-value="${n}" class="${n <= 5 ? "on" : ""}" aria-label="${n}">★</button>`).join("");
   return `
     <form class="form panel-card rate-card" data-form="comment">
-      <h3>Califica tu experiencia</h3>
-      <p class="fine">Cuéntanos cómo te fue con Vinicius. La calificación queda junto a los testimonios.</p>
-      <div class="star-pick" role="group" aria-label="Calificación">${stars}</div>
+      <h3>${websiteHtml("rating.title")}</h3>
+      <p class="fine">${websiteHtml("rating.hint")}</p>
+      <div class="star-pick" role="group" aria-label="${websiteHtml("rating.group")}">${stars}</div>
       <input type="hidden" name="stars" value="5">
-      <label>Nombre<input name="name" required maxlength="40" autocomplete="name"></label>
-      <label>Comentario<textarea name="text" maxlength="280" rows="3" placeholder="Opcional"></textarea></label>
-      <button class="btn" type="submit">Publicar calificación</button>
+      <label>${websiteHtml("rating.name")}<input name="name" required maxlength="40" autocomplete="name"></label>
+      <label>${websiteHtml("rating.comment")}<textarea name="text" maxlength="280" rows="3" placeholder="${websiteHtml("rating.optional")}"></textarea></label>
+      <button class="btn" type="submit">${websiteHtml("rating.submit")}</button>
     </form>`;
 }
 
@@ -256,26 +255,26 @@ function viewComments() {
 
 function phoneBlock(done) {
   if (done) {
-    return `<section class="dial-block"><div class="success-box"><strong>Número recibido.</strong><p>El asesor te contacta a ese celular.</p></div></section>`;
+    return `<section class="dial-block"><div class="success-box"><strong>${websiteHtml("contact.sent")}</strong><p>${websiteHtml("contact.followup")}</p></div></section>`;
   }
   return `
     <section class="dial-block">
       <div>
-        <div class="eyebrow">Asesor</div>
-        <h2 class="block-title">El número donde te llamamos.</h2>
+        <div class="eyebrow">${websiteHtml("contact.kicker")}</div>
+        <h2 class="block-title">${websiteHtml("contact.title")}</h2>
       </div>
       <form data-form="lead">
         <div class="dial">
-          <input name="phone" inputmode="tel" autocomplete="tel" required placeholder="300 000 0000" aria-label="Número de celular">
-          <button class="btn" type="submit">Enviar</button>
+          <input name="phone" inputmode="tel" autocomplete="tel" required placeholder="${websiteHtml("contact.placeholder")}" aria-label="${websiteHtml("contact.phone")}">
+          <button class="btn" type="submit">${websiteHtml("contact.send")}</button>
         </div>
-        <p class="fine">Solo el celular. Nada más.</p>
+        <p class="fine">${websiteHtml("contact.hint")}</p>
       </form>
     </section>`;
 }
 
 function priceLabel(value) {
-  return Number(value) > 0 ? money(value) : "Consultar";
+  return Number(value) > 0 ? money(value) : websiteHtml("product.consult");
 }
 
 function homeSlide(item, active) {
@@ -291,8 +290,8 @@ function homeSlide(item, active) {
         <p>${esc(summary)}</p>
         <strong class="price">${priceLabel(item.price)}</strong>
         <div class="hero-actions">
-          <a class="btn" href="#/producto/${esc(item.id)}">${t("product.view")}</a>
-          <button class="btn ghost" type="button" data-act="add" data-id="${esc(item.id)}" ${item.stock && Number(item.price) > 0 ? "" : "disabled"}>${t("catalog.add")}</button>
+          <a class="btn" href="#/producto/${esc(item.id)}">${websiteHtml("product.view")}</a>
+          <button class="btn ghost" type="button" data-act="add" data-id="${esc(item.id)}" ${item.stock && Number(item.price) > 0 ? "" : "disabled"}>${websiteHtml("catalog.add")}</button>
         </div>
       </div>
     </article>`;
@@ -305,8 +304,8 @@ function homeGroup(group) {
       <div class="runway-head">
         <h2>${esc(group.name)}</h2>
         <div class="carousel-nav">
-          ${many ? `<button type="button" class="icon-btn" data-act="show" data-dir="-1" aria-label="${t("catalog.prev")}">‹</button><button type="button" class="icon-btn" data-act="show" data-dir="1" aria-label="${t("catalog.next")}">›</button>` : ""}
-          <a href="#/catalogo/${esc(group.id)}">${t("catalog.view")}</a>
+          ${many ? `<button type="button" class="icon-btn" data-act="show" data-dir="-1" aria-label="${websiteHtml("catalog.prev")}">‹</button><button type="button" class="icon-btn" data-act="show" data-dir="1" aria-label="${websiteHtml("catalog.next")}">›</button>` : ""}
+          <a href="#/catalogo/${esc(group.id)}">${websiteHtml("catalog.view")}</a>
         </div>
       </div>
       <div class="showcase-stage">
@@ -317,7 +316,8 @@ function homeGroup(group) {
 }
 
 function catalogGroups(products = catalogProducts(), focus = "") {
-  return localizedCatalog().map((group) => ({
+  const groups = new Map(localizedCatalog().map(group => [group.id, group]));
+  return websiteLayout("catalog").filter(row => row.visible).map(({ id }) => groups.get(id)).map((group) => ({
     ...group,
     items: products.filter((item) => item.id === "cera-kids"
       ? group.id === "molding" || (group.id === "kids" && focus === "kids")
@@ -327,12 +327,12 @@ function catalogGroups(products = catalogProducts(), focus = "") {
 
 function catalogBuyRow(item, name) {
   if (item.consultationOnly || !(Number(item.price) > 0)) {
-    return `<a class="btn small ghost" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${t("product.askPrice")}</a>`;
+    return `<a class="btn small ghost" href="${waHref(t("wa.price", { name }))}" target="_blank" rel="noopener">${websiteHtml("product.askPrice")}</a>`;
   }
   return `<span class="price">${priceLabel(item.price)}</span>
     <button type="button" class="btn small" data-act="add" data-id="${esc(item.id)}" data-qty="1"
       aria-label="${esc(t(item.stock > 0 ? "catalog.addNamed" : "stock.out", { name }))}" ${item.stock > 0 ? "" : "disabled"}>
-      ${t(item.stock > 0 ? "catalog.add" : "stock.out")}</button>`;
+      ${websiteHtml(item.stock > 0 ? "catalog.add" : "stock.out")}</button>`;
 }
 
 function variantChoices(variants, current, compact = false) {
@@ -392,7 +392,9 @@ function sortCatalogItems(items, mode) {
   } else if (mode === "name") {
     list.sort((a, b) => String(productField(a, "name") || a.name || "").localeCompare(String(productField(b, "name") || b.name || ""), getLang()));
   } else {
-    list.sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0) || Number(!!b.featured) - Number(!!a.featured));
+    const bundleOrder = new Map((window.websiteContent?.bundleOrder || []).map((id, index) => [id, index]));
+    list.sort((a, b) => (bundleOrder.get(a.id) ?? bundleOrder.size) - (bundleOrder.get(b.id) ?? bundleOrder.size) ||
+      Number(b.stock > 0) - Number(a.stock > 0) || Number(!!b.featured) - Number(!!a.featured));
   }
   return list;
 }
@@ -427,45 +429,45 @@ function viewCatalog() {
     }), sort)),
   })).filter((group) => group.items.length);
   const groups = focus ? all.filter((group) => group.id === focus) : all;
-  const total = catalogVariantCards(matchingNeed).length;
+  const total = counts.reduce((sum, count) => sum + count, 0);
   const visible = groups.reduce((count, group) => count + group.items.length, 0);
   const kitReview = TESTIMONIOS[0];
   return `
     <section class="section catalog desk-page" aria-label="${esc(t("catalog.title"))}">
       <header class="catalog-intro">
-        <h1>${t("catalog.heading")}</h1>
+        <h1>${websiteHtml("catalog.heading")}</h1>
         <a class="catalog-trust" href="#/testimonios">
-          <span><strong>4.9 <span aria-hidden="true">★</span></strong> ${t("catalog.rating")}</span>
-          <span><strong>+1.000</strong> ${t("catalog.orders")}</span>
+          <span><strong>${websiteHtml("voices.ratingValue")} <span aria-hidden="true">★</span></strong> ${websiteHtml("catalog.rating")}</span>
+          <span><strong>${websiteHtml("voices.ordersValue")}</strong> ${websiteHtml("catalog.orders")}</span>
         </a>
-        <div class="catalog-needs" role="group" aria-label="${t("catalog.need")}">
-          <h2>${t("catalog.need")}</h2>
+        <div class="catalog-needs" role="group" aria-label="${websiteHtml("catalog.need")}">
+          <h2>${websiteHtml("catalog.need")}</h2>
           <div class="catalog-need-options">
             ${Object.keys(CATALOG_NEEDS).filter((key) => products.some((item) => CATALOG_NEEDS[key].includes(item.id))).map((key) =>
-              `<button type="button" class="chip" data-act="catalog-need" data-need="${key}" aria-pressed="${VM.catalogNeed === key}">${t("catalog.need." + key)}</button>`
+              `<button type="button" class="chip" data-act="catalog-need" data-need="${key}" aria-pressed="${VM.catalogNeed === key}">${websiteHtml("catalog.need." + key)}</button>`
             ).join("")}
           </div>
         </div>
         <div class="catalog-tools">
           <label class="catalog-search">
-            <span class="sr-only">${t("catalog.search")}</span>
+            <span class="sr-only">${websiteHtml("catalog.search")}</span>
             <input type="search" data-catalog-q placeholder="${esc(t("catalog.search"))}" value="${esc(VM.catalogQuery || "")}">
           </label>
           <label class="catalog-sort">
-            <span>${t("catalog.sort")}</span>
+            <span>${websiteHtml("catalog.sort")}</span>
             <select data-catalog-sort>
-              <option value="recommended" ${sort === "recommended" ? "selected" : ""}>${t("catalog.sort.recommended")}</option>
-              <option value="name" ${sort === "name" ? "selected" : ""}>${t("catalog.sort.name")}</option>
-              <option value="price-asc" ${sort === "price-asc" ? "selected" : ""}>${t("catalog.sort.priceAsc")}</option>
-              <option value="price-desc" ${sort === "price-desc" ? "selected" : ""}>${t("catalog.sort.priceDesc")}</option>
+              <option value="recommended" ${sort === "recommended" ? "selected" : ""}>${websiteHtml("catalog.sort.recommended")}</option>
+              <option value="name" ${sort === "name" ? "selected" : ""}>${websiteHtml("catalog.sort.name")}</option>
+              <option value="price-asc" ${sort === "price-asc" ? "selected" : ""}>${websiteHtml("catalog.sort.priceAsc")}</option>
+              <option value="price-desc" ${sort === "price-desc" ? "selected" : ""}>${websiteHtml("catalog.sort.priceDesc")}</option>
             </select>
           </label>
         </div>
-        <nav class="filters" aria-label="${t("catalog.categories")}">
-          <a class="chip ${focus ? "" : "on"}" ${focus ? "" : 'aria-current="page"'} href="#/catalogo">${t("catalog.all")} <span>${total}</span></a>
+        <nav class="filters" aria-label="${websiteHtml("catalog.categories")}">
+          <a class="chip ${focus ? "" : "on"}" ${focus ? "" : 'aria-current="page"'} href="#/catalogo">${websiteHtml("catalog.all")} <span>${total}</span></a>
           ${categories.map((group, index) => `<a class="chip ${focus === group.id ? "on" : ""}" ${focus === group.id ? 'aria-current="page"' : ""} href="#/catalogo/${esc(group.id)}">${esc(group.name)} <span>${counts[index]}</span></a>`).join("")}
         </nav>
-        <p class="catalog-count">${t("catalog.count", { n: visible })}</p>
+        <p class="catalog-count">${websiteHtml("catalog.count", { n: visible })}</p>
       </header>
       ${groups.length ? groups.map((group) => `
         <section class="catalog-block" data-cat="${esc(group.id)}" id="cat-${esc(group.id)}">
@@ -480,11 +482,11 @@ function viewCatalog() {
             ${group.items.map((item) => catalogCard(item, variantGroups.get(item.variantGroup) || [])).join("")}
           </div>
           ${group.id === "kits" ? `<figure class="catalog-review">
-            <span class="stars" aria-label="${t("voices.stars")}">★★★★★</span>
-            <blockquote>“${esc(ensureTextTranslated(kitReview.text, getLang()))}”</blockquote>
-            <figcaption>${esc(kitReview.name)} · ${esc(ensureTextTranslated(kitReview.product, getLang()))}</figcaption>
+            <span class="stars" aria-label="${websiteHtml("voices.stars")}">★★★★★</span>
+            <blockquote>“${esc(websiteCopy("review.0.text", ensureTextTranslated(kitReview.text, getLang())))}”</blockquote>
+            <figcaption>${esc(websiteCopy("review.0.name", kitReview.name))} · ${esc(websiteCopy("review.0.product", ensureTextTranslated(kitReview.product, getLang())))}</figcaption>
           </figure>` : ""}
-        </section>`).join("") : `<p class="catalog-empty">${t("catalog.empty")}</p>`}
+        </section>`).join("") : `<p class="catalog-empty">${websiteHtml("catalog.empty")}</p>`}
     </section>`;
 }
 
@@ -508,10 +510,10 @@ function carousel(title, items) {
   return `
     <section class="recommend" data-carousel-wrap>
       <div class="carousel-head">
-        <h2>${title}</h2>
+        <h2>${esc(title)}</h2>
         <div class="carousel-nav">
-          <button type="button" class="icon-btn" data-act="slide" data-dir="-1" aria-label="${t("catalog.prev")}">‹</button>
-          <button type="button" class="icon-btn" data-act="slide" data-dir="1" aria-label="${t("catalog.next")}">›</button>
+          <button type="button" class="icon-btn" data-act="slide" data-dir="-1" aria-label="${websiteHtml("catalog.prev")}">‹</button>
+          <button type="button" class="icon-btn" data-act="slide" data-dir="1" aria-label="${websiteHtml("catalog.next")}">›</button>
         </div>
       </div>
       <div class="rail" data-rail>${items.map(productCard).join("")}</div>
@@ -520,7 +522,7 @@ function carousel(title, items) {
 
 function viewProduct() {
   const product = catalogProductById(VM.parts[1]);
-  if (!product) return `<section class="page"><h2 class="block-title">${t("product.missing")}</h2><a class="btn" href="#/catalogo">${t("product.back")}</a></section>`;
+  if (!product) return `<section class="page"><h2 class="block-title">${websiteHtml("product.missing")}</h2><a class="btn" href="#/catalogo">${websiteHtml("product.back")}</a></section>`;
   const qty = VM.qty[product.id] || 1;
   const name = productField(product, "name") || product.name;
   const finish = productField(product, "finish") || product.finish;
@@ -545,7 +547,7 @@ function viewProduct() {
       <span>${qty}</span>
       <button type="button" data-act="qty" data-id="${esc(product.id)}" data-dir="1">+</button>
     </div>
-    <button class="btn" data-act="add" data-id="${esc(product.id)}" data-qty="${qty}" ${product.stock && Number(product.price) > 0 ? "" : "disabled"}>${t("product.add")}</button>`;
+    <button class="btn" data-act="add" data-id="${esc(product.id)}" data-qty="${qty}" ${product.stock && Number(product.price) > 0 ? "" : "disabled"}>${websiteHtml("product.add")}</button>`;
   return `
     <article class="product-stage" style="--accent:${esc(product.accent)}">
       <div class="product-shot-lg">${catalogPhoto(product, name, false)}</div>
@@ -557,7 +559,7 @@ function viewProduct() {
         ${priceDetails}
         <div class="buy-row">
           ${purchase}
-          <a class="btn ghost" href="${waHref(t(priced ? "wa.product" : "wa.price", { name }))}" target="_blank" rel="noopener">${t(priced ? "product.askWhatsapp" : "product.askPrice")}</a>
+          <a class="btn ghost" href="${waHref(t(priced ? "wa.product" : "wa.price", { name }))}" target="_blank" rel="noopener">${websiteHtml(priced ? "product.askWhatsapp" : "product.askPrice")}</a>
         </div>
         ${description && description !== summary ? `<p class="product-description">${esc(description)}</p>` : ""}
         ${bundleContentsList(contents)}
@@ -580,32 +582,32 @@ function viewMarca() {
   ];
   return `
     <section class="section">
-      <div class="kicker">Identidad</div>
-      <h2 class="block-title" style="max-width:820px;margin-top:10px">El poder empieza por la imagen.</h2>
-      <p class="lede">Vinicius es cuidado capilar masculino para quien no improvisa. Voz firme, elegante y directa. El arquetipo es el Gobernante: control, excelencia y orden.</p>
+      <div class="kicker">${websiteHtml("brand.kicker")}</div>
+      <h2 class="block-title" style="max-width:820px;margin-top:10px">${websiteHtml("brand.title")}</h2>
+      <p class="lede">${websiteHtml("brand.description")}</p>
       <div class="swatches">
         ${colors.map(([hex, name, role]) => `<article style="--swatch:${hex}"><b></b><strong>${name}</strong><span>${hex}</span><em>${role}</em></article>`).join("")}
       </div>
     </section>
     <section class="manifesto">
-      <h2>Somos la solución, no el problema.</h2>
-      <p>No seguimos tendencias. Entregamos resultado.</p>
+      <h2>${websiteHtml("brand.slogan")}</h2>
+      <p>${websiteHtml("brand.manifesto")}</p>
     </section>
     <section class="section">
       <div class="bands">
         <article class="band">
           <div><img src="assets/logo-white.png" alt="Logotipo Vinicius Molding" style="width:min(460px,100%);margin:0 auto"></div>
           <div>
-            <div class="kicker">Logotipo</div>
-            <h3>Una V que se impone.</h3>
-            <p>Isotipo angular, VINICIUS en mayúscula y MOLDING con aire. Se usa en negro, en blanco o en el rojo de la marca. Sin sombras, sin estirar, sin degradado.</p>
+            <div class="kicker">${websiteHtml("brand.logoKicker")}</div>
+            <h3>${websiteHtml("brand.logoTitle")}</h3>
+            <p>${websiteHtml("brand.logoText")}</p>
           </div>
         </article>
         <article class="band">
           <div>
-            <div class="kicker">A quién</div>
-            <h3>La opción correcta.</h3>
-            <p>Hombres de 25 a 45 años. Profesionales, emprendedores, líderes. No quieren más opciones. Quieren la que funciona.</p>
+            <div class="kicker">${websiteHtml("brand.audienceKicker")}</div>
+            <h3>${websiteHtml("brand.audienceTitle")}</h3>
+            <p>${websiteHtml("brand.audienceText")}</p>
           </div>
           <img src="assets/isotipo-red.png" alt="Isotipo" style="width:min(280px,70%);margin:0 auto">
         </article>
@@ -645,7 +647,7 @@ function viewShopDetail(product) {
   return `
     <section class="shop-app shop-detail-app">
       <header class="shop-top">
-        <button type="button" class="shop-back" data-act="shop-back">${t("shop.back")}</button>
+        <button type="button" class="shop-back" data-act="shop-back">${websiteHtml("shop.back")}</button>
         ${localeControlsHtml("lang-inline")}
       </header>
       <article class="shop-detail" style="--accent:${esc(product.accent || "#E52C3B")}">
@@ -666,16 +668,16 @@ function viewShopDetail(product) {
               <b>${qty}</b>
               <button type="button" data-act="shop-qty" data-id="${esc(product.id)}" data-dir="1">+</button>
             </div>
-            <button type="button" class="shop-add" data-act="shop-add" data-id="${esc(product.id)}" ${Number(product.price) > 0 ? "" : "disabled"}>${t("shop.add")}</button>
+            <button type="button" class="shop-add" data-act="shop-add" data-id="${esc(product.id)}" ${Number(product.price) > 0 ? "" : "disabled"}>${websiteHtml("shop.add")}</button>
           </div>
         </div>
       </article>
       <footer class="shop-bar">
         <div>
           <strong>${money(shopTotal())}</strong>
-          <span>${t("shop.inCart", { n: (VM.shopCart || []).reduce((n, item) => n + Number(item.qty || 0), 0) })}</span>
+          <span>${websiteHtml("shop.inCart", { n: (VM.shopCart || []).reduce((n, item) => n + Number(item.qty || 0), 0) })}</span>
         </div>
-        <button type="button" class="shop-send" data-act="shop-confirm" ${(VM.shopCart || []).length ? "" : "disabled"}>${t("shop.send")}</button>
+        <button type="button" class="shop-send" data-act="shop-confirm" ${(VM.shopCart || []).length ? "" : "disabled"}>${websiteHtml("shop.send")}</button>
       </footer>
     </section>`;
 }
@@ -689,15 +691,15 @@ function viewShop() {
     const phone = /^\d{10,15}$/.test(data.chatPhone || "") ? data.chatPhone : "";
     const action = (message) => "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
     return `<section class="page">
-      <p class="kicker">Vinicius Molding · WhatsApp</p><h1 class="block-title">Revisa tu carrito</h1>
+      <p class="kicker">Vinicius Molding · ${websiteHtml("nav.whatsapp")}</p><h1 class="block-title">${websiteHtml("shop.review")}</h1>
       <div class="stack">${cart.map(row => `<div class="line-item">
         <strong>${esc(row.name)}</strong><span>${row.qty} × ${money(row.price)}</span></div>`).join("") ||
-        '<p>Tu carrito está vacío.</p>'}
-      <strong>Total · ${money(cart.reduce((sum, row) => sum + row.price * row.qty, 0))}</strong></div>
+        `<p>${websiteHtml("shop.empty")}</p>`}
+      <strong>${websiteHtml("cart.total")} · ${money(cart.reduce((sum, row) => sum + row.price * row.qty, 0))}</strong></div>
       <div class="buy-row">
-        <button class="btn" type="button" data-act="shop-confirm" ${cart.length ? "" : "disabled"}>Confirmar</button>
-        ${phone ? `<a class="btn ghost" href="${esc(action("Cancelar pedido"))}">Cancelar</a>
-        <a class="btn ghost" href="${esc(action("Corregir"))}">Corregir</a>` : ""}
+        <button class="btn" type="button" data-act="shop-confirm" ${cart.length ? "" : "disabled"}>${websiteHtml("shop.confirm")}</button>
+        ${phone ? `<a class="btn ghost" href="${esc(action("Cancelar pedido"))}">${websiteHtml("shop.cancel")}</a>
+        <a class="btn ghost" href="${esc(action("Corregir"))}">${websiteHtml("shop.correct")}</a>` : ""}
       </div>
     </section>`;
   }
@@ -706,12 +708,12 @@ function viewShop() {
       <section class="shop-app">
         <header class="shop-top">
           <img src="assets/logo-white.png" alt="Vinicius Molding">
-          <p>${t("shop.tagline")}</p>
+          <p>${websiteHtml("shop.tagline")}</p>
           ${localeControlsHtml("lang-inline")}
         </header>
         <div class="shop-done">
-          <h1>${t("shop.doneTitle")}</h1>
-          <p>${t("shop.doneText", { ref: data.quoteRef ? " · " + esc(data.quoteRef) : "" })}</p>
+          <h1>${websiteHtml("shop.doneTitle")}</h1>
+          <p>${websiteHtml("shop.doneText", { ref: data.quoteRef ? " · " + esc(data.quoteRef) : "" })}</p>
         </div>
       </section>`;
   }
@@ -736,8 +738,8 @@ function viewShop() {
       <header class="shop-top">
         <img src="assets/logo-white.png" alt="Vinicius Molding">
         <div>
-          <strong>${t("shop.title")}</strong>
-          <p>${t("shop.lede")}</p>
+          <strong>${websiteHtml("shop.title")}</strong>
+          <p>${websiteHtml("shop.lede")}</p>
         </div>
         ${localeControlsHtml("lang-inline")}
       </header>
@@ -764,7 +766,7 @@ function viewShop() {
                           <b>${qty}</b>
                           <button type="button" data-act="shop-qty" data-id="${esc(item.id)}" data-dir="1">+</button>
                         </div>` : `
-                        <button type="button" class="shop-add" data-act="shop-add" data-id="${esc(item.id)}" data-stop="1" ${Number(item.price) > 0 ? "" : "disabled"}>${t("shop.add")}</button>`}
+                        <button type="button" class="shop-add" data-act="shop-add" data-id="${esc(item.id)}" data-stop="1" ${Number(item.price) > 0 ? "" : "disabled"}>${websiteHtml("shop.add")}</button>`}
                     </div>
                   </div>
                 </article>`;
@@ -774,20 +776,20 @@ function viewShop() {
       <footer class="shop-bar">
         <div>
           <strong>${money(shopTotal())}</strong>
-          <span>${t("shop.inCart", { n: cart.reduce((n, item) => n + Number(item.qty || 0), 0) })}</span>
+          <span>${websiteHtml("shop.inCart", { n: cart.reduce((n, item) => n + Number(item.qty || 0), 0) })}</span>
         </div>
-        <button type="button" class="shop-send" data-act="shop-confirm" ${cart.length ? "" : "disabled"}>${t("shop.send")}</button>
+        <button type="button" class="shop-send" data-act="shop-confirm" ${cart.length ? "" : "disabled"}>${websiteHtml("shop.send")}</button>
       </footer>
     </section>`;
 }
 
 function viewCart() {
   const items = cartDetailed();
-  if (!items.length) return `<section class="page"><h1 class="block-title">${t("cart.empty")}</h1><a class="btn" href="#/catalogo">${t("cart.back")}</a></section>`;
+  if (!items.length) return `<section class="page"><h1 class="block-title">${websiteHtml("cart.empty")}</h1><a class="btn" href="#/catalogo">${websiteHtml("cart.back")}</a></section>`;
   return `
     <section class="cart-layout">
       <div>
-        <h1 class="block-title" style="margin-bottom:16px">${t("cart.title")}</h1>
+        <h1 class="block-title" style="margin-bottom:16px">${websiteHtml("cart.title")}</h1>
         ${items.map((item) => `
           <article class="line-item">
             <img src="${esc(productCover(item))}" alt="" loading="lazy">
@@ -802,16 +804,16 @@ function viewCart() {
             </div>
             <div>
               <div class="price">${money(item.price * item.qty)}</div>
-              <button class="linkish" data-act="remove" data-id="${esc(item.id)}">${t("cart.remove")}</button>
+              <button class="linkish" data-act="remove" data-id="${esc(item.id)}">${websiteHtml("cart.remove")}</button>
             </div>
           </article>`).join("")}
       </div>
       <aside class="summary">
-        <h3>${t("cart.total")}</h3>
+        <h3>${websiteHtml("cart.total")}</h3>
         <div class="sum-row"><strong>${money(cartTotal())}</strong></div>
         <p class="fine">${getCurrency() === "USD" ? t("cur.noteUsd") : t("cur.noteCop")}</p>
-        <p class="fine">${t("cur.trm", { rate: new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 }).format(usdRate()) + " COP" })}</p>
-        <a class="btn full" href="#/pago">${t("cart.send")}</a>
+        <p class="fine">${websiteHtml("cur.trm", { rate: new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 }).format(usdRate()) + " COP" })}</p>
+        <a class="btn full" href="#/pago">${websiteHtml("cart.send")}</a>
       </aside>
     </section>
     ${carousel(t("cart.complements"), complementaryFor(items[items.length - 1]))}`;
@@ -823,11 +825,11 @@ function viewCheckout() {
   return `
     <section class="checkout-layout">
       <form class="form panel-card" data-form="checkout">
-        <h1>${t("checkout.title")}</h1>
-        <p class="fine">${t("checkout.fine")}</p>
-        <label>${t("checkout.name")}<input name="name" autocomplete="name" maxlength="80" required></label>
-        <label>${t("checkout.city")}<input name="city" autocomplete="address-level2" maxlength="80" required></label>
-        <button class="btn" type="submit">${t("checkout.submit")}</button>
+        <h1>${websiteHtml("checkout.title")}</h1>
+        <p class="fine">${websiteHtml("checkout.fine")}</p>
+        <label>${websiteHtml("checkout.name")}<input name="name" autocomplete="name" maxlength="80" required></label>
+        <label>${websiteHtml("checkout.city")}<input name="city" autocomplete="address-level2" maxlength="80" required></label>
+        <button class="btn" type="submit">${websiteHtml("checkout.submit")}</button>
       </form>
       <aside class="summary">
         <h3>${money(cartTotal())}</h3>
@@ -837,8 +839,8 @@ function viewCheckout() {
 }
 
 function viewOrder(order, pending) {
-  if (pending) return `<section class="page"><p>${t("order.confirming")}</p></section>`;
-  if (!order) return `<section class="page"><h2 class="block-title">${t("order.missing")}</h2></section>`;
+  if (pending) return `<section class="page"><p>${websiteHtml("order.confirming")}</p></section>`;
+  if (!order) return `<section class="page"><h2 class="block-title">${websiteHtml("order.missing")}</h2></section>`;
   const simulate = !VM.config.wompiReady && order.status === "pendiente_pago";
   return `
     <section class="page" style="max-width:760px">
@@ -854,7 +856,7 @@ function viewLogin() {
     <main class="panel-login">
       <header class="panel-login-header">
         <a class="panel-brand" href="#/inicio"><img src="assets/logo-white.png" alt="Vinicius Molding"></a>
-        <a class="panel-crumb" href="#/inicio">← ${t("nav.home")}</a>
+        <a class="panel-crumb" href="#/inicio">← ${websiteHtml("nav.home")}</a>
       </header>
       <div class="panel-login-body">
         <div class="panel-login-visual" aria-hidden="true"><div class="panel-login-orbit">
@@ -863,17 +865,17 @@ function viewLogin() {
         </div></div>
         <div class="panel-login-access"><form class="login-card form" data-form="login">
           <div class="panel-login-intro">
-            <p class="panel-eyebrow">${t("nav.panel")}</p>
-            <h1>${t("login.title")}</h1>
-            <p>${t("login.hint")}</p>
+            <p class="panel-eyebrow">${websiteHtml("nav.panel")}</p>
+            <h1>${websiteHtml("login.title")}</h1>
+            <p>${websiteHtml("login.hint")}</p>
           </div>
-          <label>${t("login.user")}<input name="username" autocomplete="username" autocapitalize="none" required></label>
-          <div class="panel-login-field"><label for="panel-auth-key">${t("login.pass")}</label>
+          <label>${websiteHtml("login.user")}<input name="username" autocomplete="username" autocapitalize="none" required></label>
+          <div class="panel-login-field"><label for="panel-auth-key">${websiteHtml("login.pass")}</label>
             <div class="panel-login-secret"><input id="panel-auth-key" name="password" type="password" autocomplete="current-password" required>
-            <button type="button" data-act="login-password" aria-controls="panel-auth-key" aria-pressed="false">${t("login.show")}</button></div>
+            <button type="button" data-act="login-password" aria-controls="panel-auth-key" aria-pressed="false">${websiteHtml("login.show")}</button></div>
           </div>
           <p class="panel-form-error" data-login-error role="alert" hidden></p>
-          <button class="btn" type="submit">${t("login.submit")}</button>
+          <button class="btn" type="submit">${websiteHtml("login.submit")}</button>
         </form>
         ${fieldInstallControl()}
         ${langSwitcherHtml("lang-inline")}</div>

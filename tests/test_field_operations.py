@@ -98,6 +98,41 @@ class FieldOperationsTests(unittest.TestCase):
             payload, _ = self.request("GET", endpoint, self.advisor)
             self.assertEqual(payload, {"googleMapsBrowserKey": "simulated-browser-key"})
 
+    def test_website_customization_is_published_only_by_an_admin(self):
+        path = "/api/admin/website"
+        settings = {"revision": 0, "texts": {"es": {"inicio.slogan": "Un nuevo estilo"}},
+                    "layout": {"home": [{"id": "estilo", "visible": True}, {"id": "presentacion", "visible": False}]},
+                    "social": {"instagram": "https://www.instagram.com/viniciusmolding/"}, "bundleOrder": []}
+        self.request("GET", path, expected=401)
+        self.request("PUT", path, self.advisor, settings, 403)
+        self.request("PUT", path, self.admin, settings, 403, origin="https://otro.example")
+        self.request("PUT", path, self.admin, {**settings, "social": {"instagram": "javascript:alert(1)"}}, 400)
+        self.request("PUT", path, self.admin, {**settings, "layout": {"home": [
+            {"id": "estilo", "visible": False}, {"id": "presentacion", "visible": False},
+        ]}}, 400)
+        result, _ = self.request("PUT", path, self.admin, settings)
+        self.request("PUT", path, self.admin, settings, 409)
+        catalog, _ = self.request("GET", "/api/products")
+        self.assertEqual(result["website"], {**settings, "revision": 1})
+        self.assertEqual(catalog["website"], result["website"])
+        self.assertGreater(len(catalog["products"]), 0)
+
+    def test_bundle_components_and_display_status_are_shared_with_catalog(self):
+        path = "/api/admin/products"
+        details = {"id": "combo-demo", "name": "Combo demo", "category": "combos", "price": 72000, "stock": 3,
+                   "summary": "Cuidado diario", "customContent": True, "bundleContents": [["cera-fibra", 2, "box"]]}
+        self.request("POST", path, self.admin, {**details, "bundleContents": [["combo-demo", 1, ""]]}, 400)
+        self.request("POST", path, self.admin, details)
+        catalog, _ = self.request("GET", "/api/products")
+        public = next(row for row in catalog["products"] if row["id"] == "combo-demo")
+        self.assertEqual(public["bundleContents"], details["bundleContents"])
+        self.assertEqual(public["price"], 72000)
+        self.assertTrue(public["customContent"])
+        self.request("PUT", path + "/combo-demo", self.admin, {"active": False})
+        catalog, _ = self.request("GET", "/api/products")
+        self.assertIn("combo-demo", catalog["hiddenProducts"])
+        self.assertFalse(any(row["id"] == "combo-demo" for row in catalog["products"]))
+
     def test_whatsapp_profiles_require_admin_and_return_only_an_image(self):
         account = "573000000001@s.whatsapp.net"
         jid = "573000000002@s.whatsapp.net"
