@@ -857,20 +857,12 @@ def wa_cfg(cfg=None):
 
 
 def wa_sync_linked_phone(cfg=None, session=None):
-    """El número público es el del WhatsApp escaneado en el bridge."""
+    """Devuelve el número de la sesión vinculada sin cambiar el contacto público."""
     cfg = cfg or read_config()
     session = session if session is not None else bridge_status()
     me = (session or {}).get("me") or {}
     phone = "".join(ch for ch in str(me.get("phone") or "") if ch.isdigit())
-    if not phone:
-        return wa_cfg(cfg)["phone"]
-    company = cfg.setdefault("company", {})
-    if company.get("whatsapp") != phone:
-        company["whatsapp"] = phone
-        wa = cfg.setdefault("whatsappApi", {})
-        wa["displayPhone"] = phone
-        write_config(cfg)
-    return phone
+    return phone or wa_cfg(cfg)["phone"]
 
 
 def wa_ready(cfg=None):
@@ -2845,14 +2837,6 @@ class Handler(BaseHTTPRequestHandler):
             cfg = read_config()
             company = cfg.get("company") or {}
             trm = trm_payload()
-            try:
-                session = bridge_status()
-                if session.get("connected"):
-                    wa_sync_linked_phone(cfg, session)
-                    cfg = read_config()
-                    company = cfg.get("company") or {}
-            except Exception:
-                pass
             self.send_json(200, {
                 "wompiReady": wompi_ready(cfg),
                 "currency": (cfg.get("wompi") or {}).get("currency") or "COP",
