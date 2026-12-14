@@ -190,7 +190,7 @@ function fieldMapActions() {
       <div class="field-map-links" data-map-google></div>
       ${apple ? '<div class="field-map-links" data-map-apple></div>' : ""}
       <div class="field-map-links" data-map-waze></div>
-      <small>El trazo GPS exacto queda en este mapa. Google Maps y Mapas de Apple abren una sola guía por las paradas; Waze abre el primer destino.</small>
+      <small>El trazo GPS exacto y todas las paradas quedan en este mapa. Google Maps puede limitar los puntos intermedios en celular; Waze abre el primer destino.</small>
     </div>
   </details>`;
 }
