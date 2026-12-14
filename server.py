@@ -3412,7 +3412,10 @@ class Handler(BaseHTTPRequestHandler):
                 search = (query.get("q") or [""])[0]
                 kind = (query.get("type") or [""])[0]
                 matches = operations.search_customers(customers, search, kind)
-                return 200, {"customers": [operations.customer_view(row, actor) for row in matches]}
+                suggestions = (query.get("suggest") or [""])[0] == "1"
+                visible = matches[:12] if suggestions else matches
+                return 200, {"customers": [operations.customer_view(row, actor) for row in visible],
+                             **({"hasMore": len(matches) > len(visible)} if suggestions else {})}
             if not record_id and method == "POST":
                 customer = operations.create_customer(store, actor, body)
                 return 201, {"customer": operations.customer_view(customer, actor)}

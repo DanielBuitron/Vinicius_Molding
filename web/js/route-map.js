@@ -67,7 +67,7 @@ function fieldMapStopLabel(stop, index) {
   return label;
 }
 
-function fieldGoogleTrace(canvas, sdk, first) {
+function fieldGoogleTrace(canvas, sdk, first, active = false) {
   const { Map, Polyline, Circle, InfoWindow, LatLngBounds } = sdk;
   const map = new Map(canvas, { center: { lat: first[0], lng: first[1] }, zoom: 17,
     gestureHandling: "cooperative", streetViewControl: false, mapTypeControl: false, maxZoom: 19 });
@@ -76,6 +76,8 @@ function fieldGoogleTrace(canvas, sdk, first) {
     strokeColor: "#ffffff", strokeWeight: 2, zIndex, clickable: false });
   const start = pin("#007e74", 10, 1);
   const end = pin("#e52c3b", 6, 2);
+  const current = pin("#2584ff", 10, 4);
+  if (!active) current.setMap(null);
   const popup = new InfoWindow();
   let markers = [], stopKey = "";
   return {
@@ -84,6 +86,10 @@ function fieldGoogleTrace(canvas, sdk, first) {
       line.setPath(path);
       start.setCenter(path[0]);
       end.setCenter(path.at(-1));
+      current.setCenter(path.at(-1));
+      current.setMap(active ? map : null);
+      end.setMap(active ? null : map);
+      if (active) map.panTo(path.at(-1));
       const key = JSON.stringify(stops);
       if (key === stopKey) return;
       stopKey = key;
@@ -101,15 +107,16 @@ function fieldGoogleTrace(canvas, sdk, first) {
       });
     },
     fit(points) {
+      if (active) { map.setZoom(17); map.panTo({ lat: points.at(-1)[0], lng: points.at(-1)[1] }); return; }
       const bounds = new LatLngBounds();
       points.forEach(([lat, lng]) => bounds.extend({ lat, lng }));
       map.fitBounds(bounds, 36);
     },
-    dispose() { popup.close(); [line, start, end, ...markers].forEach((layer) => layer.setMap(null)); },
+    dispose() { popup.close(); [line, start, end, current, ...markers].forEach((layer) => layer.setMap(null)); },
   };
 }
 
-function fieldLeafletTrace(canvas, L, first) {
+function fieldLeafletTrace(canvas, L, first, active = false) {
   const map = L.map(canvas, { scrollWheelZoom: false, maxZoom: 19, zoomControl: false });
   L.control.zoom({ zoomInTitle: "Acercar", zoomOutTitle: "Alejar" }).addTo(map);
   map.setView(first, 17);
@@ -124,6 +131,9 @@ function fieldLeafletTrace(canvas, L, first) {
   }).addTo(map);
   const start = pin("#007e74", 10);
   const end = pin("#e52c3b", 6);
+  const current = L.circleMarker(first, { radius: 10, color: "#fff", weight: 3, fillColor: "#2584ff", fillOpacity: 1,
+    className: "field-current-location-marker", interactive: false }).addTo(map);
+  if (!active) current.remove();
   const markers = L.layerGroup().addTo(map);
   let loadTimer, cancelLoad, stopKey = "";
   return {
@@ -132,6 +142,14 @@ function fieldLeafletTrace(canvas, L, first) {
       line.setLatLngs(points);
       start.setLatLng(points[0]);
       end.setLatLng(points.at(-1));
+      if (active) {
+        current.setLatLng(points.at(-1)).addTo(map);
+        end.remove();
+        map.panTo(points.at(-1), { animate: false });
+      } else {
+        current.remove();
+        end.addTo(map);
+      }
       const key = JSON.stringify(stops);
       if (key === stopKey) return;
       stopKey = key;
@@ -142,7 +160,11 @@ function fieldLeafletTrace(canvas, L, first) {
           .bindTooltip(fieldMapStopLabel(stop, index)).addTo(markers);
       });
     },
-    fit(points) { map.invalidateSize(); map.fitBounds(points, { padding: [32, 32], maxZoom: 18, animate: false }); },
+    fit(points) {
+      map.invalidateSize();
+      if (active) map.setView(points.at(-1), 17, { animate: false });
+      else map.fitBounds(points, { padding: [32, 32], maxZoom: 18, animate: false });
+    },
     load() {
       return new Promise((resolve, reject) => {
         cancelLoad = reject;
@@ -162,13 +184,13 @@ function fieldLeafletTrace(canvas, L, first) {
 function fieldMapActions() {
   const apple = fieldAppApple || /Macintosh/i.test(navigator.userAgent);
   return `<details class="field-map-actions" data-map-actions hidden>
-    <summary class="btn ghost small">Ver recorrido completo</summary>
+    <summary class="btn ghost small">Abrir recorrido en mapas</summary>
     <div class="field-map-menu">
       <button type="button" class="btn ghost small" data-map-fit hidden>Encuadrar en este mapa</button>
       <div class="field-map-links" data-map-google></div>
       ${apple ? '<div class="field-map-links" data-map-apple></div>' : ""}
-      <details class="field-map-waze"><summary>Waze por destinos</summary><div class="field-map-links" data-map-waze></div></details>
-      <small>El mapa de Vinicius muestra el GPS registrado. Google Maps calcula indicaciones con las paradas marcadas. Waze abre cada destino por separado.</small>
+      <div class="field-map-links" data-map-waze></div>
+      <small>El trazo GPS exacto queda en este mapa. Google Maps y Mapas de Apple abren una sola guía por las paradas; Waze abre el primer destino.</small>
     </div>
   </details>`;
 }
@@ -194,17 +216,13 @@ function fieldMapLinks(path, stops, exactEnd) {
   const last = path.at(-1).join(",");
   const stopsGps = stops.map((point) => `${point.lat},${point.lng}`);
   const waypoints = [first, ...stopsGps, last].filter((point, index, all) => index === 0 || point !== all[index - 1]);
-  const segments = [];
-  for (let index = 0; index < waypoints.length - 1; index += 4) segments.push(waypoints.slice(index, index + 5));
-  if (!segments.length) segments.push([first]);
-  const directions = (label, apple = false) => segments.map((segment, index) => link(
-    segments.length > 1 ? `${label} · tramo ${index + 1}` : label, fieldMapDirections(segment, apple), apple ? "apple" : "google")).join("");
-  const destinations = [...stopsGps, last].map((point, index) => {
-    const url = new URL("https://waze.com/ul");
-    url.search = new URLSearchParams({ ll: point, navigate: "yes" });
-    return link(stops[index] ? `Parada ${index + 1} · ${stops[index].name}` : exactEnd ? "Fin de la ruta" : "Última posición registrada", url, "waze");
-  });
-  return { google: directions("Google Maps"), apple: directions("Mapas de Apple", true), waze: destinations.join("") };
+  const google = link("Google Maps", fieldMapDirections(waypoints), "google");
+  const apple = link("Mapas de Apple", fieldMapDirections(waypoints, true), "apple");
+  const target = stopsGps[0] || last;
+  const wazeUrl = new URL("https://waze.com/ul");
+  wazeUrl.search = new URLSearchParams({ ll: target, navigate: "yes" });
+  const wazeLabel = stops.length ? "Waze · primera parada" : exactEnd ? "Waze · destino final" : "Waze · última posición";
+  return { google, apple, waze: link(wazeLabel, wazeUrl, "waze") };
 }
 
 function mountFieldRouteMap(element, initialTrack) {
@@ -218,6 +236,7 @@ function mountFieldRouteMap(element, initialTrack) {
   const listeners = new AbortController();
   const { signal } = listeners;
   let path, stops, view, linksKey;
+  const active = element.dataset.fieldActive === "true";
   let requested = false;
   let useStreetTiles = false;
 
@@ -244,7 +263,7 @@ function mountFieldRouteMap(element, initialTrack) {
       if (signal.aborted) return;
       drawing.hidden = true;
       canvas.hidden = false;
-      view = fieldLeafletTrace(canvas, sdk, path[0]);
+      view = fieldLeafletTrace(canvas, sdk, path[0], active);
       view.update(path, stops);
       view.fit(path);
       await view.load();
@@ -270,7 +289,7 @@ function mountFieldRouteMap(element, initialTrack) {
       if (signal.aborted || useStreetTiles) return;
       window.addEventListener("field-maps-auth-failed", showStreetMap, { signal, once: true });
       canvas.hidden = false;
-      view = fieldGoogleTrace(canvas, sdk, path[0]);
+      view = fieldGoogleTrace(canvas, sdk, path[0], active);
       view.update(path, stops);
       view.fit(path);
       showMap();
@@ -279,11 +298,11 @@ function mountFieldRouteMap(element, initialTrack) {
 
   function update(track) {
     ({ path, stops } = track);
-    actions.hidden = !path.length;
+    actions.hidden = !path.length || active;
     if (!path.length) return;
     legend.querySelector("[data-map-stop-legend]").hidden = !stops.length;
     const key = JSON.stringify([path[0], path.at(-1), stops]);
-    if (key !== linksKey) {
+    if (!active && key !== linksKey) {
       const links = fieldMapLinks(path, stops, element.dataset.fieldExactEnd === "true");
       for (const [provider, group] of Object.entries(linkGroups)) {
         if (group) group.innerHTML = links[provider];

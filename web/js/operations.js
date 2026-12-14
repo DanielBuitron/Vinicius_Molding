@@ -200,8 +200,8 @@ function fieldRouteAction(route, action, label, siteId = "", primary = false) {
     <button class="btn${primary ? "" : " ghost"}" type="submit">${label}</button></form>`;
 }
 
-function fieldTrackMarkup(points, stops = []) {
-  if (!points.length) return `<p class="empty">La ruta aún no tiene posiciones registradas.</p>`;
+function fieldTrackMarkup(points, stops = [], active = false) {
+  if (!points.length) return `<p class="empty">${active ? "Esperando la primera ubicación GPS. Activa el permiso de ubicación para ver al asesor en el mapa." : "La ruta aún no tiene posiciones registradas."}</p>`;
   const latitudes = points.map((point) => point.lat);
   const longitudes = points.map((point) => point.lng);
   const last = points.at(-1);
@@ -217,7 +217,7 @@ function fieldTrackMarkup(points, stops = []) {
   return `<svg class="field-track" viewBox="0 0 600 264" role="img" aria-label="Trazado de las posiciones GPS de la ruta">
     <polyline points="${points.map((point) => plot(point).join(",")).join(" ")}" fill="none" stroke="#00c8c2" stroke-width="4" stroke-linejoin="round" />
     ${stops.map((stop, index) => { const [cx, cy] = plot(stop); return `<circle cx="${cx}" cy="${cy}" r="8" fill="#f8b84e"><title>Parada ${index + 1} · ${esc(stop.name)}</title></circle>`; }).join("")}
-    <circle cx="${startX}" cy="${startY}" r="6" fill="#00c8c2"/><circle cx="${x}" cy="${y}" r="7" fill="#e52c3b"/></svg>`;
+    <circle cx="${startX}" cy="${startY}" r="6" fill="#00c8c2"/><circle cx="${x}" cy="${y}" r="${active ? 9 : 7}" fill="${active ? "#2584ff" : "#e52c3b"}"/></svg>`;
 }
 
 function fieldTrackSummary(points) {
@@ -279,18 +279,25 @@ function fieldStopRecords(route, advisor, active) {
   }).join("") || fieldEmpty("Aún no hay paradas registradas en esta ruta.");
 }
 
-function fieldStopForm(route, customers) {
-  const selected = customers.find((customer) => customer.id === VM.qs.get("cliente") ||
-    customer.sites.some((site) => site.id === VM.qs.get("sede")));
+function fieldStopForm(route, selected = null) {
+  const listId = `route-customer-options-${route.id}`;
+  const selectedLabel = selected ? selected.name + (selected.document ? " · " + selected.document : "") : "";
   return `<form class="form field-form panel-subform" data-form="field-route-stop" data-id="${esc(route.id)}">
     <label>Tipo de parada<select name="kind" data-route-stop-kind>
       ${fieldOption("normal", "Parada normal", selected ? "cliente" : "normal")}
       ${fieldOption("cliente", "Visita a cliente", selected ? "cliente" : "normal")}
       ${fieldOption("entrega", "Entrega de mercancía")}${fieldOption("saldo", "Saldo por cobrar")}
       ${fieldOption("cobro", "Recojo de dinero")}</select></label>
-    <label>Cliente<select name="customerId" ${selected ? "required" : ""}>
-      <option value="">Selecciona el cliente</option>${customers.map((customer) =>
-        fieldOption(customer.id, customer.name + (customer.document ? " · " + customer.document : ""), selected?.id)).join("")}</select></label>
+    <label class="field-route-customer-field">Cliente
+      <div class="field-route-customer-picker" data-route-customer-picker>
+        <input type="search" data-route-customer-search role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="${esc(listId)}" autocomplete="off" placeholder="Escribe el nombre, documento o teléfono"
+          value="${esc(selectedLabel)}">
+        <input type="hidden" name="customerId" value="${esc(selected?.id)}">
+        <div class="field-route-customer-options" id="${esc(listId)}" role="listbox" hidden></div>
+      </div>
+      <small class="panel-meta" data-route-customer-status role="status">Escribe para buscar. No se carga toda la libreta.</small>
+    </label>
     <fieldset class="field-form" data-stop-kind="entrega" hidden disabled>${fieldDeliveryFields(true)}</fieldset>
     <fieldset class="field-form" data-stop-kind="saldo" hidden disabled>
       <label>Saldo que quedó por cobrar (COP)<input name="balance" type="number" inputmode="numeric" min="1" max="999999999" required></label>
@@ -334,7 +341,7 @@ async function updateStopPaymentChoices(form) {
   }
 }
 
-function fieldRoute(route, customers) {
+function fieldRoute(route, selectedCustomer = null) {
   const advisor = VM.user.role === "asesor";
   const active = route.status === "en_curso";
   const actual = route.actualSeconds;
@@ -357,26 +364,26 @@ function fieldRoute(route, customers) {
         <div class="field-actions"><button class="btn" type="submit" name="action" value="aprobar">Aprobar ruta</button><button class="btn ghost" type="submit" name="action" value="observar">Devolver con observaciones</button></div></form>` : ""}
       ${advisor && route.status === "observada" ? `<div class="panel-subform">${fieldProposal(route)}</div>` : ""}
     </section>
-    <section class="panel-card"><header class="panel-panel-heading"><h2>Recorrido GPS</h2>
+    <section class="panel-card"><header class="panel-panel-heading"><h2>${active ? "Ubicación en tiempo real" : "Recorrido GPS"}</h2>
       ${fieldMapActions()}</header>
       <div data-field-track="${esc(route.id)}" data-field-active="${active}" data-field-path="${esc(JSON.stringify(fieldRouteTrack(route)))}"
         data-field-exact-end="${Boolean(route.gpsAtFinish)}"
         data-field-stop-revision="${esc(route.history.at(-1)?.at)}">
-        <div data-field-track-drawing>${fieldTrackMarkup(route.points, route.mapStops)}</div>
+        <div data-field-track-drawing>${fieldTrackMarkup(route.points, route.mapStops, active)}</div>
         <div class="field-map-viewport" data-map-canvas role="region" aria-label="Recorrido GPS sobre el mapa de calles" hidden></div>
         <p class="panel-meta field-track-summary" data-map-status role="status"></p>
         <ul class="field-map-legend" data-map-legend aria-label="Leyenda del recorrido" hidden>
           <li class="field-map-start">Inicio</li>
           <li class="field-map-stop" data-map-stop-legend hidden>Paradas</li>
-          <li class="field-map-end">${route.gpsAtFinish ? "Fin" : "Última posición registrada"}</li>
+          <li class="${active ? "field-map-current" : "field-map-end"}">${active ? "Ubicación actual" : route.gpsAtFinish ? "Fin" : "Última posición registrada"}</li>
         </ul>
         <p class="panel-meta field-track-summary" data-field-track-summary>${fieldTrackSummary(route.points)}</p>
-        ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Compartir ubicación</button></form>
-          <p class="panel-meta">Mantén Vinicius Rutas en primer plano para registrar el recorrido.</p>
+        ${advisor && active ? `<form class="panel-subform" data-form="field-gps" data-id="${esc(route.id)}" data-started-at="${esc(route.startedAt)}"><button class="btn ghost" type="submit" data-field-gps-button>Activar ubicación en vivo</button></form>
+          <p class="panel-meta">La ubicación en vivo y las paradas se registran mientras la ruta está activa. Mantén Vinicius Rutas en primer plano.</p>
           <p class="panel-meta" data-field-gps-status role="status"></p>` : ""}
       </div>
     </section><section class="panel-card"><header class="panel-panel-heading"><h2>Paradas</h2><small data-field-stop-count>${fieldCount(fieldRouteStopCount(route), "parada registrada", "paradas registradas")}</small></header>
-      ${advisor && active ? fieldStopForm(route, customers) : ""}
+      ${advisor && active ? fieldStopForm(route, selectedCustomer) : ""}
       <div class="panel-list panel-record-list" data-field-stop-records>${fieldStopRecords(route, advisor, active)}</div>
     </section><details class="panel-card panel-disclosure"><summary>Historial de la ruta <small class="panel-meta">${route.history.length} movimientos</small></summary><ol class="field-history panel-history">
       ${route.history.slice().reverse().map((event) => `<li><strong>${FIELD_ACTIONS[event.action]}</strong><small>${fieldDate(event.at)} · ${esc(event.by)}</small>${event.note ? `<span>${esc(event.note)}</span>` : ""}</li>`).join("")}</ol></details></div>`;
@@ -580,9 +587,11 @@ async function fieldView(tab, id) {
     const { routes } = await api(FIELD_API + "/routes");
     return fieldRoutes(routes);
   }
-  const [{ route }, { customers }] = await Promise.all([api(fieldEndpoint("routes", id)),
-    VM.user.role === "asesor" ? api(FIELD_API + "/customers") : { customers: [] }]);
-  return fieldRoute(route, customers);
+  const customerId = VM.qs.get("cliente");
+  const selectedCustomer = VM.user.role === "asesor" && /^[a-f0-9]{24}$/.test(customerId || "") ?
+    api(fieldEndpoint("customers", customerId)).catch(() => ({ customer: null })) : Promise.resolve({ customer: null });
+  const [{ route }, selected] = await Promise.all([api(fieldEndpoint("routes", id)), selectedCustomer]);
+  return fieldRoute(route, selected.customer);
 }
 
 let fieldGps;
@@ -614,7 +623,7 @@ function setFieldGpsStatus(state, message) {
   const status = plot.querySelector("[data-field-gps-status]");
   if (button) {
     button.disabled = Boolean(state.closing);
-    button.textContent = state.watch == null ? "Compartir ubicación" : "Pausar ubicación";
+    button.textContent = state.watch == null ? "Activar ubicación en vivo" : "Pausar ubicación";
   }
   if (status) status.textContent = state.message;
 }
@@ -793,11 +802,8 @@ function mountFieldTrack() {
   }
   if (gpsForm && !fieldGps) {
     fieldGps = restoreFieldGps(id);
-    navigator.permissions?.query({ name: "geolocation" }).then(({ state }) => {
-      if (state === "granted" && plot.isConnected && fieldGps?.id === id && fieldGps.watch == null) {
-        startFieldGps(id, Date.parse(gpsForm.dataset.startedAt));
-      }
-    }).catch(() => {});
+    try { startFieldGps(id, Date.parse(gpsForm.dataset.startedAt)); }
+    catch (error) { setFieldGpsStatus(fieldGps, error.message); }
   }
   let pointCount = track.path.length;
   let stopRevision = plot.dataset.fieldStopRevision;
@@ -814,7 +820,7 @@ function mountFieldTrack() {
       const revision = route.history.at(-1)?.at;
       if (route.points.length > pointCount || revision !== stopRevision) {
         pointCount = route.points.length;
-        plot.querySelector("[data-field-track-drawing]").innerHTML = fieldTrackMarkup(route.points, route.mapStops);
+        plot.querySelector("[data-field-track-drawing]").innerHTML = fieldTrackMarkup(route.points, route.mapStops, true);
         plot.querySelector("[data-field-track-summary]").textContent = fieldTrackSummary(route.points);
         fieldRouteMap?.update(fieldRouteTrack(route));
         const distance = document.querySelector("[data-field-distance]");
@@ -917,9 +923,70 @@ async function downloadFieldCustomers(mode) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function closeRouteCustomerOptions(form) {
+  const search = form?.querySelector("[data-route-customer-search]");
+  const options = form?.querySelector("[role=listbox]");
+  if (!search || !options) return;
+  options.hidden = true;
+  search.setAttribute("aria-expanded", "false");
+  search.removeAttribute("aria-activedescendant");
+}
+
+function chooseRouteCustomer(option) {
+  const form = option.closest('[data-form="field-route-stop"]');
+  if (!form) return;
+  const search = form.querySelector("[data-route-customer-search]");
+  const options = form.querySelector("[role=listbox]");
+  const customerId = form.elements.customerId;
+  search.value = option.dataset.customerLabel;
+  customerId.value = option.dataset.customerId;
+  form.querySelector("[data-route-customer-status]").textContent = "Cliente seleccionado. Puedes cambiarlo escribiendo otro nombre.";
+  closeRouteCustomerOptions(form);
+  updateStopPaymentChoices(form);
+}
+
+function searchRouteCustomer(search) {
+  const form = search.form;
+  const options = form.querySelector("[role=listbox]");
+  const status = form.querySelector("[data-route-customer-status]");
+  const term = search.value.trim();
+  clearTimeout(form.fieldCustomerSearchTimer);
+  form.fieldCustomerSearchRequest = {};
+  form.elements.customerId.value = "";
+  options.replaceChildren();
+  closeRouteCustomerOptions(form);
+  updateStopPaymentChoices(form);
+  if (term.length < 2) {
+    status.textContent = "Escribe al menos 2 caracteres para buscar.";
+    return;
+  }
+  status.textContent = "Buscando clientes…";
+  const request = {};
+  form.fieldCustomerSearchRequest = request;
+  form.fieldCustomerSearchTimer = setTimeout(async () => {
+    try {
+      const query = new URLSearchParams({ q: term, suggest: "1" });
+      const { customers, hasMore } = await api(`${FIELD_API}/customers?${query}`);
+      if (!form.isConnected || form.fieldCustomerSearchRequest !== request || search.value.trim() !== term) return;
+      options.innerHTML = customers.map((customer, index) => {
+        const label = customer.name + (customer.document ? " · " + customer.document : "");
+        const optionId = `${options.id}-${index}`;
+        return `<button class="field-route-customer-option" id="${esc(optionId)}" type="button" role="option" aria-selected="false"
+          data-route-customer-option data-customer-id="${esc(customer.id)}" data-customer-label="${esc(label)}">${esc(label)}</button>`;
+      }).join("");
+      options.hidden = customers.length === 0;
+      search.setAttribute("aria-expanded", String(customers.length > 0));
+      status.textContent = customers.length ? `${hasMore ? "Primeras 12 coincidencias" : fieldCount(customers.length, "coincidencia", "coincidencias")}. Elige el cliente.` : "No encontramos clientes con ese nombre, documento o teléfono.";
+    } catch (error) {
+      if (form.isConnected && form.fieldCustomerSearchRequest === request) status.textContent = error.message;
+    }
+  }, 220);
+}
+
 document.addEventListener("input", (event) => {
   const input = event.target;
   if (input.matches('[data-form="field-search"] [name="q"]') && !event.isComposing) filterFieldCustomers(input.form, true);
+  if (input.matches("[data-route-customer-search]") && !event.isComposing) searchRouteCustomer(input);
 });
 
 document.addEventListener("change", (event) => {
@@ -932,6 +999,14 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("click", async (event) => {
+  const customerOption = event.target.closest("[data-route-customer-option]");
+  if (customerOption) {
+    chooseRouteCustomer(customerOption);
+    return;
+  }
+  if (!event.target.closest("[data-route-customer-picker]")) {
+    document.querySelectorAll('[data-form="field-route-stop"]').forEach(closeRouteCustomerOptions);
+  }
   const selection = event.target.closest("[data-field-select-matches], [data-field-clear-selection]");
   if (selection) {
     const results = selection.closest("[data-field-customers]");
@@ -960,6 +1035,11 @@ async function submitFieldForm(form, data, submitter) {
   const kind = form.dataset.form;
   const id = form.dataset.id;
   if (kind === "field-gps") return toggleFieldGps(id, Date.parse(form.dataset.startedAt));
+  if (kind === "field-route-stop" && data.kind !== "normal" && !data.customerId) {
+    const search = form.querySelector("[data-route-customer-search]");
+    search.focus();
+    throw new Error("Escribe el nombre del cliente y selecciónalo de la lista.");
+  }
   if (kind === "field-search") {
     clearTimeout(fieldSearchTimer);
     return filterFieldCustomers(form);
@@ -1081,7 +1161,7 @@ document.addEventListener("change", (event) => {
     form.querySelector("[data-field-import-result]").replaceChildren();
   }
   if (control.matches("[data-route-stop-kind]")) {
-    form.elements.customerId.required = control.value !== "normal";
+    form.querySelector("[data-route-customer-search]").required = control.value !== "normal";
     for (const fields of form.querySelectorAll("[data-stop-kind]")) {
       fields.hidden = fields.disabled = fields.dataset.stopKind !== control.value;
     }
@@ -1171,6 +1251,29 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
+  const search = event.target.closest?.("[data-route-customer-search]");
+  if (search) {
+    const options = [...search.form.querySelectorAll("[data-route-customer-option]")];
+    const active = options.findIndex((option) => option.id === search.getAttribute("aria-activedescendant"));
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!options.length) return;
+      event.preventDefault();
+      const next = event.key === "ArrowDown" ? (active + 1) % options.length : (active <= 0 ? options.length - 1 : active - 1);
+      options.forEach((option, index) => option.setAttribute("aria-selected", String(index === next)));
+      search.setAttribute("aria-activedescendant", options[next].id);
+      options[next].scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (event.key === "Enter" && options.length && !search.form.elements.customerId.value) {
+      event.preventDefault();
+      chooseRouteCustomer(options[active >= 0 ? active : 0]);
+      return;
+    }
+    if (event.key === "Escape") {
+      closeRouteCustomerOptions(search.form);
+      return;
+    }
+  }
   if (event.key !== "Escape") return;
   const menu = document.querySelector(".panel-mobile-nav[open]");
   if (menu) {
