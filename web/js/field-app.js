@@ -67,6 +67,14 @@ function fieldAppInstalled() {
   return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 }
 
+function fieldAppMobile() {
+  const agent = navigator.userAgent;
+  const tablet = /iPad/i.test(agent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+    (/Android/i.test(agent) && !/Mobile/i.test(agent));
+  return !tablet && (fieldAppApple || navigator.userAgentData?.mobile === true || /Android|Mobile/i.test(agent));
+}
+
 function fieldInstallControl() {
   if (fieldAppInstalled()) return "";
   return `<div class="field-install" data-field-install>
