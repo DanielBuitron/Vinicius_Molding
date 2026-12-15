@@ -651,6 +651,7 @@ MIME = {
     ".js": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".apk": "application/vnd.android.package-archive",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -5297,8 +5298,13 @@ class Handler(BaseHTTPRequestHandler):
             target = WEB / "index.html"
         body = target.read_bytes()
         content_type = MIME.get(target.suffix.lower(), "application/octet-stream")
+        if relative == ".well-known/assetlinks.json":
+            content_type = "application/json"
         cache = "public, max-age=31536000, immutable" if relative.startswith(product_photos.UPLOAD_DIR + "/") and target.suffix == ".webp" else "no-cache"
-        self.send_bytes(200, body, content_type, {"Cache-Control": cache})
+        headers = {"Cache-Control": cache, "X-Content-Type-Options": "nosniff"}
+        if relative == "descargas/vinicius-movil.apk":
+            headers["Content-Disposition"] = 'attachment; filename="vinicius-movil.apk"'
+        self.send_bytes(200, body, content_type, headers)
 
 
 def public_order(order):

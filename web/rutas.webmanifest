@@ -1,8 +1,8 @@
 {
   "id": "./?app=rutas",
-  "name": "Vinicius Rutas",
-  "short_name": "Vinicius Rutas",
-  "description": "Inicio de sesión, aprobación de rutas y registro GPS del equipo Vinicius.",
+  "name": "Vinicius Móvil",
+  "short_name": "Vinicius",
+  "description": "Acceso móvil seguro al panel, clientes, cobros y rutas de Vinicius Molding.",
   "lang": "es-CO",
   "start_url": "./?app=rutas#/login",
   "scope": "./",

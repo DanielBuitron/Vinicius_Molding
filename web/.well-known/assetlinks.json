@@ -1,0 +1,12 @@
+{
+  "target": {
+    "sha256_cert_fingerprints": [
+      "78:EA:3A:84:92:7D:E3:41:C5:E5:D2:DB:ED:3A:E9:F0:EE:FA:D3:96:69:3B:D1:15:CA:7E:E3:FF:25:8D:19:CB"
+    ],
+    "namespace": "android_app",
+    "package_name": "com.viniciusmolding.movil"
+  },
+  "relation": [
+    "delegate_permission/common.handle_all_urls"
+  ]
+}

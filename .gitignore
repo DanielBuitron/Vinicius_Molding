@@ -17,3 +17,16 @@ backend/db.sqlite3
 backend/staticfiles/
 .idea/
 *.log
+android/private/
+android/*.keystore
+android/*.jks
+android/*.apk
+android/*.aab
+android/**/*.keystore
+android/**/*.jks
+android/generated/.gradle/
+android/generated/build/
+android/generated/app/build/
+android/generated/app-release-*.apk
+android/generated/app-release-*.aab
+android/generated/app-release-*.apk.idsig

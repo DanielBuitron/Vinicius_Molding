@@ -488,6 +488,12 @@ async function render() {
   const seq = ++renderSeq;
   const route = parseRoute();
   const page = route.parts[0];
+  // La aplicación de trabajo abre únicamente el login y las pantallas autenticadas.
+  // Evita que enlaces de tienda o del sitio público saquen la app de su flujo privado.
+  if (fieldAppLaunch && page !== "login" && page !== "panel") {
+    location.hash = "#/login";
+    return;
+  }
   if (typeof leaveFieldRoute === "function") leaveFieldRoute(route.parts);
   const homeAssets = page === "inicio"
     ? Promise.allSettled([loadStoreAsset("css/home.css?v=10"), loadStoreAsset("js/home.js?v=12")]) : null;

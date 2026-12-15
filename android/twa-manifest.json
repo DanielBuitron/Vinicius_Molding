@@ -1,0 +1,40 @@
+{
+  "packageId": "com.viniciusmolding.movil",
+  "host": "viniciusmolding.com",
+  "name": "Vinicius Móvil",
+  "launcherName": "Vinicius",
+  "display": "standalone",
+  "themeColor": "#0b0b0d",
+  "themeColorDark": "#0b0b0d",
+  "navigationColor": "#0b0b0d",
+  "navigationColorDark": "#0b0b0d",
+  "backgroundColor": "#0b0b0d",
+  "enableNotifications": true,
+  "startUrl": "/?app=rutas#/login",
+  "iconUrl": "https://viniciusmolding.com/assets/rutas-512.png",
+  "maskableIconUrl": "https://viniciusmolding.com/assets/rutas-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./private/vinicius-release.keystore",
+    "alias": "vinicius"
+  },
+  "appVersionCode": 2,
+  "appVersion": "1.0.0",
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://viniciusmolding.com/rutas.webmanifest",
+  "fallbackType": "customtabs",
+  "enableSiteSettingsShortcut": true,
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "features": {
+    "locationDelegation": {
+      "enabled": true
+    }
+  },
+  "fingerprints": [
+    {
+      "value": "78:EA:3A:84:92:7D:E3:41:C5:E5:D2:DB:ED:3A:E9:F0:EE:FA:D3:96:69:3B:D1:15:CA:7E:E3:FF:25:8D:19:CB"
+    }
+  ],
+  "additionalTrustedOrigins": []
+}

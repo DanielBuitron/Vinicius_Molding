@@ -74,6 +74,12 @@ function fieldAppMobile() {
 
 function fieldInstallControl() {
   if (fieldAppInstalled()) return "";
+  if (/Android/i.test(navigator.userAgent)) {
+    return `<div class="field-install" data-field-install>
+      <a class="btn ghost" href="/descargas/vinicius-movil.apk" download>Descargar aplicación para celular</a>
+      <p>Descarga oficial de Vinicius Molding. Android te pedirá confirmar la instalación.</p>
+    </div>`;
+  }
   return `<div class="field-install" data-field-install>
     <button type="button" class="btn ghost" data-field-install-button aria-expanded="false">${websiteHtml("nav.install")}</button>
     <p data-field-install-help role="status" hidden></p>
